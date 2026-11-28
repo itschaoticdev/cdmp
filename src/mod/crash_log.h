@@ -1,0 +1,15 @@
+#pragma once
+// Crash lines for cdmp.log. The game's own crash handler only says
+// "[Crash] 덤프 보내는 중..." (sending dump) and the dump stays on the
+// player's PC, so a crash report told us nothing about where it happened
+// (karna 11-28: crash 300 ms after an enemy copy went in). A first vectored
+// exception handler logs each new fault in the game (exe+RVA, the address it
+// touched, the registers, return addresses on the stack, and the copy this
+// thread last updated), then lets the game handle it as before.
+
+namespace cdmp {
+
+// Call once, early. Safe to call more than once.
+bool crash_log_install();
+
+}  // namespace cdmp

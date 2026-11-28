@@ -28,10 +28,32 @@ bool sorted_has(const uint32_t (&table)[N], uint32_t v) {
 
 // 0C 00 | 8 x 00 | FF x 4, then 4 bytes, then T0 (unique in 5,332 of 5,332
 // captured loads; the same search as enemy_relay's strip_spawn_identity).
+// T0 = the Transform's position: f32 pos[3], quat[4], scale[3] = 1,1,1.
+bool transform_at(std::span<const uint8_t> load, size_t at) {
+    if (at + 40 > load.size()) return false;
+    float f[10];
+    std::memcpy(f, load.data() + at, sizeof f);
+    for (float v : f) {
+        if (!std::isfinite(v)) return false;
+    }
+    const float n2 = f[3] * f[3] + f[4] * f[4] + f[5] * f[5] + f[6] * f[6];
+    return n2 >= 0.81f && n2 <= 1.21f && f[7] == 1.0f && f[8] == 1.0f && f[9] == 1.0f;
+}
+
+// Build 2976: T0 right at signature + 18. Build 3840 put one more u32 there
+// (karna's 11-28 dump: "920010B0" then the Transform), so T0 is signature + 22
+// and the 2976 origin offsets read the scale ("schedule 0x00013F80" = the
+// bytes 80 3F 01 00) and every enemy was "origin not allowed". The Transform's
+// shape decides which; neither = no T0 (a wrong T0 is worse than none: the
+// sender zeroes the schedule fields it finds there).
 std::optional<size_t> find_t0(std::span<const uint8_t> load) {
     static const uint8_t kSig[14] = {0x0C, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF};
     for (size_t i = 0x24; i + sizeof kSig + 18 + 40 <= load.size(); ++i) {
-        if (std::memcmp(load.data() + i, kSig, sizeof kSig) == 0) return i + 18;
+        if (std::memcmp(load.data() + i, kSig, sizeof kSig) != 0) continue;
+        for (size_t extra : {size_t{0}, size_t{4}}) {
+            if (transform_at(load, i + 18 + extra)) return i + 18 + extra;
+        }
+        return std::nullopt;  // the signature is unique: no other place to look
     }
     return std::nullopt;
 }

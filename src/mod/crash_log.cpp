@@ -1,0 +1,182 @@
+#include "mod/crash_log.h"
+
+#include <windows.h>
+
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+
+#include "mod/log.h"
+#include "mod/net/horse_diag.h"
+
+namespace cdmp {
+namespace {
+
+struct Range {
+    uintptr_t lo = 0, hi = 0;
+    bool has(uintptr_t a) const { return a >= lo && a < hi; }
+};
+Range g_exe, g_self;
+PVOID g_handler = nullptr;
+
+// Faults are rare but a game that handles some of its own would repeat them:
+// each address once, and at most kMaxLines in all.
+constexpr int kMaxLines = 12;
+constexpr int kSeenSlots = 16;
+std::atomic<int> g_lines{0};
+std::atomic<uintptr_t> g_seen[kSeenSlots];
+thread_local bool t_inside = false;
+
+Range module_range(HMODULE m) {
+    Range r;
+    if (!m) return r;
+    __try {
+        const auto base = reinterpret_cast<uintptr_t>(m);
+        const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+        r = {base, base + nt->OptionalHeader.SizeOfImage};
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        r = {};
+    }
+    return r;
+}
+
+bool is_fault(DWORD code) {
+    switch (code) {
+        case EXCEPTION_ACCESS_VIOLATION:
+        case EXCEPTION_ILLEGAL_INSTRUCTION:
+        case EXCEPTION_PRIV_INSTRUCTION:
+        case EXCEPTION_INT_DIVIDE_BY_ZERO:
+        case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
+        case EXCEPTION_IN_PAGE_ERROR:
+        case 0xC0000374:  // heap corruption
+        // Not EXCEPTION_STACK_OVERFLOW: no stack left to format a line on.
+            return true;
+        default:
+            return false;
+    }
+}
+
+// True the first time this address is seen.
+bool first_time(uintptr_t at) {
+    for (auto& s : g_seen) {
+        uintptr_t v = s.load(std::memory_order_relaxed);
+        if (v == at) return false;
+        if (v == 0 && s.compare_exchange_strong(v, at)) return true;
+        if (v == at) return false;
+    }
+    return true;  // table full: still log (capped by kMaxLines)
+}
+
+// "exe+0x123", "cdmp+0x45" or "ntdll.dll+0x67"; the module name is looked up
+// only for addresses outside the exe and the mod.
+void where(uintptr_t a, char* out, size_t n) {
+    if (g_exe.has(a)) {
+        std::snprintf(out, n, "exe+0x%llX", static_cast<unsigned long long>(a - g_exe.lo));
+        return;
+    }
+    if (g_self.has(a)) {
+        std::snprintf(out, n, "cdmp+0x%llX", static_cast<unsigned long long>(a - g_self.lo));
+        return;
+    }
+    HMODULE m = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(a), &m) &&
+        m) {
+        char path[MAX_PATH] = {};
+        GetModuleFileNameA(m, path, MAX_PATH);
+        const char* name = path;
+        for (const char* p = path; *p; ++p) {
+            if (*p == '\\' || *p == '/') name = p + 1;
+        }
+        std::snprintf(out, n, "%s+0x%llX", name, static_cast<unsigned long long>(a - reinterpret_cast<uintptr_t>(m)));
+        return;
+    }
+    std::snprintf(out, n, "0x%llX", static_cast<unsigned long long>(a));
+}
+
+// Up to 8 return addresses into the exe or the mod among the top 96 stack slots.
+int stack_trace(uintptr_t rsp, char* out, size_t n) {
+    int found = 0;
+    size_t used = 0;
+    out[0] = 0;
+    __try {
+        for (int i = 0; i < 96 && found < 8; ++i) {
+            const uintptr_t v = reinterpret_cast<const uintptr_t*>(rsp)[i];
+            if (!g_exe.has(v) && !g_self.has(v)) continue;
+            char one[48];
+            where(v, one, sizeof one);
+            const int w = std::snprintf(out + used, n - used, "%s%s", found ? " " : "", one);
+            if (w <= 0 || static_cast<size_t>(w) >= n - used) break;
+            used += static_cast<size_t>(w);
+            ++found;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return found;
+}
+
+LONG CALLBACK on_exception(PEXCEPTION_POINTERS ep) {
+    if (t_inside || !ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
+    const EXCEPTION_RECORD& er = *ep->ExceptionRecord;
+    if (!is_fault(er.ExceptionCode)) return EXCEPTION_CONTINUE_SEARCH;
+    const auto at = reinterpret_cast<uintptr_t>(er.ExceptionAddress);
+    // Our own guarded reads (__try around game memory) fault on purpose.
+    if (g_self.has(at)) return EXCEPTION_CONTINUE_SEARCH;
+    if (g_lines.load(std::memory_order_relaxed) >= kMaxLines || !first_time(at)) return EXCEPTION_CONTINUE_SEARCH;
+    g_lines.fetch_add(1, std::memory_order_relaxed);
+    t_inside = true;
+    const CONTEXT& c = *ep->ContextRecord;
+    char site[64], stack[512], access[64] = "";
+    where(at, site, sizeof site);
+    if ((er.ExceptionCode == EXCEPTION_ACCESS_VIOLATION || er.ExceptionCode == EXCEPTION_IN_PAGE_ERROR) &&
+        er.NumberParameters >= 2) {
+        const char* kind = er.ExceptionInformation[0] == 0 ? "reading" : er.ExceptionInformation[0] == 1 ? "writing"
+                                                                                                       : "running";
+        std::snprintf(access, sizeof access, " %s 0x%llX", kind,
+                      static_cast<unsigned long long>(er.ExceptionInformation[1]));
+    }
+    stack_trace(c.Rsp, stack, sizeof stack);
+    uint64_t copy_at = 0;
+    const uint32_t copy = net::horse_diag_last_copy_here(copy_at);
+    char copy_note[96] = "none";
+    if (copy) {
+        std::snprintf(copy_note, sizeof copy_note, "0x%08X %llu ms before", copy,
+                      static_cast<unsigned long long>(GetTickCount64() - copy_at));
+    }
+    char line[1400];
+    std::snprintf(line, sizeof line,
+                  "Fault 0x%08lX at %s%s (thread %lu; if the game crashed, the last Fault line before its [Crash] "
+                  "line is the cause - please report it) | copy this thread last updated: %s | stack: %s | "
+                  "rax %llX rbx %llX rcx %llX rdx %llX rsi %llX rdi %llX rbp %llX rsp %llX r8 %llX r9 %llX r10 %llX "
+                  "r11 %llX r12 %llX r13 %llX r14 %llX r15 %llX",
+                  er.ExceptionCode, site, access, GetCurrentThreadId(), copy_note, stack[0] ? stack : "-",
+                  static_cast<unsigned long long>(c.Rax), static_cast<unsigned long long>(c.Rbx),
+                  static_cast<unsigned long long>(c.Rcx), static_cast<unsigned long long>(c.Rdx),
+                  static_cast<unsigned long long>(c.Rsi), static_cast<unsigned long long>(c.Rdi),
+                  static_cast<unsigned long long>(c.Rbp), static_cast<unsigned long long>(c.Rsp),
+                  static_cast<unsigned long long>(c.R8), static_cast<unsigned long long>(c.R9),
+                  static_cast<unsigned long long>(c.R10), static_cast<unsigned long long>(c.R11),
+                  static_cast<unsigned long long>(c.R12), static_cast<unsigned long long>(c.R13),
+                  static_cast<unsigned long long>(c.R14), static_cast<unsigned long long>(c.R15));
+    log::write(log::Level::Error, line);
+    t_inside = false;
+    return EXCEPTION_CONTINUE_SEARCH;  // the game handles it as before
+}
+
+}  // namespace
+
+bool crash_log_install() {
+    if (g_handler) return true;
+    g_exe = module_range(GetModuleHandleW(nullptr));
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&crash_log_install), &self);
+    g_self = module_range(self);
+    g_handler = AddVectoredExceptionHandler(/*first=*/1, on_exception);
+    log::info("Crash log: {} (faults in the game are written here before its own crash handler runs)",
+              g_handler ? "installed" : "could not be installed");
+    return g_handler != nullptr;
+}
+
+}  // namespace cdmp

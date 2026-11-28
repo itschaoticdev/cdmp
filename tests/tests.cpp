@@ -902,6 +902,7 @@ struct LoadSpec {
     std::vector<uint32_t> children, hierarchy;
     proto::Vec3 pos{-10284.0f, 640.0f, -3383.0f};
     std::vector<uint8_t> pad;  // after the children list (1.0.0.3840 adds 3 bytes)
+    bool b3840 = false;        // 1.0.0.3840: one more u32 between the signature and T0
 };
 
 std::vector<uint8_t> make_load(const LoadSpec& s) {
@@ -924,9 +925,11 @@ std::vector<uint8_t> make_load(const LoadSpec& s) {
         v[sig] = 0x0C;
         std::memset(v.data() + sig + 10, 0xFF, 4);
         t0 = sig + 18;
+        if (s.b3840) put32(t0, 0xB0100092), t0 += 4;  // karna's 11-28 dump
         putf(t0, 1.0f), putf(t0 + 4, 2.0f), putf(t0 + 8, 3.0f);  // its spawn point
         putf(t0 + 24, 1.0f);                                        // rotation w
         putf(t0 + 28, 1.0f), putf(t0 + 32, 1.0f), putf(t0 + 36, 1.0f);
+        v[t0 + 40] = 1;  // u8 = 1 (as in every captured load)
         if (s.origin == 'S') put32(t0 + 42, s.origin_id), put32(t0 + 46, 7);
         if (s.origin == 'F') put32(t0 + 390, s.origin_id), v[t0 + 394] = 3;
         if (s.origin == 'Q') put32(t0 + 1043, s.origin_id), put32(t0 + 1047, 0x20000005);
@@ -1009,6 +1012,37 @@ void test_enemy_zone_predicate() {
         CHECK(tail && tail->pad == pad.size());
     }
     CHECK(!parse_tail_at(make_load([&] { LoadSpec p = bandit; p.pad = {1, 0x2A, 0}; return p; }())));
+    // 1.0.0.3840's T0 (signature + 22): the origin is read after the real
+    // Transform, never from its scale (0x00013F80 = bytes 80 3F 01 00, the
+    // "origin not allowed" of every enemy in karna's 11-28 log).
+    for (char kind : {'S', 'F', 'Q', '-'}) {
+        LoadSpec p = bandit;
+        p.b3840 = true;
+        p.origin = kind;
+        if (kind == 'F') p.origin_id = 1234;
+        const auto load = make_load(p);
+        const auto o = origin(load);
+        const auto t0 = t0_offset(load);
+        float x = 0;
+        if (t0) std::memcpy(&x, load.data() + *t0, 4);
+        CHECK(t0 && x == 1.0f);
+        CHECK(o.id != 0x00013F80u);
+        CHECK(kind != 'S' || (o.kind == OriginKind::Schedule && o.id == 0x343A74A6 && o.sub == 7));
+        CHECK(kind != 'F' || (o.kind == OriginKind::FactionNode && o.id == 1234 && o.sub == 3));
+        CHECK(kind != 'Q' || (o.kind == OriginKind::Sequence && o.id == 0x343A74A6 && o.sub == 5));
+        CHECK(kind != '-' || o.kind == OriginKind::None);
+        CHECK(verdict(p) == Verdict::Yes);
+        p.b3840 = false;  // and 2976's place still works
+        CHECK(origin(make_load(p)).kind == o.kind && verdict(p) == Verdict::Yes);
+    }
+    {
+        // A signature with no Transform at +18 or +22: no T0 (no origin guessed).
+        auto load = make_load(bandit);
+        const auto t0 = t0_offset(load);
+        CHECK(t0.has_value());
+        if (t0) std::memset(load.data() + *t0 + 12, 0, 16);  // no rotation
+        CHECK(!t0_offset(load) && origin(load).kind == OriginKind::Unknown);
+    }
     LoadSpec s = bandit;
     s.origin = 'F', s.origin_id = 1234;  // faction camp node
     CHECK(verdict(s) == Verdict::Yes);

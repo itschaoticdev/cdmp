@@ -15,6 +15,7 @@
 #include "common/transport.h"
 #include "common/udp.h"
 #include "mod/config.h"
+#include "mod/crash_log.h"
 #include "mod/game/game_errors.h"
 #include "mod/game/offsets.h"
 #include "mod/game/player_reader.h"
@@ -649,6 +650,8 @@ DWORD WINAPI late_init(LPVOID param) {
         if (stop_requested(5000)) return 0;
         log::info("Late init: game is up, installing hooks");
     }
+    // After the game's start-up (its own first faults there are not ours).
+    if (init->in_game) crash_log_install();
     bool sniffer_ok = false;
     if (init->sniffer && init->in_game) sniffer_ok = net::sniffer_install(init->dir, g_stop, init->record);
     if (sniffer_ok) game::game_errors_install();  // drained by the sniffer's writer thread

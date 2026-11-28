@@ -143,9 +143,16 @@ bool layer_without_action(const State& s) {
 // Last shape seen per watched actor (2 slots: copy, real).
 std::atomic<uint32_t> g_last_shape[3] = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
 
+thread_local uint32_t t_last_copy = 0;
+thread_local uint64_t t_last_copy_at = 0;
+
 void on_cc_update(safetyhook::Context& ctx) {
     uint32_t key = 0;
     if (!read_key(ctx.rcx, key) || !watched(key)) return;
+    if (is_copy(key)) {
+        t_last_copy = key;
+        t_last_copy_at = GetTickCount64();
+    }
     State s;
     s.key = key;
     if (!read_state(ctx.rcx, s)) return;
@@ -238,6 +245,11 @@ bool horse_diag_install(bool contain) {
     g_contain = contain && hook(kCcPost, g_post_hook, on_cc_post);
     log::info("HorseDiag: installed (containment {})", g_contain ? "on" : "off");
     return true;
+}
+
+uint32_t horse_diag_last_copy_here(uint64_t& at_ms) {
+    at_ms = t_last_copy_at;
+    return t_last_copy;
 }
 
 void horse_diag_watch(uint32_t key) {

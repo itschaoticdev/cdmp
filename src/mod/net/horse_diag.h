@@ -21,5 +21,8 @@ bool horse_diag_install(bool contain);
 void horse_diag_watch(uint32_t key);
 // Writer thread, regularly: summary lines.
 void horse_diag_tick();
+// The last copy (horse or enemy) whose CC update entered on THIS thread and
+// when (GetTickCount64), 0 if none: the crash log names it.
+uint32_t horse_diag_last_copy_here(uint64_t& at_ms);
 
 }  // namespace cdmp::net

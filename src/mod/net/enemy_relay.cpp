@@ -210,11 +210,12 @@ bool read_seen(uintptr_t a, Seen& f) {
     }
 }
 
-void report(uint32_t copy) {
+// Logs where the copy is; returns its world position (none if not found).
+std::optional<proto::Vec3> report(uint32_t copy) {
     const auto a = game::find_actor(copy);
     if (!a) {
         log::info("Enemy relay: copy 0x{:08X} is NOT in the game's actor list", copy);
-        return;
+        return std::nullopt;
     }
     const auto p = game::actor_world_position(copy);
     const auto me = game::actor_world_position(capture_own_player_key());
@@ -227,6 +228,7 @@ void report(uint32_t copy) {
                                   (p->z - me->z) * (p->z - me->z))
                       : NAN,
               f.state, f.login, f.s390, f.s394, f.s340, f.ts3dc);
+    return p;
 }
 
 float distance(const proto::Vec3& a, const proto::Vec3& b) {
@@ -289,19 +291,14 @@ std::optional<uint32_t> pick_manual() {
 // sequence (hash + id), all relative to its first Transform T0. The copy goes
 // without one, like an ambient spawn. (Not the cause of the invisible
 // originals, copias-grupo-invisibles.md §6.7: that is the camp group.)
+// T0 from enemy_load (both builds' layouts, checked by the Transform's shape).
+// Its own 2976 search here took 3840's extra u32 for the position: with an
+// unrotated enemy (quat w = 1 where it read scale.x) it "found" schedule
+// 0x00013F80 and replace_all zeroed scale.z of the load's Transforms.
 int strip_spawn_identity(Bytes& load) {
-    static const uint8_t kSig[14] = {0x0C, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF};
-    size_t t0 = 0;
-    for (size_t i = 0x24; i + sizeof kSig + 18 + 40 <= load.size(); ++i) {
-        if (std::memcmp(load.data() + i, kSig, sizeof kSig) == 0) {
-            t0 = i + 18;
-            break;
-        }
-    }
-    if (!t0) return -1;
-    float scale[3];
-    std::memcpy(scale, load.data() + t0 + 28, sizeof scale);
-    if (scale[0] != 1.0f || scale[1] != 1.0f || scale[2] != 1.0f) return -1;
+    const auto found = enemy_load::t0_offset(load);
+    if (!found) return -1;
+    const size_t t0 = *found;
     auto at = [&](size_t off) { return t0 + off + 4 <= load.size() ? u32_at(load.data() + t0 + off) : 0u; };
     auto zero = [&](size_t off, size_t n) {
         if (t0 + off + n <= load.size()) std::memset(load.data() + t0 + off, 0, n);
@@ -1621,6 +1618,30 @@ struct WaitingCopy {
 std::deque<WaitingCopy> g_waiting;
 std::map<uint32_t, uint64_t> g_removed_at;  // copy key -> when its copy here was removed
 
+// Copies that went wrong here: 2 s after loading, far from the place their
+// load gave (karna 11-28: 0xB01F0010 665 m off, 0xB01F0012 8.5 km off; good
+// ones 30-72 m, their first Move puts them where the sender has them). The
+// same enemy sent again (0xB01F0017, same variant, same place, same 8458 B
+// load) crashed the game 300 ms after it went in. Such a copy is removed and
+// that enemy (variant + place) is not loaded again this session.
+constexpr float kBadJumpM = 300.0f;   // as kMaxLoadDistance: a copy that far is not a fight of ours
+constexpr float kSameEnemyM = 5.0f;   // the same load's place, a few cm apart in practice
+constexpr size_t kMaxBadEnemies = 64;
+struct BadEnemy {
+    uint32_t variant;
+    proto::Vec3 at;
+};
+std::vector<BadEnemy> g_bad_enemies;
+std::map<uint32_t, proto::Vec3> g_copy_place;  // copy key -> its load's place (where it was put)
+std::set<uint32_t> g_dead_copies;              // copies whose death came (their place no longer counts)
+uint64_t g_bad_logged = 0;
+
+bool is_bad_enemy(uint32_t variant, const proto::Vec3& at) {
+    return std::any_of(g_bad_enemies.begin(), g_bad_enemies.end(), [&](const BadEnemy& b) {
+        return b.variant == variant && distance(b.at, at) <= kSameEnemyM;
+    });
+}
+
 bool sane_point(float x, float y, float z) {
     return std::isfinite(x) && std::isfinite(y) && std::isfinite(z) && std::fabs(x) <= kMaxWorldXZ &&
            std::fabs(z) <= kMaxWorldXZ && std::fabs(y) <= kMaxWorldY;
@@ -1774,6 +1795,8 @@ bool check_spawn(uint32_t copy, const Bytes& spawn, Bytes& load, Bytes& action, 
     return true;
 }
 
+std::optional<proto::Vec3> spawn_place(const Bytes& spawn);
+
 void load_copy(WaitingCopy& w) {
     Bytes load, action;
     std::string why;
@@ -1782,9 +1805,19 @@ void load_copy(WaitingCopy& w) {
         return;
     }
     const uint32_t variant = load.size() > 0x1C && load[2] == 3 ? u32_at(load.data() + 0x18) : 0;
+    const auto place = spawn_place(w.spawn);
+    if (place && is_bad_enemy(variant, *place)) {
+        if (log_turn(g_bad_logged)) {
+            log::warn("Enemy relay: copy 0x{:08X} refused: this enemy (variant {}, at {:.1f}, {:.1f}, {:.1f}) went "
+                      "wrong here before",
+                      w.copy, variant, place->x, place->y, place->z);
+        }
+        return;
+    }
     if (!puppet_spawn_enemy(w.copy, std::move(load), std::move(action))) return;
     g_copies[w.copy] = true;
     g_copy_variant[w.copy] = variant;
+    if (place) g_copy_place[w.copy] = *place;
     g_report_due[w.copy] = now_ms() + 2000;
     if (!w.hp.empty()) enemy_on_state(w.hp, w.state_delay_ms);
     if (!w.dead.empty()) enemy_on_state(w.dead, w.state_delay_ms);
@@ -1939,6 +1972,8 @@ void remove_copy_now(uint32_t copy) {
     g_kept_corpses.erase(copy);
     if (!g_copies.erase(copy)) return;
     g_copy_variant.erase(copy);
+    g_copy_place.erase(copy);
+    g_dead_copies.erase(copy);
     loot_forget_copy(copy);
     g_report_due.erase(copy);
     note_removed(copy);
@@ -2001,13 +2036,31 @@ void enemy_tick() {
     load_waiting();
     enemy_kept_corpses_tick();
     const uint64_t t = now_ms();
+    std::vector<uint32_t> wrong;
     for (auto it = g_report_due.begin(); it != g_report_due.end();) {
         if (t >= it->second) {
-            report(it->first);
+            const uint32_t copy = it->first;
+            const auto at = report(copy);
+            const auto place = g_copy_place.find(copy);
+            if (at && place != g_copy_place.end() && !g_dead_copies.count(copy) &&
+                distance(*at, place->second) > kBadJumpM) {
+                wrong.push_back(copy);
+            }
             it = g_report_due.erase(it);
         } else {
             ++it;
         }
+    }
+    for (uint32_t copy : wrong) {
+        const auto v = g_copy_variant.find(copy);
+        const proto::Vec3 place = g_copy_place[copy];
+        if (v != g_copy_variant.end() && v->second && g_bad_enemies.size() < kMaxBadEnemies) {
+            g_bad_enemies.push_back({v->second, place});
+        }
+        log::warn("Enemy relay: copy 0x{:08X} went wrong (far from where it was put at {:.1f}, {:.1f}, {:.1f}); "
+                  "removed, and this enemy is not loaded again this session",
+                  copy, place.x, place.y, place.z);
+        remove_copy_now(copy);
     }
 }
 
@@ -2032,6 +2085,7 @@ void enemy_on_state(const std::vector<uint8_t>& bytes, uint64_t delay_ms) {
     scrub_message(op, payload, copy, capture_own_player_key());
     puppet_inject_s2c(op, payload, delay_ms);  // in step with its actions
     if (op == kOpNotifyHandleDeadAck) {
+        g_dead_copies.insert(copy);  // a corpse's place reads (0, 0, 0): not a wrong copy
         // Its loot is the other player's, unless we helped kill it: then our
         // server's twin of it gives us ours (loot_twin.h).
         const auto v = g_copy_variant.find(copy);
@@ -2077,6 +2131,8 @@ void enemy_reset_partner() {
     g_copies.clear();
     g_kept_corpses.clear();
     g_copy_variant.clear();
+    g_copy_place.clear();
+    g_dead_copies.clear();  // g_bad_enemies stays: same world, same enemies
     g_waiting.clear();
     g_report_due.clear();
     if (sent || copies) {
