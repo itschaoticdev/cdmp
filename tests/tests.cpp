@@ -1,7 +1,9 @@
-// Unit tests for the protocol and the client session state machine.
+﻿// Unit tests for the protocol and the client session state machine.
 // No framework: each CHECK prints the failing line and the run exits non-zero.
 
+#include <algorithm>
 #include <cmath>
+#include <string>
 #include <cstdio>
 #include <cstring>
 #include <utility>
@@ -9,6 +11,7 @@
 #include <vector>
 
 #include "common/byte_ring.h"
+#include "common/character_no.h"
 #include "common/client_session.h"
 #include "common/clock_mapper.h"
 #include "common/enemy_load.h"
@@ -1390,11 +1393,13 @@ void test_enemy_zone_machine() {
 #include "relay_tests.inc"
 #include "layout_tests.inc"
 #include "load_transform_tests.inc"
+#include "character_no_tests.inc"
 
 }  // namespace
 
 int main() {
     test_pattern();
+    test_character_no();
     test_byte_ring();
     test_math();
     test_roundtrip();

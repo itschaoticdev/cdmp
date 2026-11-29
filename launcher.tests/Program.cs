@@ -135,5 +135,46 @@ if (offsets != null)
 else
     Check(false, "offsets.h found from " + AppContext.BaseDirectory);
 
+// Send logs: what leaves the PC (Reports.cs, server tools/reports/cdmp_reports.py).
+var rdir = Path.Combine(Path.GetTempPath(), "cdmp_reports_test_" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(rdir);
+Check(Reports.Build(rdir, "me", "", "", "0.6.4") == null, "nothing to send: no logs, no note");
+File.WriteAllText(Path.Combine(rdir, "cdmp.log"), "INF Network: your room code is 7K3M-QX9P-2HTV-ZZ01 - give it\nWRN Puppet: x\n");
+File.WriteAllText(Path.Combine(rdir, "cdmp.ini"), "[relay]\r\nroom=7K3M-QX9P-2HTV-ZZ01\r\n");
+var rbody = Reports.Build(rdir, "me", "nexus: me", "can't see him", "0.6.4");
+Check(rbody != null && !rbody.Contains("7K3M") && !rbody.Contains("ZZ01"), "room code never leaves the PC");
+{
+    using var rj = System.Text.Json.JsonDocument.Parse(rbody!);
+    var rr = rj.RootElement;
+    Check(rr.GetProperty("files").GetProperty("cdmp.log").GetString()!.Contains("WRN Puppet") && rr.GetProperty("note").GetString() == "can't see him"
+          && rr.GetProperty("contact").GetString() == "nexus: me" && rr.GetProperty("version").GetString() == "0.6.4", "log, note and contact sent");
+}
+{   // only the end of a big log
+    var big = new string('a', 900 * 1024) + "THE END";
+    File.WriteAllText(Path.Combine(rdir, "cdmp.log"), big);
+    var t = Reports.ReadTail(Path.Combine(rdir, "cdmp.log"), 800 * 1024);
+    Check(t != null && t.Length <= 800 * 1024 && t.EndsWith("THE END"), "long log: its end is kept");
+}
+{   // the log stays readable while the game holds it open for writing
+    using var held = new FileStream(Path.Combine(rdir, "cdmp.log"), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+    Check(Reports.ReadTail(Path.Combine(rdir, "cdmp.log"), 1000) != null, "log read while the game has it open");
+}
+Check(Reports.Scrub("0x7FFFFFFFFFFFFFFF") == "0x7FFFFFFFFFFFFFFF", "hex values kept");
+{
+    using var ok = new HttpClient(new FakeHandler(200, "{\"ok\": true, \"id\": 12}"));
+    Check(Reports.SendAsync("{}", ok, "http://x/api/report").GetAwaiter().GetResult() == 12, "report number returned");
+    using var limited = new HttpClient(new FakeHandler(429, "{\"ok\": false, \"error\": \"too many reports, try again in an hour\"}"));
+    string? msg = null;
+    try { Reports.SendAsync("{}", limited, "http://x/api/report").GetAwaiter().GetResult(); } catch (InvalidOperationException e) { msg = e.Message; }
+    Check(msg != null && msg.Contains("too many"), "server's reason shown to the player");
+}
+Directory.Delete(rdir, true);
+
 Console.WriteLine(failures == 0 ? "All launcher tests passed" : $"{failures} failed");
 return failures == 0 ? 0 : 1;
+
+sealed class FakeHandler(int status, string body) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+        Task.FromResult(new HttpResponseMessage((System.Net.HttpStatusCode)status) { Content = new StringContent(body) });
+}

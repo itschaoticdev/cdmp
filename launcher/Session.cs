@@ -104,6 +104,7 @@ internal sealed class Settings
     public string? JoinCode { get; set; }
     public bool Host { get; set; } = true;
     public string Relay { get; set; } = DefaultRelay;
+    public string Contact { get; set; } = "";
 
     private static string PathOf() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CDMP", "launcher.json");

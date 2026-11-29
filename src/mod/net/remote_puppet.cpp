@@ -19,6 +19,7 @@
 
 #include <safetyhook.hpp>
 
+#include "common/character_no.h"
 #include "common/equip_state.h"
 #include "common/inject_clock.h"
 #include "common/load_transform.h"
@@ -54,10 +55,7 @@ constexpr uint8_t kFirstMountSlot = 2, kLastMountSlot = 7;
 // applies cached lists to the first actor with that number: a copy sharing the
 // local player's number mixed up both players' equipment (live test 1,
 // apariencia-estado-coop.md §5). Give the copy its own.
-constexpr uint64_t kSenderCharacterNo = 0x7FFFFFFFFFFFFFFF;
-constexpr uint64_t kPuppetCharacterNo = 0x7FFFFFFFFFFFF001;
-
-constexpr size_t kCharacterNoAt[] = {0x17, 0x43};
+// Values, offsets and the search: common/character_no.h.
 
 // ---------------------------------------------------------------- checks on the other player's data
 // Its load templates go into our game as if our own server had sent them, so
@@ -113,30 +111,19 @@ bool names_our_player(const Bytes& v) {
 }
 
 bool set_character_no(Bytes& user, Bytes& body) {
-    if (user.size() < 0x60 || body.size() < 0x60) return false;
-    auto patch = [](Bytes& v, size_t base) {
-        for (size_t at : kCharacterNoAt) {
-            if (base + at + 8 > v.size()) return false;
-            uint64_t x;
-            std::memcpy(&x, v.data() + base + at, 8);
-            if (x != kSenderCharacterNo) return false;
+    character_no::Found f;
+    if (!character_no::patch(user, body, &f)) {
+        static std::atomic<int> told{0};
+        if (told++ < 2) {
+            log::warn("Puppet: character number check: {}. Please report this line.",
+                      character_no::describe(user, body));
         }
-        for (size_t at : kCharacterNoAt) std::memcpy(v.data() + base + at, &kPuppetCharacterNo, 8);
-        return true;
-    };
-    // The body's copy of the user record starts with the same 0x17 header bytes.
-    size_t base = std::string::npos;
-    for (size_t i = 1; i + 0x17 <= body.size(); ++i) {
-        if (std::memcmp(body.data() + i, user.data(), 0x17) == 0) {
-            base = i;
-            break;
-        }
+        return false;
     }
-    if (base == std::string::npos) return false;
-    Bytes u = user, b = body;
-    if (!patch(u, 0) || !patch(b, base)) return false;
-    user = std::move(u);
-    body = std::move(b);
+    if (f.user_at != character_no::kFirstAt || f.value != character_no::kClassic) {
+        log::warn("Puppet: character number 0x{:016X} at user +0x{:X} (was 0x7FFFFFFFFFFFFFFF at +0x17). "
+                  "Please report this line.", f.value, f.user_at);
+    }
     return true;
 }
 

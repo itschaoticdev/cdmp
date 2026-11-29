@@ -21,6 +21,7 @@ public sealed class MainForm : Form
     private readonly TextBox _joinCode = new() { Width = 300, Font = new Font("Consolas", 14f), CharacterCasing = CharacterCasing.Upper };
     private readonly Label _hint = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(490, 0) };
     private readonly Button _play = new() { Text = "Start Crimson Desert", Tag = "primary", Height = 40, Dock = DockStyle.Fill };
+    private readonly Button _sendLogs = new() { Text = "Send logs", Width = 110, Height = 28 };
     private readonly Label _status = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(470, 0) };
     private readonly FlowLayoutPanel _hostPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 2) };
     private readonly FlowLayoutPanel _joinPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 2) };
@@ -34,7 +35,7 @@ public sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(540, 580);
+        ClientSize = new Size(540, 620);
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
 
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(22, 18, 22, 14), AutoScroll = true };
@@ -71,6 +72,7 @@ public sealed class MainForm : Form
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         playHolder.Width = 490;
         root.Controls.Add(_status);
+        root.Controls.Add(Row(_sendLogs));
 
         var footer = new LinkLabel
         {
@@ -98,6 +100,7 @@ public sealed class MainForm : Form
         _newCode.Click += (_, _) => { _s.HostCode = RoomCode.New(); ShowMode(); _s.Save(); };
         _joinCode.TextChanged += (_, _) => ShowMode();
         _play.Click += (_, _) => Play();
+        _sendLogs.Click += async (_, _) => await SendLogs();
         FormClosing += (_, _) => { _s.Name = _name.Text; _s.JoinCode = RoomCode.Normalize(_joinCode.Text) ?? _s.JoinCode; _s.Save(); };
         HandleCreated += (_, _) => Theme.DarkTitleBar(this);
 
@@ -216,6 +219,29 @@ public sealed class MainForm : Form
         }
         catch (Exception e) { Status(e.Message, bad: true); }
         RefreshGame();
+    }
+
+    private async Task SendLogs()
+    {
+        using var dlg = new SendLogsDialog(_s.Contact);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        _s.Contact = dlg.Contact.Text.Trim();
+        _s.Save();
+        var version = typeof(MainForm).Assembly.GetName().Version?.ToString(3) ?? "?";
+        var body = Reports.Build(Bin, _name.Text.Trim(), _s.Contact, dlg.Note.Text.Trim(), version);
+        if (body == null) { Status("No cdmp.log in the game folder yet. Play a session first, or write what went wrong.", bad: true); return; }
+        _sendLogs.Enabled = false;
+        Status("Sending your logs...");
+        try
+        {
+            int id = await Reports.SendAsync(body);
+            Status($"Logs sent - report #{id}. Mention that number on Nexus if you post about it.");
+        }
+        catch (Exception e)
+        {
+            Status($"Couldn't send the logs ({e.Message}). You can attach cdmp.log from the game's bin64 folder to a Nexus post instead.", bad: true);
+        }
+        finally { _sendLogs.Enabled = true; }
     }
 
     private void Status(string text, bool bad = false)
