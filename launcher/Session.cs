@@ -80,7 +80,8 @@ internal static class Ini
     }
 
     /// <summary>The full cdmp.ini for a host or a guest joining through the relay.</summary>
-    public static string Build(bool host, string name, string relay, string code)
+    /// <param name="liveLog">[report] live_log: the mod sends its log live to the CDMP developer (opt-in).</param>
+    public static string Build(bool host, string name, string relay, string code, bool liveLog = false)
     {
         var text = Mod.Template(host);
         text = Set(text, "general", "player_name", CleanName(name));
@@ -88,6 +89,7 @@ internal static class Ini
         text = Set(text, "net", "role", host ? "host" : "guest");
         text = Set(text, "relay", "server", relay);
         text = Set(text, "relay", "room", RoomCode.Format(code));
+        text = Set(text, "report", "live_log", liveLog ? "1" : "0");
         return text;
     }
 }
@@ -105,6 +107,8 @@ internal sealed class Settings
     public bool Host { get; set; } = true;
     public string Relay { get; set; } = DefaultRelay;
     public string Contact { get; set; } = "";
+    /// <summary>Opt-in: the mod sends its log live while playing ([report] live_log).</summary>
+    public bool LiveLog { get; set; }
 
     private static string PathOf() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CDMP", "launcher.json");

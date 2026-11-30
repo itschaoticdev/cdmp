@@ -22,6 +22,12 @@ public sealed class MainForm : Form
     private readonly Label _hint = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(490, 0) };
     private readonly Button _play = new() { Text = "Start Crimson Desert", Tag = "primary", Height = 40, Dock = DockStyle.Fill };
     private readonly Button _sendLogs = new() { Text = "Send logs", Width = 110, Height = 28 };
+    private readonly CheckBox _liveLog = new() { Text = "Share my log live with the CDMP developer while playing", AutoSize = true };
+    private readonly Label _liveLogNote = new()
+    {
+        Text = "Helps fix bugs. Includes your player name; room codes are removed. After a crash, the last log is sent once too.",
+        AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(450, 0),
+    };
     private readonly Label _status = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(470, 0) };
     private readonly FlowLayoutPanel _hostPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 2) };
     private readonly FlowLayoutPanel _joinPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 2) };
@@ -35,7 +41,7 @@ public sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(540, 620);
+        ClientSize = new Size(540, 640);
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
 
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(22, 18, 22, 14), AutoScroll = true };
@@ -73,6 +79,9 @@ public sealed class MainForm : Form
         playHolder.Width = 490;
         root.Controls.Add(_status);
         root.Controls.Add(Row(_sendLogs));
+        root.Controls.Add(Row(_liveLog));
+        _liveLogNote.Margin = new Padding(22, 0, 3, 0);
+        root.Controls.Add(_liveLogNote);
 
         var footer = new LinkLabel
         {
@@ -91,6 +100,7 @@ public sealed class MainForm : Form
         _joinCode.Text = _s.JoinCode is { } j ? RoomCode.Format(j) : "";
         _s.HostCode ??= RoomCode.New();
         _hostMode.Checked = _s.Host;
+        _liveLog.Checked = _s.LiveLog;
         _joinMode.Checked = !_s.Host;
 
         _browse.Click += (_, _) => PickGame();
@@ -101,6 +111,7 @@ public sealed class MainForm : Form
         _joinCode.TextChanged += (_, _) => ShowMode();
         _play.Click += (_, _) => Play();
         _sendLogs.Click += async (_, _) => await SendLogs();
+        _liveLog.CheckedChanged += (_, _) => { _s.LiveLog = _liveLog.Checked; _s.Save(); };
         FormClosing += (_, _) => { _s.Name = _name.Text; _s.JoinCode = RoomCode.Normalize(_joinCode.Text) ?? _s.JoinCode; _s.Save(); };
         HandleCreated += (_, _) => Theme.DarkTitleBar(this);
 
@@ -209,7 +220,7 @@ public sealed class MainForm : Form
             if (Mod.State(bin) != ModState.Installed) Mod.Install(bin);
             var ini = Path.Combine(bin, "cdmp.ini");
             if (File.Exists(ini) && !File.Exists(ini + ".before-launcher")) File.Copy(ini, ini + ".before-launcher");
-            File.WriteAllText(ini, Ini.Build(host, _name.Text, _s.Relay, code), new System.Text.UTF8Encoding(false));
+            File.WriteAllText(ini, Ini.Build(host, _name.Text, _s.Relay, code, _liveLog.Checked), new System.Text.UTF8Encoding(false));
             _s.Name = _name.Text;
             if (!host) _s.JoinCode = code;
             _s.Save();

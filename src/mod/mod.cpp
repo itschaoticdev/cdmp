@@ -16,6 +16,7 @@
 #include "common/udp.h"
 #include "mod/config.h"
 #include "mod/crash_log.h"
+#include "mod/live_log.h"
 #include "mod/game/game_errors.h"
 #include "mod/game/offsets.h"
 #include "mod/game/player_reader.h"
@@ -752,6 +753,7 @@ DWORD WINAPI late_init(LPVOID param) {
 DWORD WINAPI worker(LPVOID) {
     const std::wstring dir = dir_of(module_path(g_self));
     log::open(dir + L"cdmp.log");
+    live_log::begin();
     log::info("=== Crimson Desert Multiplayer {} (build {:08X}{}, protocol {}) ===", CDMP_VERSION, kModBuild,
               CDMP_BUILD_DIRTY ? " + local changes" : "", proto::kVersion);
     log::info("Mod file: {}", narrow(module_path(g_self)));
@@ -759,6 +761,15 @@ DWORD WINAPI worker(LPVOID) {
     try {
         const bool in_game = log_process_info();
         const Config cfg = load_config(dir + L"cdmp.ini");
+        {
+            live_log::Settings ls;
+            ls.enabled = cfg.report_live_log;
+            ls.dir = dir;
+            ls.version = std::format("{} (build {:08X}{})", CDMP_VERSION, kModBuild, CDMP_BUILD_DIRTY ? "+" : "");
+            ls.name = cfg.player_name;
+            ls.host = cfg.net_role_host;
+            live_log::start(ls);
+        }
         log::info("Config: player '{}', peer {}:{}, {} Hz, net {}, co-op {}", cfg.player_name,
                   cfg.peer_host, cfg.peer_port, cfg.send_rate_hz, cfg.net_enabled ? "on" : "off",
                   cfg.coop_enabled ? "on" : "off");
@@ -878,6 +889,7 @@ void stop() {
     CloseHandle(g_stop);
     g_thread = nullptr;
     g_stop = nullptr;
+    live_log::stop();
     log::close();
 }
 

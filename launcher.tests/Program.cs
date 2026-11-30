@@ -58,6 +58,10 @@ foreach (var (ini, role) in new[] { (host, "host"), (guest, "guest") })
 }
 Check(host.Contains("player_name=Kody") && host.Contains("enemy_relay=1"), "host template");
 Check(guest.Contains("player_name=Friend") && guest.Contains("enemy_relay=0") && guest.Contains("time_sync=2"), "guest template");
+Check(host.Contains("[report]") && host.Contains("live_log=0") && !host.Contains("live_log=1"), "live log off unless chosen");
+var live = Ini.Build(false, "Friend", "1.2.3.4:37020", "01ABCDEFGHJKMNPQ", liveLog: true);
+Check(live.Contains("live_log=1") && !live.Contains("live_log=0"), "live log on when chosen");
+Check(new Settings().LiveLog == false, "live log setting defaults off");
 
 // Install / remove in a stand-in game folder.
 var dir = Path.Combine(Path.GetTempPath(), "cdmp_launcher_test_" + Guid.NewGuid().ToString("N"));

@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdio>
 #include <mutex>
 
@@ -15,6 +16,7 @@ HANDLE g_file = INVALID_HANDLE_VALUE;
 constexpr uint64_t kMaxLogBytes = 64ull * 1024 * 1024;
 uint64_t g_written = 0;
 bool g_full = false;
+std::atomic<Tap> g_tap{nullptr};
 
 const char* level_tag(Level level) {
     switch (level) {
@@ -66,6 +68,7 @@ void write(Level level, std::string_view text) {
                                 level_tag(level), GetCurrentThreadId());
     std::string line(prefix, n > 0 ? static_cast<size_t>(n) : 0);
     line.append(text);
+    if (const Tap tap = g_tap.load(std::memory_order_acquire)) tap(level, line);
     line.append("\r\n");
 
     std::lock_guard lock(g_mutex);
@@ -81,5 +84,7 @@ void write(Level level, std::string_view text) {
     // forcing it to disk on every line cost a disk write per line.
     if (level >= Level::Warn || g_full) FlushFileBuffers(g_file);
 }
+
+void set_tap(Tap tap) { g_tap.store(tap, std::memory_order_release); }
 
 }  // namespace cdmp::log
