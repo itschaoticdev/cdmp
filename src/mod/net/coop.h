@@ -15,6 +15,8 @@
 
 #include "common/client_session.h"
 #include "common/clock_mapper.h"
+#include "common/peer_loading.h"
+#include "common/playout_delay.h"
 #include "common/protocol.h"
 
 namespace cdmp::net {
@@ -46,6 +48,17 @@ public:
     // (this PC talking to itself, where one game plays both roles).
     void set_strict_roles(bool strict) { strict_roles_ = strict; }
 
+    // Phase 1 (docs/PHASE1_ROBUST.md). The playout delay adapts between
+    // floor_ms and the constructor's delay_ms (playout_delay.h).
+    void set_delay_floor(uint32_t floor_ms) { delay_.configure(floor_ms, delay_cap_); }
+    // The session's normal timeout; raised while the other player loads (peer_loading.h).
+    void set_base_timeout(uint32_t ms) { peer_load_.set_base_timeout(ms); }
+    // [coop] save_backup: copy the save folder at the first connection of this game session.
+    void set_save_backup(bool on) { save_backup_ = on; }
+    // The other player's name while their game loads ("" otherwise), for the overlay.
+    std::string peer_loading_name() const { return peer_load_.peer_loading() ? partner_ : std::string(); }
+    uint32_t playout_delay_ms() const { return delay_ms_; }
+
 private:
     bool accepts(proto::EventKind kind) const;
     bool accepts(proto::RelKind kind) const;
@@ -64,7 +77,14 @@ private:
     uint64_t zone_refused_ = 0;
 
     ClientSession& session_;
-    uint32_t delay_ms_;
+    uint32_t delay_ms_;  // the playout delay in use now (adaptive)
+    uint32_t delay_cap_;
+    PlayoutDelay delay_;
+    PeerLoadWatch peer_load_;
+    bool loading_sent_ = false;   // what we last told the other player about our loading screen
+    uint64_t last_received_ = 0;  // session datagrams seen (their traffic, for peer_load_)
+    uint32_t timeout_set_ = 0;    // the session timeout we last set
+    bool save_backup_ = false;
     float offset_m_;
     bool was_connected_ = false;
     bool local_in_world_ = false;     // debounced: a missing read for <500 ms does not count
