@@ -27,6 +27,8 @@ constexpr wchar_t kDefaultIni[] =
     L"peer_host=127.0.0.1\r\n"
     L"peer_port=37015\r\n"
     L"send_rate_hz=20\r\n"
+    L"; 1 = wait 1 hour (not 5 s) before a silent peer counts as gone; only for debugging\r\n"
+    L"debug_no_timeout=0\r\n"
     L"\r\n"
     L"[steam]\r\n"
     L"; Guest: the host's SteamID64 (empty = the only friend playing Crimson Desert)\r\n"
@@ -57,8 +59,13 @@ constexpr wchar_t kDefaultIni[] =
     L"[coop]\r\n"
     L"; 1 shows the other player (through cdmp_peer) as a character in your world\r\n"
     L"enabled=0\r\n"
-    L"; Playout delay in ms (longer = smoother climbing, more lag)\r\n"
+    L"; Playout delay in ms: it adapts to the connection between delay_floor_ms and delay_ms\r\n"
+    L"; (longer = smoother climbing, more lag). delay_floor_ms=delay_ms = a fixed delay.\r\n"
     L"delay_ms=300\r\n"
+    L"delay_floor_ms=120\r\n"
+    L"; 1 = copy your save folder before the first co-op connection of each session (newest 5 kept,\r\n"
+    L"; in %LOCALAPPDATA%\\Pearl Abyss\\CD\\save_cdmp_backups)\r\n"
+    L"save_backup=1\r\n"
     L"; Sideways offset of the other player in metres (0 = exact position)\r\n"
     L"offset_m=0\r\n"
     L"\r\n"
@@ -143,6 +150,7 @@ Config load_config(const std::wstring& ini_path) {
     c.relay_server = narrow(read_string(ini_path, L"relay", L"server", ""));
     c.relay_room = narrow(read_string(ini_path, L"relay", L"room", ""));
     c.net_role_host = read_string(ini_path, L"net", L"role", "guest") == L"host";
+    c.net_debug_no_timeout = read_uint(ini_path, L"net", L"debug_no_timeout", 0) != 0;
     c.steam_peer_id = _wcstoui64(read_string(ini_path, L"steam", L"peer_steamid", "").c_str(), nullptr, 10);
     c.steam_channel = static_cast<int>(read_uint(ini_path, L"steam", L"channel", 67));
     c.overlay_enabled = read_uint(ini_path, L"overlay", L"enabled", 1) != 0;
@@ -161,6 +169,9 @@ Config load_config(const std::wstring& ini_path) {
     c.dev_attack_probe = read_uint(ini_path, L"dev", L"attack_probe", 0) != 0;
     c.coop_enabled = read_uint(ini_path, L"coop", L"enabled", 0) != 0;
     c.coop_delay_ms = std::clamp(read_uint(ini_path, L"coop", L"delay_ms", c.coop_delay_ms), 50u, 5000u);
+    c.coop_delay_floor_ms =
+        std::min(read_uint(ini_path, L"coop", L"delay_floor_ms", c.coop_delay_floor_ms), c.coop_delay_ms);
+    c.coop_save_backup = read_uint(ini_path, L"coop", L"save_backup", 1) != 0;
     c.coop_offset_m = read_metres(ini_path, L"coop", L"offset_m", c.coop_offset_m);
     c.coop_horse = read_uint(ini_path, L"coop", L"horse", 0) != 0;
     c.coop_equip = read_uint(ini_path, L"coop", L"equip", 1) != 0;

@@ -74,7 +74,9 @@ KNOWN LIMITATIONS
 - Be friends on Steam.
 - BACK UP YOUR SAVES first:
     %LOCALAPPDATA%\Pearl Abyss\CD\save
-  Copy the whole "save" folder somewhere else.
+  Copy the whole "save" folder somewhere else. (The mod also copies it by
+  itself before each co-op session, to ...\CD\save_cdmp_backups, keeping the
+  newest 5: [coop] save_backup=1. Your own copy is still the safe one.)
 - DO NOT SAVE WHILE THE OTHER PLAYER IS IN YOUR WORLD. Quit without saving
   or wait until they leave.
 

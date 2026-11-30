@@ -14,6 +14,8 @@ role=guest
 peer_host=127.0.0.1
 peer_port=37015
 send_rate_hz=20
+; 1 = espera 1 hora (no 5 s) antes de dar por perdido al otro jugador; solo para depurar
+debug_no_timeout=0
 
 [steam]
 ; Invitado: SteamID64 del anfitrion (17 cifras). Vacio = el unico amigo que este
@@ -41,8 +43,13 @@ record=1
 guest_loot=1
 ; 1 = el otro jugador aparece como un personaje en tu mundo
 enabled=1
-; Retardo de reproduccion en ms (mas = escaladas mas suaves, pero mas retraso)
-delay_ms=200
+; Retardo de reproduccion en ms: se adapta a la conexion entre delay_floor_ms y delay_ms
+; (mas = escaladas mas suaves, pero mas retraso). delay_floor_ms=delay_ms = retardo fijo.
+delay_ms=300
+delay_floor_ms=120
+; 1 = copia tu carpeta de partidas antes de la primera conexion de cada sesion (se guardan
+; las 5 ultimas en %LOCALAPPDATA%\Pearl Abyss\CD\save_cdmp_backups)
+save_backup=1
 ; Desplazamiento lateral del otro jugador en metros (0 = posicion exacta)
 offset_m=0
 ; El otro jugador se cambia el equipo como en su partida
