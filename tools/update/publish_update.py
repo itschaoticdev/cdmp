@@ -4,12 +4,21 @@
     py -3.12 -I publish_update.py --launcher PATH --launcher-version 0.6.4
     py -3.12 -I publish_update.py --remove-mod 6B07E5E9          (drop that game build's line)
     py -3.12 -I publish_update.py --resign                       (sign the manifest as it is)
+    py -3.12 -I publish_update.py --notice warn "Game patch out: co-op is off until the mod catches up."
+    py -3.12 -I publish_update.py --clear-notice
+    py -3.12 -I publish_update.py --status 6B07E5E9 off "Broken since today's game patch, fix coming."
+    py -3.12 -I publish_update.py --clear-status 6B07E5E9
     add --dry-run to print the new manifest without writing anything.
 
 Manifest (https://cdmp.breakneckhosting.com/update/manifest.txt, ASCII, LF):
     cdmp-update 1
     mod <a.b.c> <game PE timestamp, 8 uppercase hex> <sha256> <size> <https url>   (one per game build)
     launcher <a.b.c> <sha256> <size> <https url>
+    notice <info|warn> <text to the end of the line>                (at most one: the launcher's banner)
+    status <game PE timestamp> <ok|off> <text to the end of the line>   (one per game build; off = co-op
+                                                                     known broken there, Start asks first)
+Notice/status text: printable ASCII, at most 300 characters. Clients older than these lines skip them
+as unknown kinds, so they never break an update.
 manifest.txt.sig = base64 of the raw 64-byte r||s (IEEE P1363) ECDSA P-256 / SHA-256 signature of
 the exact manifest bytes. Clients (src/mod/updater.cpp, launcher/Updater.cs) verify it with the
 public key in src/common/update_key.h / launcher/UpdateKey.cs. Binaries live at versioned names
@@ -32,15 +41,28 @@ HEADER = "cdmp-update 1"
 VERSION = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,4}$")
 PE = re.compile(r"^[0-9A-F]{8}$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
+LEVELS = ("info", "warn")
+STATES = ("ok", "off")
+MAX_TEXT = 300  # launcher/Updater.cs MaxText, src/common/update_manifest.h kMaxNoticeText
 UA = "cdmp-publish (+https://cdmp.breakneckhosting.com)"
 
 
+def text_ok(t):
+    """Notice/status text the clients accept: printable ASCII (no control characters), at most MAX_TEXT."""
+    return len(t) <= MAX_TEXT and all(" " <= c <= "~" for c in t) and t == t.strip()
+
+
+def empty_manifest():
+    return {"mods": {}, "launcher": None, "notice": None, "status": {}}
+
+
 def parse_manifest(text):
-    """-> {"mods": {pe: (ver, sha, size, url)}, "launcher": (ver, sha, size, url) or None}. Raises ValueError."""
+    """-> {"mods": {pe: (ver, sha, size, url)}, "launcher": (ver, sha, size, url) or None,
+           "notice": (level, text) or None, "status": {pe: (state, text)}}. Raises ValueError."""
     lines = text.split("\n")
     if not lines or lines[0] != HEADER:
         raise ValueError("not a cdmp-update 1 manifest")
-    out = {"mods": {}, "launcher": None}
+    out = empty_manifest()
     for line in lines[1:]:
         if not line:
             continue
@@ -55,6 +77,17 @@ def parse_manifest(text):
                     or not f[4].startswith("https://"):
                 raise ValueError("bad launcher line: " + line)
             out["launcher"] = (f[1], f[2], int(f[3]), f[4])
+        elif f[0] == "notice":
+            p = line.split(" ", 2)
+            if len(p) != 3 or p[1] not in LEVELS or not p[2] or not text_ok(p[2]):
+                raise ValueError("bad notice line: " + line)
+            out["notice"] = (p[1], p[2])
+        elif f[0] == "status":
+            p = line.split(" ", 3)
+            body = p[3] if len(p) == 4 else ""
+            if len(p) < 3 or not PE.match(p[1]) or p[2] not in STATES or not text_ok(body):
+                raise ValueError("bad status line: " + line)
+            out["status"][p[1]] = (p[2], body)
         # other kinds: ignored, as by the clients
     return out
 
@@ -67,6 +100,11 @@ def build_manifest(m):
     if m["launcher"]:
         ver, sha, size, url = m["launcher"]
         lines.append("launcher {} {} {} {}".format(ver, sha, size, url))
+    if m.get("notice"):
+        lines.append("notice {} {}".format(*m["notice"]))
+    for pe in sorted(m.get("status", {})):
+        state, text = m["status"][pe]
+        lines.append("status {} {}{}".format(pe, state, " " + text if text else ""))
     return ("\n".join(lines) + "\n").encode("ascii")
 
 
@@ -144,16 +182,38 @@ def main(argv=None):
     ap.add_argument("--remove-mod", action="append", default=[])
     ap.add_argument("--remove-launcher", action="store_true")
     ap.add_argument("--resign", action="store_true")
+    ap.add_argument("--notice", nargs=2, metavar=("LEVEL", "TEXT"), help="info|warn and the banner text")
+    ap.add_argument("--clear-notice", action="store_true")
+    ap.add_argument("--status", nargs=3, action="append", default=[], metavar=("GAMEPE", "STATE", "TEXT"),
+                    help="ok|off for that game build, and the text the launcher shows")
+    ap.add_argument("--clear-status", action="append", default=[], metavar="GAMEPE")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--www", default=WWW)
     ap.add_argument("--key", default=KEY)
     ap.add_argument("--no-fetch", action="store_true", help="skip the check through the public site")
     a = ap.parse_args(argv)
-    if not (a.asi or a.launcher or a.remove_mod or a.remove_launcher or a.resign):
+    if not (a.asi or a.launcher or a.remove_mod or a.remove_launcher or a.resign or a.notice or a.clear_notice
+            or a.status or a.clear_status):
         ap.error("nothing to do")
+    if a.notice and a.clear_notice:
+        ap.error("--notice and --clear-notice together")
+    if a.notice:
+        a.notice[1] = a.notice[1].strip()
+        if a.notice[0] not in LEVELS:
+            ap.error("--notice LEVEL: info or warn")
+        if not a.notice[1] or not text_ok(a.notice[1]):
+            ap.error("--notice TEXT: 1 to {} printable ASCII characters".format(MAX_TEXT))
+    for st in a.status:
+        st[0], st[2] = st[0].upper().replace("0X", ""), st[2].strip()
+        if not PE.match(st[0]):
+            ap.error("--status GAMEPE: 8 hex digits")
+        if st[1] not in STATES:
+            ap.error("--status STATE: ok or off")
+        if not text_ok(st[2]):
+            ap.error("--status TEXT: at most {} printable ASCII characters".format(MAX_TEXT))
     key_pem = open(a.key, "rb").read()
     mpath = os.path.join(a.www, "manifest.txt")
-    m = parse_manifest(open(mpath, encoding="ascii").read()) if os.path.exists(mpath) else {"mods": {}, "launcher": None}
+    m = parse_manifest(open(mpath, encoding="ascii").read()) if os.path.exists(mpath) else empty_manifest()
     if a.asi:
         if not (a.mod_version and VERSION.match(a.mod_version) and a.game_pe):
             ap.error("--asi needs --mod-version a.b.c and --game-pe")
@@ -171,6 +231,14 @@ def main(argv=None):
         m["mods"].pop(pe.upper().replace("0X", ""), None)
     if a.remove_launcher:
         m["launcher"] = None
+    if a.clear_notice:
+        m["notice"] = None
+    if a.notice:
+        m["notice"] = (a.notice[0], a.notice[1])
+    for pe in a.clear_status:
+        m["status"].pop(pe.upper().replace("0X", ""), None)
+    for pe, state, text in a.status:
+        m["status"][pe] = (state, text)
     data = build_manifest(m)
     parse_manifest(data.decode("ascii"))  # what clients will read
     sig = sign(data, key_pem)

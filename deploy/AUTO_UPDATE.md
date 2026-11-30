@@ -18,10 +18,18 @@ On disk: `C:\wwwroot\cdmp\update\`. nginx: `deploy/cdmp.conf` (`location ~ ^/upd
 cdmp-update 1
 mod <a.b.c> <game PE timestamp, 8 uppercase hex> <sha256> <size> <https url>   one per game build
 launcher <a.b.c> <sha256> <size> <https url>
+notice <info|warn> <text to the end of the line>                at most one: the launcher's banner
+status <game PE timestamp> <ok|off> <text to the end of the line>   one per game build
 ```
 
 Clients ignore line kinds they don't know. A malformed `mod` or `launcher` line rejects the whole
-manifest.
+manifest. A malformed `notice` or `status` line is only skipped. Their text is printable ASCII, at
+most 300 characters. Clients from before these lines skip them as unknown kinds, so adding them never
+breaks an update.
+
+- `notice`: the launcher shows it as a banner at the top (`warn` in amber). The mod logs it.
+- `status ... off`: co-op is known not to work on that game build (say, right after a game patch).
+  The launcher shows the text under the game folder and asks before Start. The mod logs a WRN line.
 
 ## Key
 
@@ -38,6 +46,10 @@ cd tools\update
 py -3.12 -I publish_update.py --asi ..\..\build\bin\Release\cdmp.asi --mod-version 0.4.6 --game-pe 6B07E5E9
 py -3.12 -I publish_update.py --launcher ..\..\dist\launcher-0.6.4\CDMP-Launcher.exe --launcher-version 0.6.4
 py -3.12 -I publish_update.py --remove-mod 6B07E5E9      # stop offering that build's mod
+py -3.12 -I publish_update.py --notice warn "Game patch out: co-op is off until the mod catches up."
+py -3.12 -I publish_update.py --clear-notice
+py -3.12 -I publish_update.py --status 6B07E5E9 off "Broken by today's game patch, fix coming."
+py -3.12 -I publish_update.py --clear-status 6B07E5E9
 add --dry-run to see the new manifest first
 ```
 
@@ -64,7 +76,8 @@ Rules:
 
 ## Launcher behaviour
 
-- **On open:** it fetches and verifies the manifest in the background.
+- **On open:** it fetches and verifies the manifest in the background. With updates off it still
+  reads the manifest for the notice and the game build's status, and downloads nothing.
 - **Newer launcher:** it downloads the exe and checks size and SHA-256. It writes `<exe>.new` and
   checks that file's own version, renames the running exe to `<exe>.old` and `.new` to the exe, then
   restarts. If Start was already pressed it waits until next time instead. `.old` is deleted on the

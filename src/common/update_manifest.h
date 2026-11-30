@@ -5,7 +5,11 @@
 //   cdmp-update 1
 //   mod <a.b.c> <game PE timestamp, 8 hex> <sha256 hex> <size> <https url>
 //   launcher <a.b.c> <sha256 hex> <size> <https url>
-// Other line kinds are ignored. The .sig is base64 of a 64-byte ECDSA P-256
+//   notice <info|warn> <text to the end of the line>       (a message for everyone)
+//   status <game PE timestamp> <ok|off> <text to the end of the line>
+//                                    (off = co-op known broken on that game build)
+// Other line kinds are ignored, so older mods and launchers read a list with
+// notice/status lines exactly as before. The .sig is base64 of a 64-byte ECDSA P-256
 // signature (r||s) over SHA-256 of the exact manifest bytes; only a manifest
 // signed by the key in common/update_key.h is believed.
 
@@ -39,16 +43,33 @@ struct ModEntry {
     uint64_t size = 0;
     std::string url;
 };
+struct Notice {
+    bool warn = false;
+    std::string text;
+};
+struct BuildStatus {
+    uint32_t game_pe = 0;
+    bool off = false;  // co-op is known not to work on this build
+    std::string text;
+};
 struct Manifest {
     std::vector<ModEntry> mods;
+    std::optional<Notice> notice;      // the last valid notice line
+    std::vector<BuildStatus> statuses;  // one per game build (the last line wins)
 };
 // Only `mod` lines that are complete and sane are kept (https url on
-// kUpdateHost, size 1 B..32 MB, 64-hex sha). Nullopt if the first line is not
-// "cdmp-update 1".
+// kUpdateHost, size 1 B..32 MB, 64-hex sha). Notice/status text: printable
+// ASCII only, at most kMaxNoticeText characters (it ends up in the log; no
+// control characters to fake extra lines); a bad one is skipped. Nullopt if
+// the first line is not "cdmp-update 1".
 std::optional<Manifest> parse_manifest(std::string_view text);
 
 inline constexpr const char* kUpdateHost = "cdmp.breakneckhosting.com";
 inline constexpr uint64_t kMaxModBytes = 32ull * 1024 * 1024;
+inline constexpr size_t kMaxNoticeText = 300;
+
+// The status line for this game build, or null.
+const BuildStatus* status_for(const Manifest& m, uint32_t game_pe);
 
 // The mod to install for this game build if it is newer than `current`.
 std::optional<ModEntry> newer_mod(const Manifest& m, uint32_t game_pe, const Version& current);

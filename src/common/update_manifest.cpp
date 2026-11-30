@@ -45,6 +45,24 @@ bool url_ok(std::string_view url) {
     return true;
 }
 
+// The text after `prefix` (the line's fields, single spaces, as the launcher
+// reads them) and one space; false if the line does not start that way, or
+// the text is too long or has anything but printable ASCII.
+bool text_after(std::string_view line, const std::string& prefix, std::string& out) {
+    if (line.substr(0, prefix.size()) != prefix) return false;
+    std::string_view t = line.substr(prefix.size());
+    if (!t.empty()) {
+        if (t[0] != ' ') return false;
+        t.remove_prefix(1);
+    }
+    if (t.size() > kMaxNoticeText) return false;
+    for (const char c : t) {
+        if (c < ' ' || c > '~') return false;
+    }
+    out.assign(t);
+    return true;
+}
+
 }  // namespace
 
 std::optional<Version> parse_version(std::string_view text) {
@@ -79,7 +97,23 @@ std::optional<Manifest> parse_manifest(std::string_view text) {
     if (trim(lines[0]) != "cdmp-update 1") return std::nullopt;
     Manifest m;
     for (size_t i = 1; i < lines.size(); ++i) {
-        const auto f = split(trim(lines[i]), ' ');
+        const std::string_view line = trim(lines[i]);
+        const auto f = split(line, ' ');
+        if (f.size() >= 3 && f[0] == "notice" && (f[1] == "info" || f[1] == "warn")) {
+            Notice n;
+            n.warn = f[1] == "warn";
+            if (text_after(line, "notice " + std::string(f[1]), n.text) && !n.text.empty()) m.notice = std::move(n);
+            continue;
+        }
+        if (f.size() >= 3 && f[0] == "status" && f[1].size() == 8 && is_hex(f[1]) && (f[2] == "ok" || f[2] == "off")) {
+            BuildStatus st;
+            st.off = f[2] == "off";
+            const std::string prefix = "status " + std::string(f[1]) + " " + std::string(f[2]);
+            if (!parse_num(f[1], st.game_pe, 16) || !text_after(line, prefix, st.text)) continue;
+            std::erase_if(m.statuses, [&](const BuildStatus& o) { return o.game_pe == st.game_pe; });
+            m.statuses.push_back(std::move(st));
+            continue;
+        }
         if (f.size() != 6 || f[0] != "mod") continue;
         ModEntry e;
         const auto v = parse_version(f[1]);
@@ -95,6 +129,13 @@ std::optional<Manifest> parse_manifest(std::string_view text) {
         m.mods.push_back(std::move(e));
     }
     return m;
+}
+
+const BuildStatus* status_for(const Manifest& m, uint32_t game_pe) {
+    for (const BuildStatus& st : m.statuses) {
+        if (st.game_pe == game_pe) return &st;
+    }
+    return nullptr;
 }
 
 std::optional<ModEntry> newer_mod(const Manifest& m, uint32_t game_pe, const Version& current) {

@@ -1442,6 +1442,7 @@ int main() {
     test_live_crash_upload();
     test_update_version();
     test_update_manifest();
+    test_update_notice_status();
     test_update_crypto();
     if (g_failures == 0) std::printf("All tests passed\n");
     return g_failures == 0 ? 0 : 1;
