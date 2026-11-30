@@ -62,7 +62,7 @@ constexpr wchar_t kDefaultIni[] =
     L"; Playout delay in ms: it adapts to the connection between delay_floor_ms and delay_ms\r\n"
     L"; (longer = smoother climbing, more lag). delay_floor_ms=delay_ms = a fixed delay.\r\n"
     L"delay_ms=300\r\n"
-    L"delay_floor_ms=120\r\n"
+    L"delay_floor_ms=200\r\n"
     L"; 1 = copy your save folder before the first co-op connection of each session (newest 5 kept,\r\n"
     L"; in %LOCALAPPDATA%\\Pearl Abyss\\CD\\save_cdmp_backups)\r\n"
     L"save_backup=1\r\n"

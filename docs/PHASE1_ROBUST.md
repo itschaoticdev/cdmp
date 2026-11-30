@@ -130,7 +130,7 @@ live log, and when the previous session's log is uploaded as a crash report
 | Section | Key | Default | Meaning |
 |---|---|---|---|
 | `[coop]` | `delay_ms` | 300 | now the **largest** playout delay (was: the fixed one) |
-| `[coop]` | `delay_floor_ms` | 120 | smallest playout delay; = `delay_ms` for a fixed delay |
+| `[coop]` | `delay_floor_ms` | 200 | smallest playout delay (200 = the old fixed kit value, so it only grows on bad links); = `delay_ms` for a fixed delay |
 | `[coop]` | `save_backup` | 1 | copy the save folder before co-op (newest 5 kept) |
 | `[net]` | `debug_no_timeout` | 0 | 1 = session timeout 1 h instead of 5 s |
 

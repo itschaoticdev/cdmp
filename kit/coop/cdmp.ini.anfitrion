@@ -44,7 +44,7 @@ enabled=1
 ; Retardo de reproduccion en ms: se adapta a la conexion entre delay_floor_ms y delay_ms
 ; (mas = escaladas mas suaves, pero mas retraso). delay_floor_ms=delay_ms = retardo fijo.
 delay_ms=300
-delay_floor_ms=120
+delay_floor_ms=200
 ; 1 = copia tu carpeta de partidas antes de la primera conexion de cada sesion (se guardan
 ; las 5 ultimas en %LOCALAPPDATA%\Pearl Abyss\CD\save_cdmp_backups)
 save_backup=1

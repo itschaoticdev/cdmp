@@ -67,7 +67,7 @@ struct Config {
     // delay_ms, following the jitter measured; floor = delay_ms is the old
     // fixed delay. Longer = smoother climb-ups, more lag.
     uint32_t coop_delay_ms = 300;        // the most it can grow to
-    uint32_t coop_delay_floor_ms = 120;  // the least it goes down to
+    uint32_t coop_delay_floor_ms = 200;  // the least it goes down to
     // Copy %LOCALAPPDATA%\Pearl Abyss\CD\save before the first co-op
     // connection of each game session (newest 5 kept; save_backup_task.h).
     bool coop_save_backup = true;
