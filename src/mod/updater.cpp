@@ -1,0 +1,201 @@
+#include "mod/updater.h"
+
+#include <windows.h>
+#include <winhttp.h>
+
+#include <chrono>
+#include <ctime>
+#include <string>
+#include <vector>
+
+#include "common/update_key.h"
+#include "common/update_manifest.h"
+#include "mod/log.h"
+
+namespace cdmp::updater {
+namespace {
+
+constexpr DWORD kStartDelayMs = 20000;
+constexpr size_t kMaxManifestBytes = 64 * 1024;
+
+Settings g_settings;
+
+std::string narrow(const std::wstring& w) {
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<size_t>(n > 0 ? n : 0), '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+// GET https://kUpdateHost<path>; the body if HTTP 200 and at most `cap` bytes.
+bool http_get(const std::string& path, size_t cap, std::string& body, int& status) {
+    status = 0;
+    body.clear();
+    const std::wstring ua = L"cdmp-updater/" + std::wstring(g_settings.version.begin(), g_settings.version.end());
+    HINTERNET s = WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                              WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!s) return false;
+    WinHttpSetTimeouts(s, 10000, 10000, 15000, 30000);
+    const std::string host = update::kUpdateHost;
+    const std::wstring whost(host.begin(), host.end());
+    const std::wstring wpath(path.begin(), path.end());
+    bool ok = false;
+    HINTERNET c = WinHttpConnect(s, whost.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
+    HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", wpath.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                         WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
+                    : nullptr;
+    if (r && WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(r, nullptr)) {
+        DWORD code = 0, len = sizeof code;
+        if (WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                                &code, &len, WINHTTP_NO_HEADER_INDEX)) {
+            status = static_cast<int>(code);
+        }
+        ok = status == 200;
+        while (ok) {
+            DWORD avail = 0;
+            if (!WinHttpQueryDataAvailable(r, &avail)) {
+                ok = false;
+                break;
+            }
+            if (avail == 0) break;
+            if (body.size() + avail > cap) {
+                ok = false;
+                break;
+            }
+            const size_t at = body.size();
+            body.resize(at + avail);
+            DWORD got = 0;
+            if (!WinHttpReadData(r, body.data() + at, avail, &got)) {
+                ok = false;
+                break;
+            }
+            body.resize(at + got);
+        }
+    }
+    if (r) WinHttpCloseHandle(r);
+    if (c) WinHttpCloseHandle(c);
+    WinHttpCloseHandle(s);
+    return ok;
+}
+
+std::string path_of(const std::string& url) {
+    const std::string prefix = std::string("https://") + update::kUpdateHost;
+    return url.substr(prefix.size());
+}
+
+bool write_file(const std::wstring& path, const std::string& data) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const bool ok = WriteFile(h, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) &&
+                    written == data.size() && FlushFileBuffers(h);
+    CloseHandle(h);
+    if (!ok) DeleteFileW(path.c_str());
+    return ok;
+}
+
+uint32_t game_pe_timestamp() {
+    __try {
+        const auto base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+        const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+        return nt->FileHeader.TimeDateStamp;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+void run() {
+    const std::wstring asi = g_settings.asi_path, old_asi = asi + L".old", new_asi = asi + L".new";
+    // Last start's swap: the old file is no longer loaded by anyone.
+    if (GetFileAttributesW(old_asi.c_str()) != INVALID_FILE_ATTRIBUTES && DeleteFileW(old_asi.c_str())) {
+        log::info("Update: the previous version's file (cdmp.asi.old) removed");
+    }
+    DeleteFileW(new_asi.c_str());
+    const auto current = update::parse_version(g_settings.version);
+    const uint32_t pe = game_pe_timestamp();
+    if (!current || !pe) {
+        log::warn("Update: own version or game build unknown; not checking");
+        return;
+    }
+    const std::string bust = "?t=" + std::to_string(static_cast<long long>(std::time(nullptr)));
+    std::string manifest, sig_text;
+    int status = 0;
+    if (!http_get("/update/manifest.txt" + bust, kMaxManifestBytes, manifest, status) ||
+        !http_get("/update/manifest.txt.sig" + bust, 4096, sig_text, status)) {
+        log::info("Update: could not check for a new version (HTTP {}); trying again next start", status);
+        return;
+    }
+    const auto sig = update::base64_decode(sig_text);
+    if (!sig || !update::verify_signature(update::kPublicKey, manifest, *sig)) {
+        log::warn("Update: the update list's signature is not valid; ignored");
+        return;
+    }
+    const auto m = update::parse_manifest(manifest);
+    if (!m) {
+        log::warn("Update: the update list could not be read; ignored");
+        return;
+    }
+    const auto e = update::newer_mod(*m, pe, *current);
+    if (!e) {
+        log::info("Update: {} is the newest version for game build {:08X}", g_settings.version, pe);
+        return;
+    }
+    log::info("Update: version {} is out for this game build; downloading ({} KB)", update::to_string(e->version),
+              e->size / 1024);
+    std::string file;
+    if (!http_get(path_of(e->url), static_cast<size_t>(e->size), file, status) || file.size() != e->size) {
+        log::warn("Update: download of {} failed (HTTP {}, {} of {} bytes); trying again next start",
+                  update::to_string(e->version), status, file.size(), e->size);
+        return;
+    }
+    if (update::sha256_hex(file.data(), file.size()) != e->sha256) {
+        log::warn("Update: the downloaded file does not match the update list (SHA-256); not installed");
+        return;
+    }
+    if (!write_file(new_asi, file)) {
+        log::warn("Update: could not write {} (error {}); not installed", narrow(new_asi), GetLastError());
+        return;
+    }
+    if (!MoveFileExW(asi.c_str(), old_asi.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        log::warn("Update: could not move the current cdmp.asi aside (error {}); not installed", GetLastError());
+        DeleteFileW(new_asi.c_str());
+        return;
+    }
+    if (!MoveFileExW(new_asi.c_str(), asi.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        const DWORD err = GetLastError();
+        MoveFileExW(old_asi.c_str(), asi.c_str(), MOVEFILE_REPLACE_EXISTING);  // put ours back
+        DeleteFileW(new_asi.c_str());
+        log::warn("Update: could not put the new cdmp.asi in place (error {}); kept {}", err, g_settings.version);
+        return;
+    }
+    log::info("Update: version {} installed; it runs the next time you start the game "
+              "([update] auto=0 in cdmp.ini turns updates off)",
+              update::to_string(e->version));
+}
+
+DWORD WINAPI thread_main(LPVOID) {
+    Sleep(kStartDelayMs);
+    try {
+        run();
+    } catch (...) {
+        log::warn("Update: check failed unexpectedly; trying again next start");
+    }
+    return 0;
+}
+
+}  // namespace
+
+void start(const Settings& s) {
+    if (!s.enabled) {
+        log::info("Update: automatic updates off ([update] auto=0)");
+        return;
+    }
+    if (s.asi_path.empty()) return;
+    g_settings = s;
+    if (HANDLE t = CreateThread(nullptr, 0, thread_main, nullptr, 0, nullptr)) CloseHandle(t);
+}
+
+}  // namespace cdmp::updater

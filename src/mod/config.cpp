@@ -65,7 +65,11 @@ constexpr wchar_t kDefaultIni[] =
     L"[report]\r\n"
     L"; 1 (default) sends this log live to the CDMP developer while you play, to help fix bugs\r\n"
     L"; (it has your player name; room codes are removed). Also sends the last log after a crash. 0 = off.\r\n"
-    L"live_log=1\r\n";
+    L"live_log=1\r\n"
+    L"\r\n"
+    L"[update]\r\n"
+    L"; 1 (default): a newer mod for your game version is downloaded and used from the next start. 0 = off.\r\n"
+    L"auto=1\r\n";
 
 std::wstring read_string(const std::wstring& path, const wchar_t* section, const wchar_t* key,
                          const std::string& fallback) {
@@ -203,6 +207,7 @@ Config load_config(const std::wstring& ini_path) {
         if (!v.empty()) c.coop_minimap_icon = static_cast<int>(std::wcstol(v.c_str(), nullptr, 0));
     }
     c.report_live_log = read_uint(ini_path, L"report", L"live_log", 1) != 0;
+    c.update_auto = read_uint(ini_path, L"update", L"auto", 1) != 0;
     return c;
 }
 

@@ -30,6 +30,7 @@
 #include "common/relay.h"
 #include "common/relay_transport.h"
 #include "common/room_code.h"
+#include "common/update_manifest.h"
 #include "common/udp.h"
 
 using namespace cdmp;
@@ -1396,6 +1397,7 @@ void test_enemy_zone_machine() {
 #include "load_transform_tests.inc"
 #include "character_no_tests.inc"
 #include "live_log_tests.inc"
+#include "update_tests.inc"
 
 }  // namespace
 
@@ -1435,6 +1437,9 @@ int main() {
     test_live_clean_and_json();
     test_live_queue();
     test_live_crash_upload();
+    test_update_version();
+    test_update_manifest();
+    test_update_crypto();
     if (g_failures == 0) std::printf("All tests passed\n");
     return g_failures == 0 ? 0 : 1;
 }

@@ -1,0 +1,87 @@
+// Auto-update manifest (common/update_manifest.h). Included by tests.cpp.
+
+void test_update_version() {
+    using namespace cdmp::update;
+    auto v = parse_version("0.4.6");
+    CHECK(v && v->major == 0 && v->minor == 4 && v->patch == 6);
+    v = parse_version("1.12.300 (build ABC)");
+    CHECK(v && v->major == 1 && v->minor == 12 && v->patch == 300);
+    CHECK(!parse_version("0.4"));
+    CHECK(!parse_version("0.4.x"));
+    CHECK(!parse_version("a.b.c"));
+    CHECK(!parse_version("0.4.5x"));
+    CHECK(*parse_version("0.4.5") < *parse_version("0.4.6"));
+    CHECK(*parse_version("0.4.9") < *parse_version("0.4.10"));
+    CHECK(*parse_version("0.9.9") < *parse_version("1.0.0"));
+    CHECK(!(*parse_version("0.4.6") < *parse_version("0.4.6")));
+    CHECK(to_string(*parse_version("2.3.4")) == "2.3.4");
+}
+
+void test_update_manifest() {
+    using namespace cdmp::update;
+    const std::string sha(64, 'a');
+    const std::string good = "https://cdmp.breakneckhosting.com/update/files/cdmp-0.4.6-6B07E5E9.asi";
+    const std::string text = "cdmp-update 1\n"
+                             "mod 0.4.6 6B07E5E9 " + sha + " 4446208 " + good + "\n"
+                             "mod 0.4.7 6B07E5E9 " + sha + " 4446208 " + good + "\n"
+                             "mod 0.5.0 6AE58024 " + sha + " 100 " + good + "\n"
+                             "launcher 0.6.4 " + sha + " 100 https://cdmp.breakneckhosting.com/update/files/L.exe\n"
+                             "future kind of line\n"
+                             // refused: other host, http, bad sha, too big, zero size, bad pe, extra field
+                             "mod 0.9.0 6B07E5E9 " + sha + " 100 https://evil.example.com/x.asi\n"
+                             "mod 0.9.0 6B07E5E9 " + sha + " 100 http://cdmp.breakneckhosting.com/x.asi\n"
+                             "mod 0.9.0 6B07E5E9 " + std::string(63, 'a') + " 100 " + good + "\n"
+                             "mod 0.9.0 6B07E5E9 " + sha + " 99999999999 " + good + "\n"
+                             "mod 0.9.0 6B07E5E9 " + sha + " 0 " + good + "\n"
+                             "mod 0.9.0 6B07E5E " + sha + " 100 " + good + "\n"
+                             "mod 0.9.0 6B07E5E9 " + sha + " 100 " + good + " extra\n";
+    const auto m = parse_manifest(text);
+    CHECK(m && m->mods.size() == 3);
+    // The newest for this build, only if newer than ours.
+    auto e = newer_mod(*m, 0x6B07E5E9, *parse_version("0.4.5"));
+    CHECK(e && to_string(e->version) == "0.4.7" && e->size == 4446208 && e->url == good && e->sha256 == sha);
+    CHECK(!newer_mod(*m, 0x6B07E5E9, *parse_version("0.4.7")));
+    CHECK(!newer_mod(*m, 0x6B07E5E9, *parse_version("0.5.0")));
+    CHECK(!newer_mod(*m, 0x12345678, *parse_version("0.0.1")));  // other game build: nothing
+    e = newer_mod(*m, 0x6AE58024, *parse_version("0.4.5"));
+    CHECK(e && to_string(e->version) == "0.5.0");
+    // Header must be first and exact; CRLF tolerated.
+    CHECK(!parse_manifest("cdmp-update 2\n"));
+    CHECK(!parse_manifest(""));
+    CHECK(!parse_manifest("mod 0.4.6\ncdmp-update 1\n"));
+    const auto crlf = parse_manifest("cdmp-update 1\r\nmod 0.4.6 6B07E5E9 " + sha + " 10 " + good + "\r\n");
+    CHECK(crlf && crlf->mods.size() == 1);
+    const auto upper = parse_manifest("cdmp-update 1\nmod 0.4.6 6b07e5e9 " + std::string(64, 'B') + " 10 " + good);
+    CHECK(upper && upper->mods.size() == 1 && upper->mods[0].sha256 == std::string(64, 'b') &&
+          upper->mods[0].game_pe == 0x6B07E5E9);
+}
+
+void test_update_crypto() {
+    using namespace cdmp::update;
+    // SHA-256 test vector.
+    CHECK(sha256_hex("abc", 3) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    auto b = base64_decode("aGVsbG8gd29ybGQ=");
+    CHECK(b && std::string(b->begin(), b->end()) == "hello world");
+    b = base64_decode(" aGVs\nbG8= ");
+    CHECK(b && std::string(b->begin(), b->end()) == "hello");
+    CHECK(!base64_decode("aGVs*G8="));
+    CHECK(!base64_decode("aGVsbG8=x"));
+
+    // Sign with a throwaway key, verify with its public half.
+    const std::string manifest = "cdmp-update 1\nmod 0.4.6 6B07E5E9 " + std::string(64, 'a') + " 10 x\n";
+    uint8_t pub[64] = {};
+    std::vector<uint8_t> sig;
+    CHECK(sign_with_throwaway_key(manifest, pub, sig) && sig.size() == 64);
+    CHECK(verify_signature(pub, manifest, sig));
+    std::string tampered = manifest;
+    tampered[20] ^= 1;
+    CHECK(!verify_signature(pub, tampered, sig));
+    auto bad = sig;
+    bad[5] ^= 0x40;
+    CHECK(!verify_signature(pub, manifest, bad));
+    CHECK(!verify_signature(pub, manifest, std::vector<uint8_t>(sig.begin(), sig.begin() + 63)));
+    uint8_t other[64];
+    std::memcpy(other, pub, 64);
+    other[10] ^= 1;  // not on the curve / another key
+    CHECK(!verify_signature(other, manifest, sig));
+}

@@ -138,6 +138,11 @@ struct Config {
     // 11-29: on by default); the log says so at start, with how to turn it
     // off. The log has their player name; room codes are removed.
     bool report_live_log = true;
+
+    // [update] auto: a newer cdmp.asi for this game build is downloaded,
+    // checked against the signed update list and used from the next start
+    // (mod/updater.h). On unless auto=0.
+    bool update_auto = true;
 };
 
 Config load_config(const std::wstring& ini_path);

@@ -1,0 +1,68 @@
+#pragma once
+// Auto-update manifest (tools/update/publish_update.py writes and signs it):
+//   https://cdmp.breakneckhosting.com/update/manifest.txt  (+ manifest.txt.sig)
+// ASCII, LF lines:
+//   cdmp-update 1
+//   mod <a.b.c> <game PE timestamp, 8 hex> <sha256 hex> <size> <https url>
+//   launcher <a.b.c> <sha256 hex> <size> <https url>
+// Other line kinds are ignored. The .sig is base64 of a 64-byte ECDSA P-256
+// signature (r||s) over SHA-256 of the exact manifest bytes; only a manifest
+// signed by the key in common/update_key.h is believed.
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace cdmp::update {
+
+struct Version {
+    uint32_t major = 0, minor = 0, patch = 0;
+    friend bool operator<(const Version& a, const Version& b) {
+        if (a.major != b.major) return a.major < b.major;
+        if (a.minor != b.minor) return a.minor < b.minor;
+        return a.patch < b.patch;
+    }
+    friend bool operator==(const Version& a, const Version& b) {
+        return a.major == b.major && a.minor == b.minor && a.patch == b.patch;
+    }
+};
+// "0.4.5" (anything after the third number, like " (build ...)", is ignored).
+std::optional<Version> parse_version(std::string_view text);
+std::string to_string(const Version& v);
+
+struct ModEntry {
+    Version version;
+    uint32_t game_pe = 0;
+    std::string sha256;  // 64 lowercase hex digits
+    uint64_t size = 0;
+    std::string url;
+};
+struct Manifest {
+    std::vector<ModEntry> mods;
+};
+// Only `mod` lines that are complete and sane are kept (https url on
+// kUpdateHost, size 1 B..32 MB, 64-hex sha). Nullopt if the first line is not
+// "cdmp-update 1".
+std::optional<Manifest> parse_manifest(std::string_view text);
+
+inline constexpr const char* kUpdateHost = "cdmp.breakneckhosting.com";
+inline constexpr uint64_t kMaxModBytes = 32ull * 1024 * 1024;
+
+// The mod to install for this game build if it is newer than `current`.
+std::optional<ModEntry> newer_mod(const Manifest& m, uint32_t game_pe, const Version& current);
+
+// base64 (standard alphabet, optional padding, whitespace ignored).
+std::optional<std::vector<uint8_t>> base64_decode(std::string_view text);
+// SHA-256 as 64 lowercase hex digits.
+std::string sha256_hex(const void* data, size_t size);
+// ECDSA P-256 / SHA-256 check of `sig` (64 B r||s) over `data` with the raw
+// public key X||Y (64 B).
+bool verify_signature(const uint8_t (&public_key)[64], std::string_view data, const std::vector<uint8_t>& sig);
+
+// Tests only: signs `data` with a fresh throwaway P-256 key; its public half
+// in `public_key`. False if BCrypt failed.
+bool sign_with_throwaway_key(std::string_view data, uint8_t (&public_key)[64], std::vector<uint8_t>& sig);
+
+}  // namespace cdmp::update

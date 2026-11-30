@@ -18,6 +18,7 @@
 #include "mod/config.h"
 #include "mod/crash_log.h"
 #include "mod/live_log.h"
+#include "mod/updater.h"
 #include "mod/game/game_errors.h"
 #include "mod/game/offsets.h"
 #include "mod/game/player_reader.h"
@@ -781,6 +782,13 @@ DWORD WINAPI worker(LPVOID) {
             ls.name = cfg.player_name;
             ls.host = cfg.net_role_host;
             live_log::start(ls);
+        }
+        {
+            updater::Settings us;
+            us.enabled = cfg.update_auto;
+            us.asi_path = module_path(g_self);
+            us.version = CDMP_VERSION;
+            updater::start(us);
         }
         log::info("Config: player '{}', peer {}:{}, {} Hz, net {}, co-op {}", cfg.player_name,
                   cfg.peer_host, cfg.peer_port, cfg.send_rate_hz, cfg.net_enabled ? "on" : "off",
