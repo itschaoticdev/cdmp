@@ -17,6 +17,7 @@ public sealed class MainForm : Form
     // Shown when the update list says co-op is known not to work on the installed game build.
     private readonly Label _buildOff = new() { AutoSize = true, Font = Theme.Label, ForeColor = Theme.Bad, Visible = false, MaximumSize = new Size(470, 0) };
     private UpdateManifest? _manifest;
+    private TableLayoutPanel _root = null!;
     private readonly Label _gamePath = new() { AutoSize = true, ForeColor = Theme.Ink, Font = Theme.Body, MaximumSize = new Size(380, 0) };
     private readonly Label _modState = new() { AutoSize = true, Font = Theme.Body };
     private readonly Button _browse = new() { Text = "Change...", Width = 90, Height = 28 };
@@ -45,6 +46,7 @@ public sealed class MainForm : Form
     private Version? _pendingModVersion;
     private uint _pendingModPe;
     private bool _started;
+    private readonly Label _ping = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, Text = "Relay ping: measuring..." };
     private readonly Label _status = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(470, 0) };
     private readonly FlowLayoutPanel _hostPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 2) };
     private readonly FlowLayoutPanel _joinPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 2) };
@@ -58,10 +60,10 @@ public sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(540, 690);
+        ClientSize = new Size(540, BaseHeight);
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
 
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(22, 18, 22, 14), AutoScroll = true };
+        var root = _root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(22, 18, 22, 14), AutoScroll = true };
         Controls.Add(root);
 
         root.Controls.Add(_notice);
@@ -96,6 +98,8 @@ public sealed class MainForm : Form
         root.Controls.Add(playHolder);
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         playHolder.Width = 490;
+        _ping.Margin = new Padding(3, 0, 3, 4);
+        root.Controls.Add(_ping);
         root.Controls.Add(_status);
         root.Controls.Add(Row(_sendLogs, _backups));
         root.Controls.Add(Row(_liveLog));
@@ -146,6 +150,7 @@ public sealed class MainForm : Form
             else UpdateNote("Automatic updates are off.");
         };
         Shown += async (_, _) => await CheckUpdatesAsync();
+        Shown += async (_, _) => await MeasurePingAsync();
 
         if (_s.GameDir == null || Game.BinFolder(_s.GameDir) == null) _s.GameDir = Game.Find();
         RefreshGame();
@@ -169,6 +174,7 @@ public sealed class MainForm : Form
     private void RefreshGame()
     {
         var bin = Bin;
+        ShowBuildStatus(bin);
         if (bin == null)
         {
             _gamePath.Text = "Crimson Desert not found. Click Change... and pick its folder.";
@@ -180,7 +186,6 @@ public sealed class MainForm : Form
         _gamePath.Text = bin;
         _install.Enabled = true;
         _play.Enabled = true;
-        ShowBuildStatus(bin);
         var problem = Game.BuildProblem(bin);
         if (problem != null) Status(problem, bad: true);
         else if (_status.Text.StartsWith(Game.BuildProblemPrefix)) Status(""); // a supported folder was picked after an old one
@@ -278,6 +283,14 @@ public sealed class MainForm : Form
         RefreshGame();
     }
 
+    /// <summary>The round trip to the relay both players go through: a high one explains laggy co-op before it starts.</summary>
+    private async Task MeasurePingAsync()
+    {
+        var ms = await RelayPing.MeasureAsync(_s.Relay);
+        _ping.Text = ms is { } n ? $"Relay ping: {n} ms" : "Relay ping: no answer (offline, or UDP blocked by a firewall?)";
+        _ping.ForeColor = ms == null ? Theme.Bad : Theme.Muted;
+    }
+
     // Where the mod copies the game's saves at the first co-op connection of a session (it keeps the newest 5).
     // The mod makes them, so they exist however the game was started; the launcher only shows the folder.
     public static string SaveBackupFolder() =>
@@ -335,15 +348,37 @@ public sealed class MainForm : Form
         _buildOff.Visible = off != null;
         _buildOff.Text = off is { Length: > 0 } ? $"Co-op is known not to work on this game version yet: {off}"
                                                  : "Co-op is known not to work on this game version yet.";
+        FitHeight();
     }
 
-    private void ShowNotice(UpdateNotice? n)
+    internal void ShowNotice(UpdateNotice? n)
     {
         _notice.Visible = n != null;
-        if (n == null) return;
+        if (n == null) { FitHeight(); return; }
         _notice.Text = n.Text;
         _notice.BackColor = n.Warn ? Theme.WarnGround : Theme.Panel;
         _notice.ForeColor = n.Warn ? Theme.Warn : Theme.Ink;
+        FitHeight();
+    }
+
+    private const int BaseHeight = 700;
+
+    /// <summary>Grows the window for the banner / build warning instead of hiding the bottom rows behind a scroll bar.</summary>
+    private void FitHeight()
+    {
+        if (_root == null) return;
+        // A wrapped label gets its final height only after the current layout pass: measure after it.
+        if (IsHandleCreated) BeginInvoke(MeasureAndFit);
+        else MeasureAndFit();
+    }
+
+    private void MeasureAndFit()
+    {
+        _root.PerformLayout();
+        var footer = _root.Controls[_root.Controls.Count - 1];  // always the last row
+        int want = Math.Max(BaseHeight, footer.Bottom - _root.AutoScrollPosition.Y + footer.Margin.Bottom + _root.Padding.Bottom);
+        int max = Screen.FromControl(this).WorkingArea.Height - (Height - ClientSize.Height);
+        ClientSize = new Size(ClientSize.Width, Math.Min(want, max));
     }
 
     private bool _checking;

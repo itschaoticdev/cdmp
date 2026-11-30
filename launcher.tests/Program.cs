@@ -1,15 +1,18 @@
 // Checks for the launcher's logic. No framework: each failure prints and the exit code is non-zero.
 using Cdmp.Launcher;
 
-if (args.Length == 2 && args[0] == "--shot")
+if (args.Length is 2 or 3 && args[0] == "--shot")
 {
     // Renders the window off-screen to a PNG (looking at the layout without opening it on a shared desktop).
     ApplicationConfiguration.Initialize();
     using var f = new MainForm { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000), ShowInTaskbar = false };
     f.Show();
+    // --shot file.png warn|info: with a sample notice banner, to look at its colours.
+    if (args.Length == 3) f.ShowNotice(new UpdateNotice(args[2] == "warn", "Game patch 1.0.0.4000 is out. Co-op is off on it until the mod catches up, usually a day or two."));
     Application.DoEvents();
-    using var bmp = new Bitmap(f.ClientSize.Width, f.ClientSize.Height);
-    f.DrawToBitmap(bmp, new Rectangle(Point.Empty, f.ClientSize));
+    // DrawToBitmap draws the whole window, title bar included: size the picture to match.
+    using var bmp = new Bitmap(f.Width, f.Height);
+    f.DrawToBitmap(bmp, new Rectangle(Point.Empty, f.Size));
     bmp.Save(args[1]);
     return 0;
 }
@@ -20,6 +23,14 @@ if (args.Length == 1 && args[0] == "--live-manifest")
     var lm = Updater.FetchManifestAsync().GetAwaiter().GetResult();
     Console.WriteLine(lm == null ? "live manifest: NOT verified" : $"live manifest: verified, {lm.Mods.Count} mod line(s), launcher {lm.Launcher?.Version.ToString() ?? "none"}");
     return lm == null ? 1 : 0;
+}
+
+if (args.Length == 1 && args[0] == "--relay-ping")
+{
+    // Pings the real relay (network; not part of the normal run). A guest Join for a random room: the relay keeps no state.
+    var rp = RelayPing.MeasureAsync(Settings.DefaultRelay).GetAwaiter().GetResult();
+    Console.WriteLine(rp is { } n ? $"relay {Settings.DefaultRelay}: {n} ms" : $"relay {Settings.DefaultRelay}: no answer");
+    return rp == null ? 1 : 0;
 }
 
 int failures = 0;
@@ -316,6 +327,41 @@ Check(new Settings().AutoUpdate, "auto-update defaults on");
 
 // "Save backups" opens the folder the mod writes (phase1-robust: save_cdmp_backups next to the saves).
 Check(MainForm.SaveBackupFolder().EndsWith(@"\Pearl Abyss\CD\save_cdmp_backups"), "save backups folder is the mod's");
+
+{
+    // Relay ping (RelayPing.cs): a guest Join for a random room, answered by a JoinAck (src/common/relay.h).
+    var room = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+    var req = RelayPing.Request(room);
+    Check(req.Length == 64 && req[0] == 'C' && req[1] == 'D' && req[2] == 'R' && req[3] == 1 && req[4] == 1
+          && req.AsSpan(5, 8).SequenceEqual(room) && req[13] == 2 && req.Skip(14).All(x => x == 0), "ping is a padded guest Join");
+    byte[] Ack(byte[] id) => [(byte)'C', (byte)'D', (byte)'R', 1, 0x81, .. id, 2, 0];
+    Check(RelayPing.IsAnswer(Ack(room), room), "JoinAck for our room is the answer");
+    Check(!RelayPing.IsAnswer(Ack([8, 7, 6, 5, 4, 3, 2, 1]), room) && !RelayPing.IsAnswer(Ack(room)[..14], room), "other room / short reply ignored");
+    // A stand-in relay on loopback: first a reply for another room (ignored), then the real JoinAck.
+    using var fake = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+    var fakePort = ((System.Net.IPEndPoint)fake.Client.LocalEndPoint!).Port;
+    int joins = 0;
+    var server = Task.Run(async () =>
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            var r = await fake.ReceiveAsync();
+            if (r.Buffer.Length != 64 || r.Buffer[4] != 1 || r.Buffer[13] != 2) continue;
+            joins++;
+            await fake.SendAsync(Ack([9, 9, 9, 9, 9, 9, 9, 9]), r.RemoteEndPoint);
+            await fake.SendAsync(Ack(r.Buffer[5..13]), r.RemoteEndPoint);
+        }
+    });
+    var ms = RelayPing.MeasureAsync($"127.0.0.1:{fakePort}").GetAwaiter().GetResult();
+    Check(ms is >= 0 and < 1500 && joins == 3, $"ping measured against a stand-in relay ({ms} ms, {joins} joins)");
+    server.Wait(2000);
+    // Nobody listening: no answer, quickly, never an exception.
+    using var closed = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+    var closedPort = ((System.Net.IPEndPoint)closed.Client.LocalEndPoint!).Port;
+    closed.Close();
+    Check(RelayPing.MeasureAsync($"127.0.0.1:{closedPort}", tries: 2, timeoutMs: 300).GetAwaiter().GetResult() == null, "no relay: no answer");
+    Check(RelayPing.MeasureAsync("not an address").GetAwaiter().GetResult() == null, "bad address: no answer");
+}
 
 Console.WriteLine(failures == 0 ? "All launcher tests passed" : $"{failures} failed");
 return failures == 0 ? 0 : 1;
