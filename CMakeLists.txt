@@ -125,7 +125,7 @@ add_library(cdmp_mod SHARED
     src/mod/render/hud.cpp
 )
 cdmp_strict(cdmp_mod)
-target_link_libraries(cdmp_mod PRIVATE cdmp_common imgui safetyhook::safetyhook winhttp)
+target_link_libraries(cdmp_mod PRIVATE cdmp_common imgui safetyhook::safetyhook winhttp version)
 target_include_directories(cdmp_mod PRIVATE ${CMAKE_BINARY_DIR}/generated)
 set_target_properties(cdmp_mod PROPERTIES OUTPUT_NAME "cdmp" PREFIX "" SUFFIX ".asi")
 # Version resource (FileVersion = PROJECT_VERSION): the launcher reads it to never downgrade.

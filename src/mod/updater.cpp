@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <ctime>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -96,6 +97,25 @@ bool write_file(const std::wstring& path, const std::string& data) {
     return ok;
 }
 
+// FileVersion a.b.c of a PE file's version resource (cmake/cdmp_version.rc.in).
+std::optional<update::Version> file_version(const std::wstring& path) {
+    DWORD ignored = 0;
+    const DWORD n = GetFileVersionInfoSizeW(path.c_str(), &ignored);
+    if (!n) return std::nullopt;
+    std::vector<uint8_t> data(n);
+    VS_FIXEDFILEINFO* info = nullptr;
+    UINT len = 0;
+    if (!GetFileVersionInfoW(path.c_str(), 0, n, data.data()) ||
+        !VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&info), &len) || !info || len < sizeof *info) {
+        return std::nullopt;
+    }
+    update::Version v;
+    v.major = HIWORD(info->dwFileVersionMS);
+    v.minor = LOWORD(info->dwFileVersionMS);
+    v.patch = HIWORD(info->dwFileVersionLS);
+    return v;
+}
+
 uint32_t game_pe_timestamp() {
     __try {
         const auto base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
@@ -157,6 +177,14 @@ void run() {
     }
     if (!write_file(new_asi, file)) {
         log::warn("Update: could not write {} (error {}); not installed", narrow(new_asi), GetLastError());
+        return;
+    }
+    // The file must say it is the version the list promised: a mislabelled
+    // one would be downloaded again at every start (as the launcher checks).
+    if (const auto fv = file_version(new_asi); !fv || !(*fv == e->version)) {
+        log::warn("Update: the downloaded file is version {}, not {} as listed; not installed",
+                  fv ? update::to_string(*fv) : std::string("unknown"), update::to_string(e->version));
+        DeleteFileW(new_asi.c_str());
         return;
     }
     if (!MoveFileExW(asi.c_str(), old_asi.c_str(), MOVEFILE_REPLACE_EXISTING)) {
