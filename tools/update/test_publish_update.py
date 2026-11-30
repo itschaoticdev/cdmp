@@ -28,13 +28,30 @@ pub = pu.public_raw(key)
 sha = "ab" * 32
 m = {"mods": {"6B07E5E9": ("0.4.6", sha, 4446208, "https://x/update/files/cdmp-0.4.6-6B07E5E9.asi"),
               "00000001": ("0.1.0", sha, 1, "https://x/a")},
-     "launcher": ("0.6.4", sha, 55000000, "https://x/update/files/CDMP-Launcher-0.6.4.exe")}
+     "launcher": ("0.6.4", sha, 55000000, "https://x/update/files/CDMP-Launcher-0.6.4.exe"),
+     "notice": ("warn", "Game patch out: co-op is off until the mod catches up."),
+     "status": {"6B07E5E9": ("off", "Broken since the patch;  fix coming"), "6AE58024": ("ok", "")}}
 data = pu.build_manifest(m)
 check("manifest starts with header + LF only", data.startswith(b"cdmp-update 1\n") and b"\r" not in data)
 check("mod lines sorted by game build", data.index(b"00000001") < data.index(b"6B07E5E9"))
 check("parse(build(m)) == m", pu.parse_manifest(data.decode()) == m)
-check("empty manifest round trip", pu.parse_manifest(pu.build_manifest({"mods": {}, "launcher": None}).decode())
-      == {"mods": {}, "launcher": None})
+check("empty manifest round trip", pu.parse_manifest(pu.build_manifest(pu.empty_manifest()).decode())
+      == pu.empty_manifest())
+check("notice/status lines written as the clients read them",
+      b"\nnotice warn Game patch out: co-op is off until the mod catches up.\n" in data
+      and b"\nstatus 6AE58024 ok\nstatus 6B07E5E9 off Broken since the patch;  fix coming\n" in data)
+old_style = {"mods": m["mods"], "launcher": m["launcher"], "notice": None, "status": {}}
+check("mod/launcher lines unchanged by notice/status (what older clients read)",
+      pu.build_manifest(old_style).decode().split("\n")[:4] == data.decode().split("\n")[:4])
+for bad in ("cdmp-update 1\nnotice loud x\n", "cdmp-update 1\nnotice warn\n", "cdmp-update 1\nnotice warn \n",
+            "cdmp-update 1\nnotice warn " + "x" * 301 + "\n", "cdmp-update 1\nnotice warn a\tb\n",
+            "cdmp-update 1\nstatus 6b07e5e9 off x\n", "cdmp-update 1\nstatus 6B07E5E9 broken x\n",
+            "cdmp-update 1\nstatus 6B07E5E9\n"):
+    try:
+        pu.parse_manifest(bad)
+        check("rejects " + bad.strip()[14:50], False)
+    except ValueError:
+        check("rejects " + bad.strip()[14:50], True)
 check("unknown line kinds ignored", pu.parse_manifest("cdmp-update 1\nfuture x y\n")["mods"] == {})
 for bad in ("cdmp-update 2\n", "mod 0.4.6 6B07E5E9 {} 1 https://x\n".format(sha),
             "cdmp-update 1\nmod 0.4 6B07E5E9 {} 1 https://x\n".format(sha),
@@ -76,6 +93,34 @@ with tempfile.TemporaryDirectory() as d:
     pu.main(["--remove-mod", "00000000", "--www", www, "--key", kp, "--no-fetch"])
     check("remove leaves an empty signed manifest",
           open(os.path.join(www, "manifest.txt"), "rb").read() == b"cdmp-update 1\n")
+
+    def run(*args):
+        return pu.main(list(args) + ["--www", www, "--key", kp, "--no-fetch"])
+
+    def manifest():
+        return open(os.path.join(www, "manifest.txt"), "rb").read()
+
+    run("--notice", "warn", " Patch day: co-op off. ", "--status", "0x6b07e5e9", "off", "Broken by the patch.")
+    check("--notice and --status written", manifest() == b"cdmp-update 1\nnotice warn Patch day: co-op off.\n"
+                                                         b"status 6B07E5E9 off Broken by the patch.\n")
+    check("... and signed", pu.verify(manifest(), open(os.path.join(www, "manifest.txt.sig"), "rb").read(), pub))
+    run("--status", "6B07E5E9", "ok", "Works again.", "--status", "6AE58024", "off", "x")
+    check("--status replaces that build's line, notice kept",
+          manifest() == b"cdmp-update 1\nnotice warn Patch day: co-op off.\nstatus 6AE58024 off x\n"
+                        b"status 6B07E5E9 ok Works again.\n")
+    run("--clear-notice", "--clear-status", "6AE58024")
+    check("--clear-notice / --clear-status", manifest() == b"cdmp-update 1\nstatus 6B07E5E9 ok Works again.\n")
+    before = manifest()
+    for args in (["--notice", "loud", "x"], ["--notice", "warn", ""], ["--notice", "warn", "x" * 301],
+                 ["--notice", "warn", "caf\u00e9"], ["--notice", "warn", "two\nlines"], ["--notice", "info", "a", "--clear-notice"],
+                 ["--status", "6B07E5", "off", "x"], ["--status", "6B07E5E9", "broken", "x"]):
+        try:
+            run(*args)
+            check("refuses " + " ".join(args)[:40], False)
+        except SystemExit:
+            check("refuses " + " ".join(args)[:40], manifest() == before)
+    run("--notice", "info", "Hi", "--dry-run")
+    check("--dry-run writes nothing", manifest() == before)
 
 print("ALL PASS" if not fails else "{} FAILED".format(fails))
 sys.exit(1 if fails else 0)

@@ -8,18 +8,32 @@ namespace Cdmp.Launcher;
 /// <summary>One file the manifest offers: its version, SHA-256, size and where to get it.</summary>
 internal sealed record UpdateEntry(Version Version, string Sha256, long Size, string Url);
 
+/// <summary>A message from the developer for everyone (a banner); Warn shows it in amber.</summary>
+internal sealed record UpdateNotice(bool Warn, string Text);
+
+/// <summary>Whether co-op works on one game build. Off = known broken (say, right after a game patch).</summary>
+internal sealed record BuildStatus(bool Off, string Text);
+
 /// <summary>
 /// The signed update manifest (tools/update/publish_update.py):
 ///   cdmp-update 1
 ///   mod &lt;a.b.c&gt; &lt;game PE timestamp, 8 uppercase hex&gt; &lt;sha256&gt; &lt;size&gt; &lt;https url&gt;
 ///   launcher &lt;a.b.c&gt; &lt;sha256&gt; &lt;size&gt; &lt;https url&gt;
-/// Other line kinds are ignored; a malformed mod/launcher line rejects the whole manifest.
+///   notice &lt;info|warn&gt; &lt;text to the end of the line&gt;
+///   status &lt;game PE timestamp&gt; &lt;ok|off&gt; &lt;text to the end of the line&gt;
+/// Other line kinds are ignored; a malformed mod/launcher line rejects the whole manifest. A malformed
+/// notice/status line is only skipped: a bad banner must never stop updates. Older launchers and mods
+/// skip notice/status lines as unknown kinds, so adding them to the list breaks nobody.
 /// </summary>
 internal sealed class UpdateManifest
 {
     public const string Header = "cdmp-update 1";
+    /// <summary>Longest notice/status text the publisher writes (tools/update/publish_update.py).</summary>
+    public const int MaxText = 300;
     public Dictionary<uint, UpdateEntry> Mods { get; } = new();
     public UpdateEntry? Launcher { get; private set; }
+    public UpdateNotice? Notice { get; private set; }
+    public Dictionary<uint, BuildStatus> Statuses { get; } = new();
 
     public static UpdateManifest? Parse(byte[] data)
     {
@@ -33,7 +47,7 @@ internal sealed class UpdateManifest
             var f = line.Split(' ');
             if (f[0] == "mod")
             {
-                if (f.Length != 6 || f[2].Length != 8 || !f[2].All(Uri.IsHexDigit) || f[2] != f[2].ToUpperInvariant()) return null;
+                if (f.Length != 6 || !IsPe(f[2])) return null;
                 var e = Entry(f[1], f[3], f[4], f[5]);
                 if (e == null) return null;
                 m.Mods[Convert.ToUInt32(f[2], 16)] = e;
@@ -44,8 +58,32 @@ internal sealed class UpdateManifest
                 m.Launcher = Entry(f[1], f[2], f[3], f[4]);
                 if (m.Launcher == null) return null;
             }
+            else if (f[0] == "notice" && f.Length >= 3 && f[1] is "info" or "warn")
+            {
+                if (Text(line, 2) is { Length: > 0 } t) m.Notice = new UpdateNotice(f[1] == "warn", t);
+            }
+            else if (f[0] == "status" && f.Length >= 3 && IsPe(f[1]) && f[2] is "ok" or "off")
+            {
+                if (Text(line, 3) is { } t) m.Statuses[Convert.ToUInt32(f[1], 16)] = new BuildStatus(f[2] == "off", t);
+            }
         }
         return m;
+    }
+
+    private static bool IsPe(string s) => s.Length == 8 && s.All(Uri.IsHexDigit) && s == s.ToUpperInvariant();
+
+    /// <summary>What follows the first `fields` space-separated fields, or null if it is too long or not printable.</summary>
+    private static string? Text(string line, int fields)
+    {
+        int at = 0;
+        for (int i = 0; i < fields && at >= 0; i++)
+        {
+            at = line.IndexOf(' ', at);
+            if (at >= 0) at++;
+        }
+        var t = at < 0 ? "" : line[at..].TrimEnd('\r', ' ');
+        // Shown in the window as is: no control characters (they could fake extra lines).
+        return t.Length <= MaxText && t.All(c => c is >= ' ' and <= '~') ? t : null;
     }
 
     private static UpdateEntry? Entry(string ver, string sha, string size, string url)

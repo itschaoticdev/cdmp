@@ -56,6 +56,51 @@ void test_update_manifest() {
           upper->mods[0].game_pe == 0x6B07E5E9);
 }
 
+void test_update_notice_status() {
+    using namespace cdmp::update;
+    const std::string sha(64, 'a');
+    const std::string good = "https://cdmp.breakneckhosting.com/update/files/cdmp-0.4.6-6B07E5E9.asi";
+    const std::string old_style = "cdmp-update 1\n"
+                                  "mod 0.4.6 6B07E5E9 " + sha + " 4446208 " + good + "\n"
+                                  "launcher 0.6.4 " + sha + " 100 https://cdmp.breakneckhosting.com/update/files/L.exe\n";
+    const std::string with_new = "cdmp-update 1\n"
+                                 "notice warn Game patch out: co-op is off until the mod catches up.\n"
+                                 "mod 0.4.6 6B07E5E9 " + sha + " 4446208 " + good + "\n"
+                                 "status 6B07E5E9 off Broken since the patch;  fix\n"
+                                 "status 6AE58024 ok\n"
+                                 "launcher 0.6.4 " + sha + " 100 https://cdmp.breakneckhosting.com/update/files/L.exe\n";
+    const auto mo = parse_manifest(old_style);
+    const auto mn = parse_manifest(with_new);
+    // What an older mod reads (it skips unknown kinds) is unchanged by the new lines.
+    CHECK(mo && mn && mn->mods.size() == 1 && mo->mods.size() == 1);
+    CHECK(mn->mods[0].version == mo->mods[0].version && mn->mods[0].sha256 == mo->mods[0].sha256 &&
+          mn->mods[0].size == mo->mods[0].size && mn->mods[0].url == mo->mods[0].url &&
+          mn->mods[0].game_pe == mo->mods[0].game_pe);
+    CHECK(newer_mod(*mn, 0x6B07E5E9, *parse_version("0.4.5")));
+    CHECK(!mo->notice && mo->statuses.empty());
+    CHECK(mn->notice && mn->notice->warn && mn->notice->text == "Game patch out: co-op is off until the mod catches up.");
+    const BuildStatus* st = status_for(*mn, 0x6B07E5E9);
+    CHECK(st && st->off && st->text == "Broken since the patch;  fix");
+    st = status_for(*mn, 0x6AE58024);
+    CHECK(st && !st->off && st->text.empty());
+    CHECK(!status_for(*mn, 0x12345678));
+    // Last line for a build wins; CRLF trimmed.
+    const auto twice = parse_manifest("cdmp-update 1\r\nstatus 6B07E5E9 off a\r\nstatus 6B07E5E9 ok b\r\nnotice info Hi\r\n");
+    CHECK(twice && twice->statuses.size() == 1 && !twice->statuses[0].off && twice->statuses[0].text == "b");
+    CHECK(twice->notice && !twice->notice->warn && twice->notice->text == "Hi");
+    // Bad ones are skipped, never the whole list.
+    const std::vector<std::string> bads = {"notice loud Hello", "notice warn", "notice  warn x", "notice warn tab\there",
+                                  "notice warn " + std::string(301, 'x'), "notice warn caf\xC3\xA9",
+                                  "status 6B07E5E9 broken x", "status 6B07E5 off x", "status 6B07E5E9 off bell\a",
+                                  "status 6B07E5E9  off x"};
+    for (const std::string& bad : bads) {
+        const auto p = parse_manifest(old_style + bad + "\n");
+        CHECK(p && p->mods.size() == 1 && !p->notice && p->statuses.empty());
+    }
+    const auto longest = parse_manifest(old_style + "notice info " + std::string(300, 'x') + "\n");
+    CHECK(longest && longest->notice && longest->notice->text.size() == 300);
+}
+
 void test_update_crypto() {
     using namespace cdmp::update;
     // SHA-256 test vector.
