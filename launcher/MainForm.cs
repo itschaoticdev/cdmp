@@ -31,6 +31,7 @@ public sealed class MainForm : Form
     private readonly Label _hint = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(490, 0) };
     private readonly Button _play = new() { Text = "Start Crimson Desert", Tag = "primary", Height = 40, Dock = DockStyle.Fill };
     private readonly Button _sendLogs = new() { Text = "Send logs", Width = 110, Height = 28 };
+    private readonly Button _backups = new() { Text = "Save backups", Width = 120, Height = 28 };
     private readonly CheckBox _liveLog = new() { Text = "Share my log live with the CDMP developer while playing", AutoSize = true };
     private readonly Label _liveLogNote = new()
     {
@@ -96,7 +97,7 @@ public sealed class MainForm : Form
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         playHolder.Width = 490;
         root.Controls.Add(_status);
-        root.Controls.Add(Row(_sendLogs));
+        root.Controls.Add(Row(_sendLogs, _backups));
         root.Controls.Add(Row(_liveLog));
         _liveLogNote.Margin = new Padding(22, 0, 3, 0);
         root.Controls.Add(_liveLogNote);
@@ -133,6 +134,7 @@ public sealed class MainForm : Form
         _joinCode.TextChanged += (_, _) => ShowMode();
         _play.Click += (_, _) => Play();
         _sendLogs.Click += async (_, _) => await SendLogs();
+        _backups.Click += (_, _) => OpenBackups();
         _liveLog.CheckedChanged += (_, _) => { _s.LiveLog = _liveLog.Checked; _s.Save(); };
         FormClosing += (_, _) => { _s.Name = _name.Text; _s.JoinCode = RoomCode.Normalize(_joinCode.Text) ?? _s.JoinCode; _s.Save(); };
         HandleCreated += (_, _) => Theme.DarkTitleBar(this);
@@ -274,6 +276,20 @@ public sealed class MainForm : Form
         }
         catch (Exception e) { Status(e.Message, bad: true); }
         RefreshGame();
+    }
+
+    // Where the mod copies the game's saves at the first co-op connection of a session (it keeps the newest 5).
+    // The mod makes them, so they exist however the game was started; the launcher only shows the folder.
+    public static string SaveBackupFolder() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pearl Abyss", "CD", "save_cdmp_backups");
+
+    private void OpenBackups()
+    {
+        var dir = SaveBackupFolder();
+        // Never created here: an empty folder would only suggest backups that don't exist.
+        if (!Directory.Exists(dir)) { Status("No backups yet: the mod makes one when you connect to another player."); return; }
+        try { Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = false }); }
+        catch (Exception e) { Status($"Couldn't open {dir} ({e.Message}).", bad: true); }
     }
 
     private async Task SendLogs()

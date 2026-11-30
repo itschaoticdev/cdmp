@@ -314,6 +314,9 @@ Check(new Settings().AutoUpdate, "auto-update defaults on");
     Directory.Delete(sdir, true);
 }
 
+// "Save backups" opens the folder the mod writes (phase1-robust: save_cdmp_backups next to the saves).
+Check(MainForm.SaveBackupFolder().EndsWith(@"\Pearl Abyss\CD\save_cdmp_backups"), "save backups folder is the mod's");
+
 Console.WriteLine(failures == 0 ? "All launcher tests passed" : $"{failures} failed");
 return failures == 0 ? 0 : 1;
 
