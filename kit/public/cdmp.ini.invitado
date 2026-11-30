@@ -126,3 +126,7 @@ enemy_relay=0
 ; It includes your player name; room codes are removed before anything is sent.
 ; A crashed session's log is also sent once when you start the game again.
 live_log=1
+
+[update]
+; 1 (default) = a newer mod for your game version is downloaded and used from the next start. 0 = off.
+auto=1
