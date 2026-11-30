@@ -116,23 +116,59 @@ internal static class Mod
     public static string Template(bool host) =>
         System.Text.Encoding.UTF8.GetString(Payload(host ? "template.host.ini" : "template.guest.ini"));
 
+    /// <summary>
+    /// The version in a cdmp.asi's version resource (VS_FIXEDFILEINFO, cmake/cdmp_version.rc.in), or null for
+    /// builds before 0.4.6, which have none (they count as older than any versioned build).
+    /// </summary>
+    public static Version? AsiVersion(byte[] asi)
+    {
+        // VS_FIXEDFILEINFO: dwSignature 0xFEEF04BD, dwStrucVersion, dwFileVersionMS, dwFileVersionLS.
+        ReadOnlySpan<byte> sig = [0xBD, 0x04, 0xEF, 0xFE];
+        int at = asi.AsSpan().LastIndexOf(sig);
+        if (at < 0 || at + 16 > asi.Length) return null;
+        uint ms = BitConverter.ToUInt32(asi, at + 8), ls = BitConverter.ToUInt32(asi, at + 12);
+        return new Version((int)(ms >> 16), (int)(ms & 0xFFFF), (int)(ls >> 16));
+    }
+
+    public static Version? InstalledVersion(string bin)
+    {
+        var asi = Path.Combine(bin, AsiName);
+        try { return File.Exists(asi) ? AsiVersion(File.ReadAllBytes(asi)) : null; }
+        catch (IOException) { return null; }
+    }
+
+    public static Version? EmbeddedVersion() => AsiVersion(Payload("payload.cdmp.asi"));
+
     public static ModState State(string bin)
     {
         var loader = Path.Combine(bin, LoaderName);
         if (File.Exists(loader) && !SameBytes(loader, Payload("payload.winmm.dll"))) return ModState.ForeignLoader;
         var asi = Path.Combine(bin, AsiName);
         if (!File.Exists(asi) || !File.Exists(loader)) return ModState.NotInstalled;
-        return SameBytes(asi, Payload("payload.cdmp.asi")) ? ModState.Installed : ModState.Outdated;
+        if (SameBytes(asi, Payload("payload.cdmp.asi"))) return ModState.Installed;
+        // A newer mod than ours (the auto-update put it there) is installed, not outdated: never replaced by ours.
+        return IsNewer(InstalledVersion(bin), EmbeddedVersion()) ? ModState.Installed : ModState.Outdated;
     }
 
-    public static void Install(string bin)
+    /// <summary>a > b, where null (no version resource) is older than anything versioned.</summary>
+    public static bool IsNewer(Version? a, Version? b) => a != null && (b == null || a > b);
+
+    /// <summary>
+    /// Installs `asi` (a verified download) or the carried one, never over a newer installed mod.
+    /// Returns whether cdmp.asi was written.
+    /// </summary>
+    public static bool Install(string bin, byte[]? asi = null)
     {
         if (Game.Running()) throw new InvalidOperationException("Close Crimson Desert first (its files are locked while it runs).");
         if (State(bin) == ModState.ForeignLoader)
             throw new InvalidOperationException("Another mod's winmm.dll is in the game folder. Remove it first, or install the mod by hand.");
-        File.WriteAllBytes(Path.Combine(bin, AsiName), Payload("payload.cdmp.asi"));
+        asi ??= Payload("payload.cdmp.asi");
+        var path = Path.Combine(bin, AsiName);
+        bool write = !File.Exists(path) || !IsNewer(InstalledVersion(bin), AsiVersion(asi));
+        if (write) File.WriteAllBytes(path, asi);
         var loader = Path.Combine(bin, LoaderName);
         if (!File.Exists(loader)) File.WriteAllBytes(loader, Payload("payload.winmm.dll"));
+        return write;
     }
 
     /// <summary>Removes what we installed. cdmp.ini and the logs stay.</summary>
@@ -141,6 +177,9 @@ internal static class Mod
         if (Game.Running()) throw new InvalidOperationException("Close Crimson Desert first (its files are locked while it runs).");
         var asi = Path.Combine(bin, AsiName);
         if (File.Exists(asi)) File.Delete(asi);
+        // What the mod's own auto-update may have left (src/mod/updater.cpp).
+        foreach (var leftover in new[] { asi + ".new", asi + ".old" })
+            if (File.Exists(leftover)) File.Delete(leftover);
         var loader = Path.Combine(bin, LoaderName);
         // Only our loader: never someone else's winmm.dll.
         if (File.Exists(loader) && SameBytes(loader, Payload("payload.winmm.dll"))) File.Delete(loader);

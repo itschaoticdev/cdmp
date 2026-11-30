@@ -102,6 +102,8 @@ internal sealed class Settings
 
     public string Name { get; set; } = Environment.UserName;
     public string? GameDir { get; set; }
+    /// <summary>On by default: the launcher and the mod update themselves ([update] auto in cdmp.ini; Updater.cs).</summary>
+    public bool AutoUpdate { get; set; } = true;
     public string? HostCode { get; set; }
     public string? JoinCode { get; set; }
     public bool Host { get; set; } = true;

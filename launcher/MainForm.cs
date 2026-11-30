@@ -28,6 +28,13 @@ public sealed class MainForm : Form
         Text = "Helps fix bugs. Includes your player name; room codes are removed. After a crash, the last log is sent once too.",
         AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(450, 0),
     };
+    private readonly CheckBox _autoUpdate = new() { Text = "Update automatically (launcher and mod)", AutoSize = true };
+    private readonly Label _updateNote = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(450, 0) };
+    // A newer mod for the installed game build, downloaded and checked (Updater); Start installs it.
+    private byte[]? _pendingMod;
+    private Version? _pendingModVersion;
+    private uint _pendingModPe;
+    private bool _started;
     private readonly Label _status = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(470, 0) };
     private readonly FlowLayoutPanel _hostPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 2) };
     private readonly FlowLayoutPanel _joinPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 2) };
@@ -41,7 +48,7 @@ public sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(540, 640);
+        ClientSize = new Size(540, 690);
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
 
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(22, 18, 22, 14), AutoScroll = true };
@@ -82,6 +89,9 @@ public sealed class MainForm : Form
         root.Controls.Add(Row(_liveLog));
         _liveLogNote.Margin = new Padding(22, 0, 3, 0);
         root.Controls.Add(_liveLogNote);
+        root.Controls.Add(Row(_autoUpdate));
+        _updateNote.Margin = new Padding(22, 0, 3, 0);
+        root.Controls.Add(_updateNote);
 
         var footer = new LinkLabel
         {
@@ -101,6 +111,7 @@ public sealed class MainForm : Form
         _s.HostCode ??= RoomCode.New();
         _hostMode.Checked = _s.Host;
         _liveLog.Checked = _s.LiveLog;
+        _autoUpdate.Checked = _s.AutoUpdate;
         _joinMode.Checked = !_s.Host;
 
         _browse.Click += (_, _) => PickGame();
@@ -114,6 +125,14 @@ public sealed class MainForm : Form
         _liveLog.CheckedChanged += (_, _) => { _s.LiveLog = _liveLog.Checked; _s.Save(); };
         FormClosing += (_, _) => { _s.Name = _name.Text; _s.JoinCode = RoomCode.Normalize(_joinCode.Text) ?? _s.JoinCode; _s.Save(); };
         HandleCreated += (_, _) => Theme.DarkTitleBar(this);
+        _autoUpdate.CheckedChanged += async (_, _) =>
+        {
+            _s.AutoUpdate = _autoUpdate.Checked;
+            _s.Save();
+            if (_autoUpdate.Checked) await CheckUpdatesAsync();
+            else UpdateNote("Automatic updates are off.");
+        };
+        Shown += async (_, _) => await CheckUpdatesAsync();
 
         if (_s.GameDir == null || Game.BinFolder(_s.GameDir) == null) _s.GameDir = Game.Find();
         RefreshGame();
@@ -153,7 +172,10 @@ public sealed class MainForm : Form
         else if (_status.Text.StartsWith(Game.BuildProblemPrefix)) Status(""); // a supported folder was picked after an old one
         switch (Mod.State(bin))
         {
-            case ModState.Installed: _modState.Text = "Mod installed"; _modState.ForeColor = Theme.Good; _install.Text = "Remove"; break;
+            case ModState.Installed:
+                _modState.Text = Mod.InstalledVersion(bin) is { } v ? $"Mod {v} installed" : "Mod installed";
+                if (PendingFor(bin) is { } p) _modState.Text += $" ({p} downloaded, Start installs it)";
+                _modState.ForeColor = Theme.Good; _install.Text = "Remove"; break;
             case ModState.Outdated: _modState.Text = "Mod installed (older version, Start will update it)"; _modState.ForeColor = Theme.Muted; _install.Text = "Remove"; break;
             case ModState.ForeignLoader: _modState.Text = "Another mod's winmm.dll is in the game folder"; _modState.ForeColor = Theme.Bad; _install.Text = "Install"; break;
             default: _modState.Text = "Mod not installed (Start installs it)"; _modState.ForeColor = Theme.Muted; _install.Text = "Install"; break;
@@ -217,10 +239,14 @@ public sealed class MainForm : Form
         if (Game.BuildProblem(bin) is { } problem) { Status(problem, bad: true); return; }
         try
         {
-            if (Mod.State(bin) != ModState.Installed) Mod.Install(bin);
+            if (PendingFor(bin) != null) Mod.Install(bin, _pendingMod);  // newer than what's installed and ours
+            else if (Mod.State(bin) != ModState.Installed) Mod.Install(bin);
             var ini = Path.Combine(bin, "cdmp.ini");
             if (File.Exists(ini) && !File.Exists(ini + ".before-launcher")) File.Copy(ini, ini + ".before-launcher");
-            File.WriteAllText(ini, Ini.Build(host, _name.Text, _s.Relay, code, _liveLog.Checked), new System.Text.UTF8Encoding(false));
+            var text = Ini.Build(host, _name.Text, _s.Relay, code, _liveLog.Checked);
+            text = Ini.Set(text, "update", "auto", _autoUpdate.Checked ? "1" : "0");
+            File.WriteAllText(ini, text, new System.Text.UTF8Encoding(false));
+            _started = true;
             _s.Name = _name.Text;
             if (!host) _s.JoinCode = code;
             _s.Save();
@@ -254,6 +280,73 @@ public sealed class MainForm : Form
         }
         finally { _sendLogs.Enabled = true; }
     }
+
+    /// <summary>The downloaded mod's version if it is for this folder's game build and newer than what's there.</summary>
+    private Version? PendingFor(string bin)
+    {
+        if (_pendingMod == null || Game.PeTimestamp(Path.Combine(bin, Game.Exe)) != _pendingModPe) return null;
+        var have = Mod.InstalledVersion(bin);
+        var ours = Mod.EmbeddedVersion();
+        return Mod.IsNewer(_pendingModVersion, have) && Mod.IsNewer(_pendingModVersion, ours) ? _pendingModVersion : null;
+    }
+
+    private bool _checking;
+
+    /// <summary>Background check (never blocks the window): the launcher replaces itself, a newer mod is fetched for Start.</summary>
+    private async Task CheckUpdatesAsync()
+    {
+        var exe = Updater.SelfExe();
+        if (exe != null) _ = Updater.CleanupOldAsync(exe);
+        if (!_s.AutoUpdate) { UpdateNote("Automatic updates are off."); return; }
+        if (_checking) return;
+        _checking = true;
+        try
+        {
+            UpdateNote("Checking for updates...");
+            var m = await Updater.FetchManifestAsync();
+            if (m == null) { UpdateNote("Couldn't check for updates right now."); return; }
+            var notes = new List<string>();
+            if (m.Launcher is { } l && l.Version > Updater.OwnVersion())
+            {
+                if (exe == null) notes.Add($"Launcher {l.Version} is out (this copy can't update itself).");
+                else
+                {
+                    try
+                    {
+                        UpdateNote($"Downloading launcher {l.Version}...");
+                        var data = await Updater.DownloadAsync(l, launcher: true);
+                        Updater.Replace(exe, data, l.Version);
+                        if (!_started)
+                        {
+                            UpdateNote($"Launcher {l.Version} installed. Restarting...");
+                            Updater.Restart(exe);
+                            Close();
+                            return;
+                        }
+                        notes.Add($"Launcher {l.Version} installed; it opens next time.");
+                    }
+                    catch (Exception e) { notes.Add($"Launcher update failed ({e.Message}); keeping this one."); }
+                }
+            }
+            if (Bin is { } bin && Game.PeTimestamp(Path.Combine(bin, Game.Exe)) is { } pe && m.Mods.TryGetValue(pe, out var mod)
+                && Mod.IsNewer(mod.Version, Mod.InstalledVersion(bin)) && Mod.IsNewer(mod.Version, Mod.EmbeddedVersion()))
+            {
+                try
+                {
+                    var data = await Updater.DownloadAsync(mod, launcher: false);
+                    if (Mod.AsiVersion(data) != mod.Version) throw new InvalidDataException("the file's version differs");
+                    (_pendingMod, _pendingModVersion, _pendingModPe) = (data, mod.Version, pe);
+                    notes.Add($"Mod {mod.Version} downloaded; Start installs it.");
+                    RefreshGame();
+                }
+                catch (Exception e) { notes.Add($"Mod update failed ({e.Message})."); }
+            }
+            UpdateNote(notes.Count > 0 ? string.Join(" ", notes) : "Up to date.");
+        }
+        finally { _checking = false; }
+    }
+
+    private void UpdateNote(string text) => _updateNote.Text = text;
 
     private void Status(string text, bool bad = false)
     {

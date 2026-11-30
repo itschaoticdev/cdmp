@@ -128,6 +128,10 @@ cdmp_strict(cdmp_mod)
 target_link_libraries(cdmp_mod PRIVATE cdmp_common imgui safetyhook::safetyhook winhttp)
 target_include_directories(cdmp_mod PRIVATE ${CMAKE_BINARY_DIR}/generated)
 set_target_properties(cdmp_mod PROPERTIES OUTPUT_NAME "cdmp" PREFIX "" SUFFIX ".asi")
+# Version resource (FileVersion = PROJECT_VERSION): the launcher reads it to never downgrade.
+enable_language(RC)
+configure_file(cmake/cdmp_version.rc.in ${CMAKE_BINARY_DIR}/generated/cdmp_version.rc @ONLY)
+target_sources(cdmp_mod PRIVATE ${CMAKE_BINARY_DIR}/generated/cdmp_version.rc)
 # Only the symbol file's name goes into cdmp.asi, not the path of the PC that
 # built it (it named the user's folders).
 target_link_options(cdmp_mod PRIVATE "/PDBALTPATH:cdmp.pdb")

@@ -14,6 +14,14 @@ if (args.Length == 2 && args[0] == "--shot")
     return 0;
 }
 
+if (args.Length == 1 && args[0] == "--live-manifest")
+{
+    // Fetches the real signed manifest and checks it with the real public key (network; not part of the normal run).
+    var lm = Updater.FetchManifestAsync().GetAwaiter().GetResult();
+    Console.WriteLine(lm == null ? "live manifest: NOT verified" : $"live manifest: verified, {lm.Mods.Count} mod line(s), launcher {lm.Launcher?.Version.ToString() ?? "none"}");
+    return lm == null ? 1 : 0;
+}
+
 int failures = 0;
 void Check(bool ok, string what)
 {
@@ -173,6 +181,105 @@ Check(Reports.Scrub("0x7FFFFFFFFFFFFFFF") == "0x7FFFFFFFFFFFFFFF", "hex values k
     Check(msg != null && msg.Contains("too many"), "server's reason shown to the player");
 }
 Directory.Delete(rdir, true);
+
+// Auto-update (Updater.cs, server tools/update/publish_update.py).
+Check(Updater.ParseVersion("0.4.6") == new Version(0, 4, 6) && Updater.ParseVersion("10.20.300") == new Version(10, 20, 300), "versions parse");
+foreach (var bad in new[] { "0.4", "0.4.6.1", "a.b.c", "0.4.-1", "0.4.12345", "", "0..1" })
+    Check(Updater.ParseVersion(bad) == null, $"bad version '{bad}' refused");
+Check(Mod.IsNewer(new Version(0, 4, 10), new Version(0, 4, 9)) && !Mod.IsNewer(new Version(0, 4, 9), new Version(0, 4, 10)), "versions compare as numbers");
+Check(Mod.IsNewer(new Version(0, 0, 1), null) && !Mod.IsNewer(null, new Version(0, 0, 1)) && !Mod.IsNewer(null, null), "no version = oldest");
+Check(Updater.Three(new Version(0, 6, 4, 0)) == new Version(0, 6, 4), "assembly version to 3 parts");
+{
+    // Signed by our own test key (never the real one).
+    using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+    var q = key.ExportParameters(false).Q;
+    var pub = q.X!.Concat(q.Y!).ToArray();
+    var sha = new string('a', 64);
+    var text = $"cdmp-update 1\nmod 0.4.6 6B07E5E9 {sha} 4446208 https://x/update/files/cdmp-0.4.6-6B07E5E9.asi\nfuture kind ignored\nlauncher 0.6.5 {sha} 100 https://x/l.exe\n";
+    var data = System.Text.Encoding.ASCII.GetBytes(text);
+    var sig = Convert.ToBase64String(key.SignData(data, System.Security.Cryptography.HashAlgorithmName.SHA256,
+        System.Security.Cryptography.DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+    Check(Updater.Verify(data, sig, pub), "signature verifies");
+    Check(!Updater.Verify(System.Text.Encoding.ASCII.GetBytes(text.Replace("0.4.6", "0.4.7")), sig, pub), "changed manifest fails");
+    using var other = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+    var oq = other.ExportParameters(false).Q;
+    Check(!Updater.Verify(data, sig, oq.X!.Concat(oq.Y!).ToArray()), "other key fails");
+    Check(!Updater.Verify(data, "not base64!", pub) && !Updater.Verify(data, Convert.ToBase64String(new byte[10]), pub), "garbage signature fails");
+    var m = UpdateManifest.Parse(data);
+    Check(m != null && m.Mods.TryGetValue(0x6B07E5E9, out var me) && me.Version == new Version(0, 4, 6) && me.Size == 4446208
+          && me.Sha256 == sha && m.Launcher?.Version == new Version(0, 6, 5), "manifest parsed, unknown kinds ignored");
+}
+Check(UpdateManifest.Parse(System.Text.Encoding.ASCII.GetBytes("cdmp-update 1\n")) is { Launcher: null } em && em.Mods.Count == 0, "empty manifest");
+foreach (var bad in new[] { "cdmp-update 2\n", "cdmp-update 1\nmod 0.4.6 6b07e5e9 " + new string('a', 64) + " 1 https://x\n",
+                            "cdmp-update 1\nmod 0.4.6 6B07E5E9 " + new string('a', 64) + " 1 http://x\n",
+                            "cdmp-update 1\nmod 0.4.6 6B07E5E9 " + new string('A', 64) + " 1 https://x\n",
+                            "cdmp-update 1\nlauncher 0.6.5 " + new string('a', 64) + " -5 https://x\n" })
+    Check(UpdateManifest.Parse(System.Text.Encoding.ASCII.GetBytes(bad)) == null, $"bad manifest refused: {bad.Replace("\n", " ")}");
+{
+    // Signed by the Python publisher (tools/update/test_vector.txt, a test key): both sides agree on the format.
+    string? vec = null;
+    for (var d = new DirectoryInfo(AppContext.BaseDirectory); d != null && vec == null; d = d.Parent)
+        if (File.Exists(Path.Combine(d.FullName, "tools", "update", "test_vector.txt"))) vec = Path.Combine(d.FullName, "tools", "update", "test_vector.txt");
+    if (vec == null) Check(false, "tools/update/test_vector.txt found");
+    else
+    {
+        var all = File.ReadAllText(vec).Replace("\r\n", "\n");
+        int cut = all.IndexOf("---\n", StringComparison.Ordinal);
+        var head = all[..cut].Split('\n');
+        var body = System.Text.Encoding.ASCII.GetBytes(all[(cut + 4)..]);
+        var vpub = Convert.FromHexString(head.First(l => l.StartsWith("pub ")).Substring(4));
+        var vsig = head.First(l => l.StartsWith("sig ")).Substring(4);
+        Check(Updater.Verify(body, vsig, vpub), "Python-signed manifest verifies in the launcher");
+        Check(UpdateManifest.Parse(body)?.Mods.ContainsKey(0x6B07E5E9) == true, "Python-built manifest parses");
+    }
+}
+Check(UpdateKey.PublicKey.Length == 64, "real public key is 64 bytes");
+Check(new Settings().AutoUpdate, "auto-update defaults on");
+Check(Ini.Set(Ini.Build(true, "Kody", "1.2.3.4:37020", "01ABCDEFGHJKMNPQ"), "update", "auto", "1").Contains("[update]\r\nauto=1"), "[update] auto written");
+{
+    // The asi's version resource, and never a downgrade.
+    static byte[] FakeAsi(int major, int minor, int patch, string filler)
+    {
+        var b = new List<byte>(System.Text.Encoding.ASCII.GetBytes(filler));
+        b.AddRange(new byte[] { 0xBD, 0x04, 0xEF, 0xFE, 0, 0, 1, 0 });
+        b.AddRange(BitConverter.GetBytes((uint)(major << 16 | minor)));
+        b.AddRange(BitConverter.GetBytes((uint)(patch << 16)));
+        b.AddRange(new byte[32]);
+        return b.ToArray();
+    }
+    Check(Mod.AsiVersion(FakeAsi(0, 4, 6, "x")) == new Version(0, 4, 6), "asi version read");
+    Check(Mod.AsiVersion(System.Text.Encoding.ASCII.GetBytes("no resource here")) == null, "old asi has no version");
+    var udir = Path.Combine(Path.GetTempPath(), "cdmp_update_test_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(udir);
+    File.WriteAllText(Path.Combine(udir, Game.Exe), "stand-in");
+    var newer = FakeAsi(99, 0, 0, "newer");
+    Check(Mod.Install(udir, newer) && Mod.InstalledVersion(udir) == new Version(99, 0, 0), "verified download installed");
+    Check(Mod.State(udir) == ModState.Installed, "a newer installed mod counts as installed");
+    Check(!Mod.Install(udir) && File.ReadAllBytes(Path.Combine(udir, "cdmp.asi")).SequenceEqual(newer), "ours never replaces a newer one");
+    Check(!Mod.Install(udir, FakeAsi(98, 0, 0, "older")) && Mod.InstalledVersion(udir) == new Version(99, 0, 0), "an older download never replaces it");
+    Check(Mod.Install(udir, FakeAsi(99, 0, 1, "newest")) && Mod.InstalledVersion(udir) == new Version(99, 0, 1), "a newer download replaces it");
+    File.WriteAllText(Path.Combine(udir, "cdmp.asi.old"), "left by the mod's updater");
+    Mod.Remove(udir);
+    Check(!File.Exists(Path.Combine(udir, "cdmp.asi")) && !File.Exists(Path.Combine(udir, "cdmp.asi.old")), "remove also takes the updater's leftovers");
+    Directory.Delete(udir, true);
+}
+{
+    // Self-update file swap: a stand-in exe replaced by a real versioned file (this launcher build's own dll).
+    var sdir = Path.Combine(Path.GetTempPath(), "cdmp_selfupd_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(sdir);
+    var fake = Path.Combine(sdir, "CDMP-Launcher.exe");
+    File.WriteAllText(fake, "old launcher");
+    var real = File.ReadAllBytes(typeof(Updater).Assembly.Location);
+    var realVer = Updater.Three(typeof(Updater).Assembly.GetName().Version!);
+    bool refused = false;
+    try { Updater.Replace(fake, real, new Version(9, 9, 9)); } catch (InvalidDataException) { refused = true; }
+    Check(refused && File.ReadAllText(fake) == "old launcher" && !File.Exists(fake + ".new"), "mislabelled launcher refused, old one kept");
+    Updater.Replace(fake, real, realVer);
+    Check(File.ReadAllBytes(fake).SequenceEqual(real) && File.ReadAllText(fake + ".old") == "old launcher", "launcher swapped, old one kept as .old");
+    Updater.CleanupOldAsync(fake).GetAwaiter().GetResult();
+    Check(!File.Exists(fake + ".old"), "old launcher cleaned up");
+    Directory.Delete(sdir, true);
+}
 
 Console.WriteLine(failures == 0 ? "All launcher tests passed" : $"{failures} failed");
 return failures == 0 ? 0 : 1;
