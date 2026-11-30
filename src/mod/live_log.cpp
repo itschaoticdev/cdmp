@@ -129,7 +129,10 @@ void upload_previous_crash() {
     if (sent.find(idhex) != std::string::npos) return;
     std::string game = live::game_version_in_log(head);
     if (game.empty()) game = live::game_version_in_log(tail);
-    const int status = post(L"/api/report", live::crash_report_body(g_header.version, g_header.name, game, tail));
+    // The exit marker's note goes on top (the id above stays the log's own).
+    const std::string sent_tail =
+        g_settings.previous_exit.empty() ? tail : "[cdmp] Last exit: " + g_settings.previous_exit + "\n" + tail;
+    const int status = post(L"/api/report", live::crash_report_body(g_header.version, g_header.name, game, sent_tail));
     log::info("Live log: the last session ended in a crash; its log {} (HTTP {})",
               status == 200 ? "was sent to the CDMP developer" : "could not be sent", status);
     if (status != 200 && status != 400 && status != 413) return;  // try again next start

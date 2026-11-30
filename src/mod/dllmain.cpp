@@ -32,7 +32,7 @@ extern "C" __declspec(dllexport) void cdmp_shutdown() {
     if (g_started) cdmp::stop();
 }
 
-BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(module);
         if (is_allowed_host()) {
@@ -40,7 +40,11 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
             cdmp::start(module);
         }
     }
-    // On DLL_PROCESS_DETACH we do nothing: during process exit our thread is
-    // already gone, and waiting on it under the loader lock would deadlock.
+    // On DLL_PROCESS_DETACH we do not stop anything: during process exit our
+    // thread is already gone, and waiting on it under the loader lock would
+    // deadlock. The one exception: at process exit (reserved != null) the
+    // last-exit marker is rewritten as clean - a few kernel32 file calls on
+    // preformatted buffers, no allocation, a lock only if it is free.
+    if (reason == DLL_PROCESS_DETACH && reserved != nullptr && g_started) cdmp::on_process_exit();
     return TRUE;
 }

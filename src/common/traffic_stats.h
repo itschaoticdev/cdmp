@@ -202,18 +202,24 @@ public:
     uint64_t received_total() const { return received_total_; }
     uint32_t loss_streak() const { return streak_; }  // missing right now (since the last arrival)
 
-    // "Move 12.3/9.8 KB/s" lines: the top n kinds of a window by wire bytes.
+    // "ev:Move up 12.3 KB/s 40 pkt/s, down 9.8 KB/s 38 pkt/s" for one kind over `secs`.
+    static std::string describe_row(const Row& r, double secs) {
+        char line[160];
+        std::snprintf(line, sizeof line, "%s up %.1f KB/s %.0f pkt/s, down %.1f KB/s %.0f pkt/s",
+                      key_name(r.key).c_str(), r.sent.wire / 1024.0 / secs, r.sent.packets / secs,
+                      r.received.wire / 1024.0 / secs, r.received.packets / secs);
+        return line;
+    }
+    // The top n kinds of a window by wire bytes, one line each.
+    static std::vector<std::string> top_lines(const Window& w, size_t n) {
+        std::vector<std::string> out;
+        const double secs = w.ms ? w.ms / 1000.0 : 1.0;
+        for (size_t i = 0; i < w.rows.size() && i < n; ++i) out.push_back(describe_row(w.rows[i], secs));
+        return out;
+    }
     static std::string describe_top(const Window& w, size_t n) {
         std::string out;
-        const double secs = w.ms ? w.ms / 1000.0 : 1.0;
-        for (size_t i = 0; i < w.rows.size() && i < n; ++i) {
-            const Row& r = w.rows[i];
-            char line[160];
-            std::snprintf(line, sizeof line, "%s%s up %.1f KB/s %.0f pkt/s, down %.1f KB/s %.0f pkt/s",
-                          out.empty() ? "" : " | ", key_name(r.key).c_str(), r.sent.wire / 1024.0 / secs,
-                          r.sent.packets / secs, r.received.wire / 1024.0 / secs, r.received.packets / secs);
-            out += line;
-        }
+        for (const auto& l : top_lines(w, n)) out += (out.empty() ? "" : " | ") + l;
         return out.empty() ? "no traffic" : out;
     }
 

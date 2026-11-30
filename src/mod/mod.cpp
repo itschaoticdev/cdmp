@@ -13,10 +13,12 @@
 #include "common/clock.h"
 #include "common/relay_transport.h"
 #include "common/room_code.h"
+#include "common/traffic_stats.h"
 #include "common/transport.h"
 #include "common/udp.h"
 #include "mod/config.h"
 #include "mod/crash_log.h"
+#include "mod/last_exit.h"
 #include "mod/live_log.h"
 #include "mod/updater.h"
 #include "mod/game/game_errors.h"
@@ -284,16 +286,30 @@ void run_network(const Config& cfg, LocalSource& local) {
         }
         transport = std::move(udp);
     }
+    // Traffic statistics (traffic_stats.h): wire = datagram + what the transport adds, when known.
+    auto traffic = std::make_unique<TrafficStats>();
+    if (steam) {
+        traffic->set_link_overhead(0, false);
+    } else {
+        traffic->set_link_overhead(28 + (relay ? static_cast<uint32_t>(net::relay::kHeader + net::RoomCipher::kOverhead) : 0),
+                                   true);
+    }
     log::info("Network: {} as {}; peer {}", transport->status(), host ? "host" : "guest",
               peer ? peer->str() : (host ? "= whoever connects" : "= the only friend playing"));
 
     ClientSession session(
         cfg.player_name, kModBuild,
         [&](const std::vector<uint8_t>& bytes) {
-            if (peer) transport->send(*peer, bytes);
+            if (!peer) return;
+            traffic->add(true, bytes, now_ms());
+            transport->send(*peer, bytes);
         },
         [](const std::string& text) { log::info("Session: {}", text); },
         host ? ClientSession::Role::Responder : ClientSession::Role::Initiator);
+    // [net] debug_no_timeout: a peer stopped in a debugger is not dropped.
+    const uint32_t base_timeout = cfg.net_debug_no_timeout ? 3600000u : ClientSession::kTimeoutMs;
+    session.set_timeout_ms(base_timeout);
+    if (cfg.net_debug_no_timeout) log::warn("Network: debug_no_timeout=1: a silent peer is dropped after 1 h, not 5 s");
     bool was_connected = false;
     uint32_t peer_since = 0;  // host: when it locked onto its player
     uint32_t last_friend_scan = 0;
@@ -305,6 +321,9 @@ void run_network(const Config& cfg, LocalSource& local) {
                                                cfg.coop_map_pin);
         // A real other player (Steam or relay): each side only takes what the other role sends.
         coop->set_strict_roles(steam != nullptr || relay != nullptr);
+        coop->set_delay_floor(cfg.coop_delay_floor_ms);
+        coop->set_base_timeout(base_timeout);
+        coop->set_save_backup(cfg.coop_save_backup);
     }
 
     const uint32_t state_interval = 1000 / cfg.send_rate_hz;
@@ -357,11 +376,18 @@ void run_network(const Config& cfg, LocalSource& local) {
                     log::info("Network: player at {} is joining", from.str());
                 }
             }
-            if (peer && from == *peer) session.on_datagram({buf.data(), *n}, now_ms());
+            if (peer && from == *peer) {
+                traffic->add(false, {buf.data(), *n}, now_ms());
+                session.on_datagram({buf.data(), *n}, now_ms());
+            }
         }
 
         const uint32_t now = now_ms();
         session.tick(now);
+        traffic->tick(now);
+        if (traffic->take_long_ready() && (traffic->last_long().sent.packets || traffic->last_long().received.packets)) {
+            log::info("Net: {}", traffic->log_line(now));
+        }
         const bool connected = session.state() == ClientSession::State::Connected;
         if (host && was_connected && !connected && peer) {
             log::info("Network: {} left; waiting for a player", peer->str());
@@ -401,6 +427,20 @@ void run_network(const Config& cfg, LocalSource& local) {
                 if (auto pos = net::puppet_position()) hud.remote->pos = *pos;
             }
             if (coop) hud.enemy_zone = net::suppress_hud_text();
+            if (coop) hud.peer_loading = coop->peer_loading_name();
+            {
+                // Traffic of the last second (F8 panel).
+                const auto& w = traffic->last_second();
+                const double secs = w.ms ? w.ms / 1000.0 : 1.0;
+                const auto p50 = traffic->ping_percentile(50, now), p95 = traffic->ping_percentile(95, now);
+                hud.traffic = std::format("Traffic: up {:.1f} KB/s, down {:.1f} KB/s | ping p50 {} p95 {} ms | lost {} "
+                                          "(streak {})",
+                                          w.sent.wire / 1024.0 / secs, w.received.wire / 1024.0 / secs,
+                                          p50 ? std::to_string(*p50) : "-", p95 ? std::to_string(*p95) : "-", w.lost,
+                                          w.max_loss_streak);
+                if (coop) hud.traffic += std::format(" | delay {} ms", coop->playout_delay_ms());
+                hud.traffic_top = TrafficStats::top_lines(w, 5);
+            }
             render::hud_update(std::move(hud));
         }
 
@@ -425,6 +465,15 @@ void run_network(const Config& cfg, LocalSource& local) {
             if (!session.peer_problem().empty()) log::warn("Net: {}", session.peer_problem());
             log::info("Local: {}", local.describe());
             if (coop) log::info("{}", coop->describe());
+            {
+                // The last-exit marker's state (last_exit.h).
+                std::string ms = session.state() == ClientSession::State::Connected
+                                     ? std::format("connected to '{}' as {}", session.peer_name(), host ? "host" : "guest")
+                                     : std::format("{} as {}", host ? "waiting for a player" : "connecting", host ? "host" : "guest");
+                if (coop) ms += net::puppet_spawned() ? ", other player loaded" : ", other player not loaded";
+                if (local.in_game()) ms += local.snapshot() ? ", in world" : ", not in world";
+                last_exit::update(ms);
+            }
             if (cfg.overlay_enabled) {
                 const auto ov = render::status();
                 log::info("Overlay: installed {} disabled {} | presents {} drawn {} | queue {}{}",
@@ -770,6 +819,10 @@ DWORD WINAPI worker(LPVOID) {
     log::info("=== Crimson Desert Multiplayer {} (build {:08X}{}, protocol {}) ===", CDMP_VERSION, kModBuild,
               CDMP_BUILD_DIRTY ? " + local changes" : "", proto::kVersion);
     log::info("Mod file: {}", narrow(module_path(g_self)));
+    // Before anything else rewrites it: how did the previous run end?
+    const std::string previous_exit = last_exit::begin(
+        dir, std::format("{} (build {:08X}{})", CDMP_VERSION, kModBuild, CDMP_BUILD_DIRTY ? "+" : ""));
+    if (!previous_exit.empty()) log::warn("Last exit: {}", previous_exit);
 
     try {
         const bool in_game = log_process_info();
@@ -781,6 +834,7 @@ DWORD WINAPI worker(LPVOID) {
             ls.version = std::format("{} (build {:08X}{})", CDMP_VERSION, kModBuild, CDMP_BUILD_DIRTY ? "+" : "");
             ls.name = cfg.player_name;
             ls.host = cfg.net_role_host;
+            ls.previous_exit = previous_exit;
             live_log::start(ls);
         }
         {
@@ -806,6 +860,9 @@ DWORD WINAPI worker(LPVOID) {
                   cfg.dev_clone_hotkeys, cfg.dev_combat_tests, cfg.dev_minimap_cycle, cfg.dev_aggro_test,
                   cfg.dev_enemy_relay, cfg.dev_piece4_test, cfg.sniffer_enabled, cfg.sniffer_record,
                   cfg.overlay_enabled);
+        log::info("Config: playout delay {}-{} ms ({}), save backup {}, debug no timeout {}", cfg.coop_delay_floor_ms,
+                  cfg.coop_delay_ms, cfg.coop_delay_floor_ms < cfg.coop_delay_ms ? "adaptive" : "fixed",
+                  cfg.coop_save_backup, cfg.net_debug_no_timeout);
         log::info("Config: time sync {}", cfg.coop_time_sync == 1   ? "send ours"
                                           : cfg.coop_time_sync == 2 ? "take the other player's"
                                                                     : "off");
@@ -890,6 +947,8 @@ DWORD WINAPI worker(LPVOID) {
 
 }  // namespace
 
+void on_process_exit() { last_exit::on_process_exit(); }
+
 void start(HMODULE self) {
     g_self = self;
     g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -909,6 +968,7 @@ void stop() {
     CloseHandle(g_stop);
     g_thread = nullptr;
     g_stop = nullptr;
+    last_exit::mark_clean();
     live_log::stop();
     log::close();
 }
