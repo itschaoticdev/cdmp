@@ -13,6 +13,7 @@
 #include <set>
 #include <string>
 
+#include "common/copy_place.h"
 #include "common/enemy_load.h"
 #include "common/keys.h"
 #include "mod/game/actor_lookup.h"
@@ -183,6 +184,7 @@ std::atomic<bool> g_receive_enabled{false};
 std::map<uint32_t, bool> g_copies;          // copy keys loaded here
 std::map<uint32_t, uint32_t> g_copy_variant;  // copy key -> its enemy variant (load +0x18), for loot_twin
 std::map<uint32_t, uint64_t> g_report_due;  // copy key -> when to log where it is
+std::map<uint32_t, int> g_report_tries;     // copy key -> looks while it was still not placed
 
 uint64_t now_ms() { return GetTickCount64(); }
 
@@ -1640,6 +1642,20 @@ std::map<uint32_t, proto::Vec3> g_copy_place;  // copy key -> its load's place (
 std::set<uint32_t> g_dead_copies;              // copies whose death came (their place no longer counts)
 uint64_t g_bad_logged = 0;
 
+// A copy that reads on the way from the map origin to its place (copy_place.h)
+// is looked at again every 2 s, at most kNotPlacedTries times, then kept.
+constexpr uint64_t kReportAgainMs = 2000;
+constexpr int kNotPlacedTries = 4;
+uint64_t g_not_placed_logged = 0;
+
+// Copies that we remove ourselves (went wrong, no action, not unpacked) go
+// one at a time, kPacedRemoveMs apart: karna 11-29 22:33:55.613 two copies
+// were removed in the same tick and the game faulted 230 ms later on another
+// thread (exe+0x266F732 reading 0x28). A queued copy is out of every watch.
+constexpr uint64_t kPacedRemoveMs = 500;
+std::deque<uint32_t> g_remove_queue;
+uint64_t g_last_paced_remove = 0;
+
 // A copy's first actions go in right behind its load, and the game may not
 // have made the actor yet: then they are lost and the copy stands with an
 // action chart but nothing playing, which crashes the game a moment later
@@ -2045,9 +2061,32 @@ void remove_copy_now(uint32_t copy) {
     g_dead_copies.erase(copy);
     loot_forget_copy(copy);
     g_report_due.erase(copy);
+    g_report_tries.erase(copy);
+    std::erase(g_remove_queue, copy);
     note_removed(copy);
     puppet_remove_actor(copy);
     if (log_turn(g_removed_logged)) log::info("Enemy relay: enemy copy 0x{:08X} removed", copy);
+}
+
+// Queues a copy of ours to remove (see kPacedRemoveMs); it stops being watched now.
+void remove_copy_paced(uint32_t copy) {
+    if (!g_copies.count(copy)) return;
+    if (std::find(g_remove_queue.begin(), g_remove_queue.end(), copy) != g_remove_queue.end()) return;
+    g_action_watch.erase(copy);
+    g_report_due.erase(copy);
+    g_report_tries.erase(copy);
+    g_remove_queue.push_back(copy);
+}
+
+void remove_paced_tick() {
+    const uint64_t now = now_ms();
+    while (!g_remove_queue.empty() && now - g_last_paced_remove >= kPacedRemoveMs) {
+        const uint32_t copy = g_remove_queue.front();
+        g_remove_queue.pop_front();
+        if (!g_copies.count(copy)) continue;  // gone already (the sender removed it): no wait
+        g_last_paced_remove = now;
+        remove_copy_now(copy);
+    }
 }
 }  // namespace
 
@@ -2117,7 +2156,7 @@ void actions_tick() {
             }
         }
         mark_bad_enemy(copy);
-        remove_copy_now(copy);
+        remove_copy_paced(copy);
     }
     const uint64_t now = now_ms();
     // Paused (menu) or loading: the game updates no actor, so the clocks stop.
@@ -2182,14 +2221,14 @@ void actions_tick() {
                       copy, kMaxResends);
         }
         mark_bad_enemy(copy);
-        remove_copy_now(copy);
+        remove_copy_paced(copy);
     }
     for (uint32_t copy : never) {
         if (log_turn(g_gave_up_logged)) {
             log::warn("Enemy relay: copy 0x{:08X} was never updated by the game {} s after loading (not made); removed",
                       copy, kNeverUpdatedMs / 1000);
         }
-        remove_copy_now(copy);
+        remove_copy_paced(copy);
     }
 }
 }  // namespace
@@ -2210,21 +2249,44 @@ void enemy_tick() {
     }
     load_waiting();
     enemy_kept_corpses_tick();
+    remove_paced_tick();
     const uint64_t t = now_ms();
     std::vector<uint32_t> wrong;
     for (auto it = g_report_due.begin(); it != g_report_due.end();) {
-        if (t >= it->second) {
-            const uint32_t copy = it->first;
-            const auto at = report(copy);
-            const auto place = g_copy_place.find(copy);
-            if (at && place != g_copy_place.end() && !g_dead_copies.count(copy) &&
-                distance(*at, place->second) > kBadJumpM) {
-                wrong.push_back(copy);
-            }
-            it = g_report_due.erase(it);
-        } else {
+        if (t < it->second) {
             ++it;
+            continue;
         }
+        const uint32_t copy = it->first;
+        const auto at = report(copy);
+        const auto place = g_copy_place.find(copy);
+        if (!at || place == g_copy_place.end() || g_dead_copies.count(copy)) {
+            g_report_tries.erase(copy);
+            it = g_report_due.erase(it);
+            continue;
+        }
+        const auto verdict = copy_place::judge(*at, place->second, kBadJumpM);
+        if (verdict == copy_place::Verdict::NotPlacedYet) {
+            const int tries = ++g_report_tries[copy];
+            const float d = distance(*at, place->second);
+            if (tries < kNotPlacedTries) {
+                if (log_turn(g_not_placed_logged)) {
+                    log::info("Enemy relay: copy 0x{:08X} not placed yet ({:.0f} m short, on the way from the map "
+                              "origin); looking again in {} s",
+                              copy, d, kReportAgainMs / 1000);
+                }
+                it->second = t + kReportAgainMs;
+                ++it;
+                continue;
+            }
+            log::warn("Enemy relay: copy 0x{:08X} still not placed after {} looks ({:.0f} m short, on the way from "
+                      "the map origin); kept",
+                      copy, tries, d);
+        } else if (verdict == copy_place::Verdict::Elsewhere) {
+            wrong.push_back(copy);
+        }
+        g_report_tries.erase(copy);
+        it = g_report_due.erase(it);
     }
     for (uint32_t copy : wrong) {
         const auto v = g_copy_variant.find(copy);
@@ -2232,10 +2294,10 @@ void enemy_tick() {
         if (v != g_copy_variant.end() && v->second && g_bad_enemies.size() < kMaxBadEnemies) {
             g_bad_enemies.push_back({v->second, place});
         }
-        log::warn("Enemy relay: copy 0x{:08X} went wrong (far from where it was put at {:.1f}, {:.1f}, {:.1f}); "
-                  "removed, and this enemy is not loaded again this session",
+        log::warn("Enemy relay: copy 0x{:08X} went wrong (somewhere else, not where it was put at {:.1f}, {:.1f}, "
+                  "{:.1f}); removed, and this enemy is not loaded again this session",
                   copy, place.x, place.y, place.z);
-        remove_copy_now(copy);
+        remove_copy_paced(copy);
     }
 }
 
@@ -2312,6 +2374,8 @@ void enemy_reset_partner() {
     g_dead_copies.clear();  // g_bad_enemies stays: same world, same enemies
     g_waiting.clear();
     g_report_due.clear();
+    g_report_tries.clear();
+    g_remove_queue.clear();
     if (sent || copies) {
         log::info("Enemy relay: other side changed: {} enemies to copy again, {} copies of theirs removed", sent,
                   copies);

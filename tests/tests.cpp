@@ -14,6 +14,7 @@
 #include "common/character_no.h"
 #include "common/client_session.h"
 #include "common/clock_mapper.h"
+#include "common/copy_place.h"
 #include "common/enemy_load.h"
 #include "common/enemy_zone.h"
 #include "common/equip_state.h"
@@ -1396,6 +1397,7 @@ void test_enemy_zone_machine() {
 #include "layout_tests.inc"
 #include "load_transform_tests.inc"
 #include "character_no_tests.inc"
+#include "copy_place_tests.inc"
 #include "live_log_tests.inc"
 #include "update_tests.inc"
 
@@ -1404,6 +1406,7 @@ void test_enemy_zone_machine() {
 int main() {
     test_pattern();
     test_character_no();
+    test_copy_place();
     test_byte_ring();
     test_math();
     test_roundtrip();
