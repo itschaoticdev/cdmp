@@ -9,3 +9,4 @@ kit/** text eol=crlf
 *.dll binary
 *.webp binary
 *.png binary
+tools/update/test_vector.txt -text
