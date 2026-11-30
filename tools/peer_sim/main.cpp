@@ -3,6 +3,7 @@
 //
 //   cdmp_peer [--port 37015] [--mode relay|ghost|bot] [--delay 100] [--offset 2]
 //             [--loss 0] [--jitter 0] [--public] [--quiet] [--seconds N]
+//             [--drop-after S [--drop-for S]]
 //
 // relay: co-op. With two players connected, everything one sends (state,
 //        game events, reliable data) is forwarded to the other. With a single
@@ -14,6 +15,10 @@
 //        known position (overlay test).
 // --loss / --jitter simulate a bad connection (percent / ms) on everything
 // this tool sends. --public listens on all interfaces (for a friend).
+// --drop-after S: S seconds after start the tool goes silent, as if the cable
+// were pulled: nothing is sent or read, and no Bye. --drop-for S brings it
+// back after S seconds (default: silent until it exits). For the reconnect
+// path: the game should notice the timeout and connect again by itself.
 
 #include <windows.h>
 
@@ -44,12 +49,15 @@ struct Options {
     bool public_bind = false;
     bool quiet = false;
     int seconds = 0;  // 0 = run until Ctrl+C
+    int drop_after_s = -1;  // -1 = never
+    int drop_for_s = 0;     // 0 = until exit
 };
 
 void usage() {
     std::printf(
         "Usage: cdmp_peer [--port N] [--mode relay|ghost|bot] [--delay MS] [--offset M]\n"
-        "                 [--loss PCT] [--jitter MS] [--public] [--quiet] [--seconds N]\n");
+        "                 [--loss PCT] [--jitter MS] [--public] [--quiet] [--seconds N]\n"
+        "                 [--drop-after S [--drop-for S]]\n");
 }
 
 std::optional<Options> parse(int argc, char** argv) {
@@ -67,6 +75,8 @@ std::optional<Options> parse(int argc, char** argv) {
         else if ((a == "--loss") && (v = next())) o.loss_pct = std::atoi(v);
         else if ((a == "--jitter") && (v = next())) o.jitter_ms = std::atoi(v);
         else if ((a == "--seconds") && (v = next())) o.seconds = std::atoi(v);
+        else if ((a == "--drop-after") && (v = next())) o.drop_after_s = std::atoi(v);
+        else if ((a == "--drop-for") && (v = next())) o.drop_for_s = std::atoi(v);
         else {
             usage();
             return std::nullopt;
@@ -74,6 +84,10 @@ std::optional<Options> parse(int argc, char** argv) {
     }
     if (o.mode != "relay" && o.mode != "ghost" && o.mode != "bot") {
         usage();
+        return std::nullopt;
+    }
+    if (o.drop_for_s < 0 || (o.drop_for_s > 0 && o.drop_after_s < 0)) {
+        usage();  // --drop-for needs --drop-after
         return std::nullopt;
     }
     return o;
@@ -113,13 +127,23 @@ public:
         uint32_t last_report = now_ms();
 
         while (g_running) {
+            const bool was_dropping = dropping_;
+            dropping_ = silent_at(now_ms() - started);
+            if (dropping_ != was_dropping) {
+                std::printf(dropping_ ? "Dropping: silent now (no Bye), nothing sent or read\n"
+                                      : "Drop over: answering again\n");
+                std::fflush(stdout);
+            }
             net::Endpoint from;
-            if (auto n = sock_.recv_from(from, buf, 2)) handle({buf.data(), *n}, from);
+            if (auto n = sock_.recv_from(from, buf, 2)) {
+                if (dropping_) ++ignored_;  // read off the socket and lost, like on a dead link
+                else handle({buf.data(), *n}, from);
+            }
 
             const uint32_t now = now_ms();
             flush_outbox(now);
 
-            if (opt_.mode == "bot" && !clients_.empty() && now - last_bot >= 50) {
+            if (opt_.mode == "bot" && !dropping_ && !clients_.empty() && now - last_bot >= 50) {
                 last_bot = now;
                 send_bot_state(clients_.front());
             }
@@ -142,6 +166,14 @@ public:
     }
 
 private:
+    // --drop-after / --drop-for: silent at this time since start?
+    bool silent_at(uint32_t since_start_ms) const {
+        if (opt_.drop_after_s < 0) return false;
+        const uint32_t from = static_cast<uint32_t>(opt_.drop_after_s) * 1000;
+        if (since_start_ms < from) return false;
+        return opt_.drop_for_s == 0 || since_start_ms < from + static_cast<uint32_t>(opt_.drop_for_s) * 1000;
+    }
+
     struct Client {
         net::Endpoint ep;
         std::string name;
@@ -263,7 +295,9 @@ private:
         // Jitter can reorder packets on purpose, so scan the whole queue.
         for (auto it = outbox_.begin(); it != outbox_.end();) {
             if (static_cast<int32_t>(now - it->due_ms) >= 0) {
-                if (find(it->to)) {
+                if (dropping_) {
+                    ++ignored_;
+                } else if (find(it->to)) {
                     sock_.send_to(it->to, it->bytes);
                     ++sent_;
                 }
@@ -275,11 +309,12 @@ private:
     }
 
     void report() {
-        std::printf("recv %llu rejected %llu | sent %llu dropped %llu | %zu player(s)\n",
+        std::printf("recv %llu rejected %llu | sent %llu dropped %llu | lost to --drop %llu%s | %zu player(s)\n",
                     static_cast<unsigned long long>(received_),
                     static_cast<unsigned long long>(rejected_),
                     static_cast<unsigned long long>(sent_),
-                    static_cast<unsigned long long>(dropped_), clients_.size());
+                    static_cast<unsigned long long>(dropped_), static_cast<unsigned long long>(ignored_),
+                    dropping_ ? " (SILENT)" : "", clients_.size());
         for (const auto& c : clients_) {
             std::string pos = "-";
             if (c.state) {
@@ -306,6 +341,8 @@ private:
     std::deque<Pending> outbox_;
     uint32_t next_seq_ = 1;
     uint64_t received_ = 0, rejected_ = 0, sent_ = 0, dropped_ = 0;
+    uint64_t ignored_ = 0;  // read or due while --drop made us silent
+    bool dropping_ = false;
 };
 
 }  // namespace
