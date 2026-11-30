@@ -60,7 +60,12 @@ constexpr wchar_t kDefaultIni[] =
     L"; Playout delay in ms (longer = smoother climbing, more lag)\r\n"
     L"delay_ms=300\r\n"
     L"; Sideways offset of the other player in metres (0 = exact position)\r\n"
-    L"offset_m=0\r\n";
+    L"offset_m=0\r\n"
+    L"\r\n"
+    L"[report]\r\n"
+    L"; 1 sends this log live to the CDMP developer while you play, to help fix bugs\r\n"
+    L"; (it has your player name; room codes are removed). Also sends the last log after a crash.\r\n"
+    L"live_log=0\r\n";
 
 std::wstring read_string(const std::wstring& path, const wchar_t* section, const wchar_t* key,
                          const std::string& fallback) {
@@ -197,6 +202,7 @@ Config load_config(const std::wstring& ini_path) {
         const std::wstring v = read_string(ini_path, L"coop", L"minimap_icon", "");
         if (!v.empty()) c.coop_minimap_icon = static_cast<int>(std::wcstol(v.c_str(), nullptr, 0));
     }
+    c.report_live_log = read_uint(ini_path, L"report", L"live_log", 0) != 0;
     return c;
 }
 

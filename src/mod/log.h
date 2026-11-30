@@ -15,6 +15,12 @@ bool open(const std::wstring& path);
 void close();
 void write(Level level, std::string_view text);
 
+// Every line written (without its line break) also goes to the tap, if one
+// is set: the live log (mod/live_log.h). Called on the logging thread, outside
+// the log lock; it must be quick and must not log.
+using Tap = void (*)(Level level, std::string_view line);
+void set_tap(Tap tap);
+
 template <class... Args>
 void info(std::format_string<Args...> fmt, Args&&... args) {
     write(Level::Info, std::format(fmt, std::forward<Args>(args)...));

@@ -62,6 +62,7 @@ add_library(cdmp_common STATIC
     src/common/room_code.cpp
     src/common/relay.cpp
     src/common/relay_transport.cpp
+    src/common/live_log_format.cpp
 )
 cdmp_strict(cdmp_common)
 target_include_directories(cdmp_common PUBLIC src)
@@ -93,6 +94,7 @@ add_library(cdmp_mod SHARED
     src/mod/log.cpp
     src/mod/config.cpp
     src/mod/crash_log.cpp
+    src/mod/live_log.cpp
     src/mod/game/safe_memory.cpp
     src/mod/game/player_reader.cpp
     src/mod/game/camera_reader.cpp
@@ -121,7 +123,7 @@ add_library(cdmp_mod SHARED
     src/mod/render/hud.cpp
 )
 cdmp_strict(cdmp_mod)
-target_link_libraries(cdmp_mod PRIVATE cdmp_common imgui safetyhook::safetyhook)
+target_link_libraries(cdmp_mod PRIVATE cdmp_common imgui safetyhook::safetyhook winhttp)
 target_include_directories(cdmp_mod PRIVATE ${CMAKE_BINARY_DIR}/generated)
 set_target_properties(cdmp_mod PROPERTIES OUTPUT_NAME "cdmp" PREFIX "" SUFFIX ".asi")
 # Only the symbol file's name goes into cdmp.asi, not the path of the PC that

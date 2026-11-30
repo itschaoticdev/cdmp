@@ -74,6 +74,63 @@ for _ in range(10):
 check("rate limit per IP", code == 429)
 code, res = post(b"{}", {"CF-Connecting-IP": "203.0.113.10"})
 check("bad body -> 400", code == 400)
+
+# ---- /api/live
+live_url = url.replace("/api/report", "/api/live")
+SID = "0123456789abcdef0123456789abcdef"
+
+
+def live_post(obj, ip="198.51.100.1", raw=None):
+    data = raw if raw is not None else json.dumps(obj).encode()
+    req = urllib.request.Request(live_url, data=data, method="POST",
+                                 headers={"Content-Type": "application/json", "CF-Connecting-IP": ip})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+batch = {"session": SID, "version": "0.4.4 (build C341A18F)", "role": "guest", "name": "ka/rna..\\x", "dropped": 0,
+         "lines": ["[21:31:59.603] INF [T1] Network: relay 1.2.3.4:37020 room Y3XQ-0790-YAN4-NHJ6 as guest",
+                   "[21:40:30.799] ERR [T65916] Fault 0xC0000005 at exe+0x85F1D6 reading 0x116",
+                   "multi\nline"]}
+b, err = r.parse_live(json.dumps(batch).encode())
+check("live: parsed", err is None and b["role"] == "guest" and len(b["lines"]) == 3)
+check("live: room code stripped", "Y3XQ" not in b["lines"][0] and "<room code>" in b["lines"][0])
+check("live: one line stays one line", b["lines"][2] == "multi line")
+check("live: bad session refused", r.parse_live(json.dumps(dict(batch, session="../x")).encode())[1] == "bad session")
+check("live: upper-case session refused", r.parse_live(json.dumps(dict(batch, session=SID.upper())).encode())[1] == "bad session")
+check("live: lines must be strings", r.parse_live(json.dumps(dict(batch, lines=[1])).encode())[1] == "bad lines")
+check("live: too many lines", r.parse_live(json.dumps(dict(batch, lines=["x"] * 2001)).encode())[1] == "bad lines")
+check("live: long line cut", len(r.parse_live(json.dumps(dict(batch, lines=["y" * 9000])).encode())[0]["lines"][0]) == 2000)
+check("live: odd role", r.parse_live(json.dumps(dict(batch, role="admin")).encode())[0]["role"] == "?")
+check("live: file name safe", r.safe_name("ka/rna..\\x") == "ka_rna_x" and r.safe_name("") == "player")
+check("live: alert key drops time+thread", r.alert_key(batch["lines"][1]).startswith("Fault 0xC0000005"))
+
+code, res = live_post(batch)
+check("live POST -> 200", code == 200 and res.get("ok"))
+files = os.listdir(os.path.join(root, "live"))
+check("live: one file per session", len(files) == 1 and files[0].endswith("-ka_rna_x-01234567.log"))
+text = open(os.path.join(root, "live", files[0]), encoding="utf-8").read()
+check("live: header", text.startswith("# CDMP live log | session " + SID) and "198.51.100.1" in text.splitlines()[0])
+check("live: lines written, no room code", "Fault 0xC0000005" in text and "Y3XQ" not in text)
+code, _ = live_post(dict(batch, dropped=7, lines=["second batch"]))
+text = open(os.path.join(root, "live", files[0]), encoding="utf-8").read()
+check("live: appended to the same file", code == 200 and text.rstrip().endswith("second batch") and len(os.listdir(os.path.join(root, "live"))) == 1)
+check("live: dropped lines noted", "7 lines dropped" in text)
+st, new, alerts = r.live_append(root, dict(b, lines=[batch["lines"][1].replace("21:40:30", "22:00:00")]), "x")[0]
+check("live: repeated fault not alerted twice", not new and alerts == [])
+code, _ = live_post(None, raw=b"not json")
+check("live: garbage -> 400", code == 400)
+r._live.clear()  # a server restart: the session's file is found again
+code, _ = live_post(dict(batch, lines=["after restart"]))
+check("live: restart keeps the file", code == 200 and len(os.listdir(os.path.join(root, "live"))) == 1)
+r._live[SID]["bytes"] = r.LIVE_SESSION_CAP
+code, res = live_post(dict(batch, lines=["over"]))
+check("live: session cap -> 413", code == 413)
+ok = [live_post(dict(batch, session="f" * 32, lines=["x"]), ip="198.51.100.77")[0] for _ in range(r.LIVE_IP_LIMIT[0] + 1)]
+check("live: per-IP rate limit", ok[-1] == 429 and ok[0] == 200)
 srv.shutdown()
 print("ALL PASS" if not fails else "{} FAILED".format(fails))
 sys.exit(1 if fails else 0)

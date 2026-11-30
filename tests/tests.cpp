@@ -22,6 +22,7 @@
 #include "common/layout_search.h"
 #include "common/load_transform.h"
 #include "common/learnt_file.h"
+#include "common/live_log_format.h"
 #include "common/math3d.h"
 #include "common/pattern.h"
 #include "common/protocol.h"
@@ -1394,6 +1395,7 @@ void test_enemy_zone_machine() {
 #include "layout_tests.inc"
 #include "load_transform_tests.inc"
 #include "character_no_tests.inc"
+#include "live_log_tests.inc"
 
 }  // namespace
 
@@ -1429,6 +1431,10 @@ int main() {
     test_layout_physics_search();
     test_load_transform();
     test_layout_camera_search();
+    test_live_scrub();
+    test_live_clean_and_json();
+    test_live_queue();
+    test_live_crash_upload();
     if (g_failures == 0) std::printf("All tests passed\n");
     return g_failures == 0 ? 0 : 1;
 }

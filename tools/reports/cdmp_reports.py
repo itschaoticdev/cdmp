@@ -10,6 +10,11 @@ lost while no channel is configured or Discord is down.
 
 Body (JSON, at most 2 MB): {"version", "name", "contact", "note", "game", "files": {name: text}}.
 Answer: {"ok": true, "id": N}.
+
+POST /api/live: the mod's live log (opt-in, [report] live_log=1; src/mod/live_log.cpp), a batch every
+~3 s: {"session": 32 hex, "version", "role", "name", "dropped", "lines": [...]}. Appended to
+<dir>\\live\\<date>-<time>-<name>-<session[:8]>.log; read with live_tail.py. Discord gets one line when
+a session starts and each distinct ERR / Fault line (at most 10 per session).
 """
 import argparse
 import json
@@ -34,6 +39,18 @@ ROOM_CODE = re.compile(r"\b{0}-{0}-{0}-{0}\b|\b(?=[0-9A-F]*[G-Z])[0-9A-HJKMNP-TV
 
 _lock = threading.Lock()
 _hits = {}            # ip -> [times]
+
+# POST /api/live: the mod's live log ([report] live_log=1, src/mod/live_log.cpp).
+LIVE_MAX_BODY = 1024 * 1024
+LIVE_MAX_LINES = 2000
+LIVE_MAX_LINE = 2000
+LIVE_IP_LIMIT = (120, 600)        # requests per seconds
+LIVE_SESSION_CAP = 8 * 1024 * 1024
+LIVE_DISCORD_LINES = 10           # distinct ERR / Fault lines posted per session
+SESSION_RE = re.compile(r"^[0-9a-f]{32}$")
+ALERT_RE = re.compile(r" ERR |Fault 0x|report this line")
+_live_hits = {}       # ip -> [times]
+_live = {}            # session -> {"path", "bytes", "alerts": set, "dropped"}
 
 
 def clean_text(s, limit):
@@ -157,6 +174,119 @@ def rate_ok(ip, now=None):
         return True
 
 
+def parse_live(raw):
+    """-> (batch dict, None) or (None, error). Pure, for tests."""
+    if len(raw) > LIVE_MAX_BODY:
+        return None, "too large"
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None, "not json"
+    if not isinstance(body, dict):
+        return None, "not an object"
+    session = body.get("session")
+    if not isinstance(session, str) or not SESSION_RE.match(session):
+        return None, "bad session"
+    lines = body.get("lines")
+    if not isinstance(lines, list) or len(lines) > LIVE_MAX_LINES or not all(isinstance(l, str) for l in lines):
+        return None, "bad lines"
+    role = clean_text(body.get("role"), 8)
+    dropped = body.get("dropped")
+    return {
+        "session": session,
+        "version": clean_text(body.get("version"), 40),
+        "role": role if role in ("host", "guest") else "?",
+        "name": clean_text(body.get("name"), 40),
+        "dropped": dropped if isinstance(dropped, int) and dropped >= 0 else 0,
+        "lines": [strip_secrets("", clean_text(l, LIVE_MAX_LINE).replace("\n", " ")) for l in lines],
+    }, None
+
+
+def safe_name(name):
+    s = re.sub(r"[^A-Za-z0-9_-]+", "_", name or "")[:24].strip("_")
+    return s or "player"
+
+
+def alert_key(line):
+    """A log line without its time and thread, for de-duplication."""
+    return re.sub(r"^\[[^\]]*\]\s+\S+\s+\[T\d+\]\s+", "", line)[:200]
+
+
+def live_append(root, batch, ip, now=None):
+    """Appends a batch to its session's file. -> (state, new session?, alert lines) or (None, error)."""
+    now = now or time.time()
+    sid = batch["session"]
+    live_dir = os.path.join(root, "live")
+    with _lock:
+        st = _live.get(sid)
+        new = False
+        if st is None:
+            os.makedirs(live_dir, exist_ok=True)
+            existing = [f for f in os.listdir(live_dir) if f.endswith("-{}.log".format(sid[:8]))]
+            if existing:  # the server restarted mid-session
+                path = os.path.join(live_dir, sorted(existing)[-1])
+                st = {"path": path, "bytes": os.path.getsize(path), "alerts": set(), "dropped": 0}
+            else:
+                name = "{}-{}-{}.log".format(time.strftime("%Y%m%d-%H%M%S", time.localtime(now)),
+                                             safe_name(batch["name"]), sid[:8])
+                path = os.path.join(live_dir, name)
+                header = "# CDMP live log | session {} | {} | {} | version {} | ip {} | started {}\n".format(
+                    sid, batch["name"] or "?", batch["role"], batch["version"] or "?", ip,
+                    time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)))
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(header)
+                st = {"path": path, "bytes": len(header), "alerts": set(), "dropped": 0}
+                new = True
+            _live[sid] = st
+        if st["bytes"] >= LIVE_SESSION_CAP:
+            return None, "session limit"
+        text = ""
+        if batch["dropped"] > st["dropped"]:
+            text += "# {} lines dropped on the player's PC so far (its queue was full)\n".format(batch["dropped"])
+            st["dropped"] = batch["dropped"]
+        text += "".join(l + "\n" for l in batch["lines"])
+        with open(st["path"], "a", encoding="utf-8") as f:
+            f.write(text)
+        st["bytes"] += len(text.encode("utf-8"))
+        alerts = []
+        for l in batch["lines"]:
+            if not ALERT_RE.search(l):
+                continue
+            k = alert_key(l)
+            if k in st["alerts"] or len(st["alerts"]) >= LIVE_DISCORD_LINES:
+                continue
+            st["alerts"].add(k)
+            alerts.append(l)
+        return (st, new, alerts), None
+
+
+def post_discord_text(webhook, content):
+    data = json.dumps({"content": content[:1990], "allowed_mentions": {"parse": []}}).encode()
+    req = urllib.request.Request(webhook, data=data, method="POST",
+                                 headers={"Content-Type": "application/json", "User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.status
+
+
+def _post_text_bg(webhook, content):
+    try:
+        post_discord_text(webhook, content)
+    except Exception as e:
+        print("live: Discord post failed: {}".format(e), flush=True)
+
+
+def live_rate_ok(ip, now=None):
+    now = now or time.time()
+    limit, window = LIVE_IP_LIMIT
+    with _lock:
+        t = [x for x in _live_hits.get(ip, []) if now - x < window]
+        ok = len(t) < limit
+        if ok:
+            t.append(now)
+        _live_hits[ip] = t
+        return ok
+
+
 def make_handler(root):
     class H(BaseHTTPRequestHandler):
         server_version = "cdmp-reports"
@@ -170,7 +300,10 @@ def make_handler(root):
             self.wfile.write(data)
 
         def log_message(self, fmt, *args):
-            print("%s %s" % (self.client_ip(), fmt % args), flush=True)
+            msg = fmt % args
+            if "/api/live" in msg and '" 200 ' in msg:
+                return  # one every 3 s per player: only failures go to the pm2 log
+            print("%s %s" % (self.client_ip(), msg), flush=True)
 
         def client_ip(self):
             if self.client_address[0] in ("127.0.0.1", "::1"):
@@ -178,7 +311,41 @@ def make_handler(root):
                         or self.client_address[0]).strip()[:64]
             return self.client_address[0]
 
+        def do_live(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n <= 0 or n > LIVE_MAX_BODY:
+                return self._send(413, {"ok": False, "error": "too large"})
+            ip = self.client_ip()
+            if not live_rate_ok(ip):
+                return self._send(429, {"ok": False, "error": "slow down"})
+            batch, err = parse_live(self.rfile.read(n))
+            if err:
+                return self._send(400, {"ok": False, "error": err})
+            res, err = live_append(root, batch, ip)
+            if err:
+                return self._send(413, {"ok": False, "error": err})
+            st, new, alerts = res
+            try:
+                cfg = json.load(open(os.path.join(root, "config.json"), encoding="utf-8"))
+            except (OSError, ValueError):
+                cfg = {}
+            who = "{} ({}, {})".format(batch["name"] or "?", batch["role"], batch["version"] or "?")
+            if new:
+                print("live session {} from {}: {}".format(batch["session"][:8], ip, who), flush=True)
+            hook = cfg.get("webhook")
+            if hook and new:
+                threading.Thread(target=_post_text_bg, daemon=True, args=(hook, (
+                    "**CDMP live session** {} - on the box: `py -3.12 -I C:\\cdmp_reports\\live_tail.py {} -f`"
+                    .format(who.replace("`", "'"), batch["session"][:8])),)).start()
+            if hook and alerts:
+                text = "**{}**:\n".format(who.replace("`", "'")) + "\n".join(
+                    "`{}`".format(a.replace("`", "'")[:300]) for a in alerts)
+                threading.Thread(target=_post_text_bg, args=(hook, text), daemon=True).start()
+            return self._send(200, {"ok": True})
+
         def do_POST(self):
+            if self.path.split("?")[0] == "/api/live":
+                return self.do_live()
             if self.path.split("?")[0] != "/api/report":
                 return self._send(404, {"ok": False, "error": "not found"})
             n = int(self.headers.get("Content-Length") or 0)

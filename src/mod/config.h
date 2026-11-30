@@ -132,6 +132,11 @@ struct Config {
     // the relay of our enemies is off then.
     bool coop_suppress_lab = false;
     float coop_suppress_lab_radius_m = 60.0f;
+
+    // [report] live_log=1: this session's log is also sent live to the CDMP
+    // developer (mod/live_log.h). Off unless the player turns it on: the log
+    // has their player name.
+    bool report_live_log = false;
 };
 
 Config load_config(const std::wstring& ini_path);
