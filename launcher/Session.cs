@@ -81,7 +81,7 @@ internal static class Ini
 
     /// <summary>The full cdmp.ini for a host or a guest joining through the relay.</summary>
     /// <param name="liveLog">[report] live_log: the mod sends its log live to the CDMP developer (on by default).</param>
-    public static string Build(bool host, string name, string relay, string code, bool liveLog = false)
+    public static string Build(bool host, string name, string relay, string code, bool liveLog = true)
     {
         var text = Mod.Template(host);
         text = Set(text, "general", "player_name", CleanName(name));

@@ -66,10 +66,12 @@ foreach (var (ini, role) in new[] { (host, "host"), (guest, "guest") })
 }
 Check(host.Contains("player_name=Kody") && host.Contains("enemy_relay=1"), "host template");
 Check(guest.Contains("player_name=Friend") && guest.Contains("enemy_relay=0") && guest.Contains("time_sync=2"), "guest template");
-Check(host.Contains("[report]") && host.Contains("live_log=0") && !host.Contains("live_log=1"), "live log off unless chosen");
+Check(host.Contains("[report]") && host.Contains("live_log=1") && !host.Contains("live_log=0"), "live log on by default");
 var live = Ini.Build(false, "Friend", "1.2.3.4:37020", "01ABCDEFGHJKMNPQ", liveLog: true);
 Check(live.Contains("live_log=1") && !live.Contains("live_log=0"), "live log on when chosen");
-Check(new Settings().LiveLog == false, "live log setting defaults off");
+var off = Ini.Build(false, "Friend", "1.2.3.4:37020", "01ABCDEFGHJKMNPQ", liveLog: false);
+Check(off.Contains("live_log=0") && !off.Contains("live_log=1"), "live log off when turned off");
+Check(new Settings().LiveLog, "live log setting defaults on");
 
 // Install / remove in a stand-in game folder.
 var dir = Path.Combine(Path.GetTempPath(), "cdmp_launcher_test_" + Guid.NewGuid().ToString("N"));
@@ -235,7 +237,13 @@ foreach (var bad in new[] { "cdmp-update 2\n", "cdmp-update 1\nmod 0.4.6 6b07e5e
 }
 Check(UpdateKey.PublicKey.Length == 64, "real public key is 64 bytes");
 Check(new Settings().AutoUpdate, "auto-update defaults on");
-Check(Ini.Set(Ini.Build(true, "Kody", "1.2.3.4:37020", "01ABCDEFGHJKMNPQ"), "update", "auto", "1").Contains("[update]\r\nauto=1"), "[update] auto written");
+{
+    var u1 = Ini.Set(Ini.Build(true, "Kody", "1.2.3.4:37020", "01ABCDEFGHJKMNPQ"), "update", "auto", "1");
+    var u0 = Ini.Set(u1, "update", "auto", "0");
+    static int Lines(string ini, string line) => ini.Split('\n').Count(l => l.TrimEnd('\r') == line);
+    Check(u1.Split("[update]").Length == 2 && Lines(u1, "auto=1") == 1 && Lines(u1, "auto=0") == 0, "[update] auto written");
+    Check(u0.Split("[update]").Length == 2 && Lines(u0, "auto=0") == 1 && Lines(u0, "auto=1") == 0, "[update] auto turned off in place");
+}
 {
     // The asi's version resource, and never a downgrade.
     static byte[] FakeAsi(int major, int minor, int patch, string filler)

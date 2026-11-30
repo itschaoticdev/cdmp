@@ -84,4 +84,24 @@ void test_update_crypto() {
     std::memcpy(other, pub, 64);
     other[10] ^= 1;  // not on the curve / another key
     CHECK(!verify_signature(other, manifest, sig));
+
+    // tools/update/test_vector.txt: signed by publish_update.py (Python
+    // cryptography) with a TEST key; the mod must accept exactly that.
+    const char* kPubHex = "78a8aeee2738bf07f0ae32f09f2f77f1b413e8079b3d72b46bde436dbe4b3066"
+                          "2496be2be44ba9d6e93e9dade6ed58a1e607a290acff55dbf48ca1888d20af46";
+    uint8_t vpub[64];
+    for (int i = 0; i < 64; ++i) {
+        auto nib = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+        vpub[i] = static_cast<uint8_t>(nib(kPubHex[2 * i]) << 4 | nib(kPubHex[2 * i + 1]));
+    }
+    const std::string vbody =
+        "cdmp-update 1\n"
+        "mod 0.4.6 6B07E5E9 abababababababababababababababababababababababababababababababab 4446208 "
+        "https://cdmp.breakneckhosting.com/update/files/cdmp-0.4.6-6B07E5E9.asi\n"
+        "launcher 0.6.4 cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd 55000000 "
+        "https://cdmp.breakneckhosting.com/update/files/CDMP-Launcher-0.6.4.exe\n";
+    const auto vsig = base64_decode("Dh3CV6nPeZ1v9hke5hW595dGNfEqmdvbzfvBSWhdap3QIcTrz/BXI2YRKIT+dz0yEfu+WduTsbperS5E5F3XgA==");
+    CHECK(vsig && verify_signature(vpub, vbody, *vsig));
+    const auto vm = parse_manifest(vbody);
+    CHECK(vm && vm->mods.size() == 1 && newer_mod(*vm, 0x6B07E5E9, *parse_version("0.4.5")));
 }
