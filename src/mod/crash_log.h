@@ -12,4 +12,7 @@ namespace cdmp {
 // Call once, early. Safe to call more than once.
 bool crash_log_install();
 
+// How many Fault lines were written this run (for the last-exit marker).
+int crash_log_faults();
+
 }  // namespace cdmp

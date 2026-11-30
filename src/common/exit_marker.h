@@ -33,15 +33,24 @@ inline std::string one_line(std::string_view v, size_t max = 200) {
     return out;
 }
 
+// Writes the marker into buf without allocating (the clean exit is written
+// at process exit, src/mod/last_exit.cpp); the strings must already be one
+// line each (one_line). Returns the length, or 0 if it does not fit.
+inline size_t format_to(const Marker& m, char* buf, size_t n) {
+    const int w = std::snprintf(buf, n, "%.*s\nclean=%d\nuptime_s=%llu\nfaults=%u\nstarted=%s\nversion=%s\nstate=%s\n",
+                                static_cast<int>(kMagic.size()), kMagic.data(), m.clean ? 1 : 0,
+                                static_cast<unsigned long long>(m.uptime_s), m.faults, m.started.c_str(),
+                                m.version.c_str(), m.state.c_str());
+    return w > 0 && static_cast<size_t>(w) < n ? static_cast<size_t>(w) : 0;
+}
+
 inline std::string format(const Marker& m) {
-    std::string s(kMagic);
-    s += "\nclean=" + std::string(m.clean ? "1" : "0");
-    s += "\nuptime_s=" + std::to_string(m.uptime_s);
-    s += "\nfaults=" + std::to_string(m.faults);
-    s += "\nstarted=" + one_line(m.started);
-    s += "\nversion=" + one_line(m.version);
-    s += "\nstate=" + one_line(m.state);
-    s += "\n";
+    Marker c = m;
+    c.started = one_line(m.started);
+    c.version = one_line(m.version);
+    c.state = one_line(m.state);
+    std::string s(1024, '\0');
+    s.resize(format_to(c, s.data(), s.size()));
     return s;
 }
 

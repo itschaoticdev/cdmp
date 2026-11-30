@@ -166,6 +166,8 @@ LONG CALLBACK on_exception(PEXCEPTION_POINTERS ep) {
 
 }  // namespace
 
+int crash_log_faults() { return g_lines.load(std::memory_order_relaxed); }
+
 bool crash_log_install() {
     if (g_handler) return true;
     g_exe = module_range(GetModuleHandleW(nullptr));
