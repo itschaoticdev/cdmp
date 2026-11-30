@@ -48,7 +48,10 @@ constexpr uint32_t kPuppetBody = 0xB010F001;
 constexpr uint32_t kPuppetHorse = 0xB010F002;
 constexpr uint32_t kPuppetHorseParty = 0xB010F003;
 // Slots of a user's child container that hold its mounts (2 = horse, 3 = other mounts).
-constexpr uint8_t kFirstMountSlot = 2, kLastMountSlot = 7;
+// Slot 0 is the player. 2976 captures had the horse in 2-3; on 3840 the
+// host's horse came in slot 1 (karna 11-29, "not a plain mount load (slot 1)").
+// The record must still be a type-5 mount of the copy user (spawn_horse).
+constexpr uint8_t kFirstMountSlot = 1, kLastMountSlot = 7;
 
 // The character number in the player's load packets (user +0x17/+0x43, body
 // +0x1839/+0x1865). The client keeps ONE equipment-list cache keyed by it and
