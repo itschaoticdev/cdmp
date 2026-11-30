@@ -35,5 +35,9 @@ struct CopyActionState {
 bool horse_diag_copy_state(uint32_t key, CopyActionState& out);
 // The copy went: its slot no longer answers for it.
 void horse_diag_forget_copy(uint32_t key);
+// True if the horse copy's last CC update (within max_age_ms) showed its lower
+// action layer playing something (or no lower chart at all); false if that
+// layer has a chart but nothing playing, or the copy was not updated lately.
+bool horse_diag_horse_lower_playing(uint64_t max_age_ms);
 
 }  // namespace cdmp::net

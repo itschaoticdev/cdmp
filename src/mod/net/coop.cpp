@@ -71,10 +71,17 @@ CoopLink::CoopLink(ClientSession& session, uint32_t delay_ms, float offset_m, bo
     session_.set_game_handlers(
         [this](const proto::GameEvent& ev, uint32_t now) { on_event(ev, now); },
         [this](const ReliableChannel::Message& m, uint32_t now) { on_reliable(m, now); });
+    // Full outbox (the network loop stalls a few seconds while our world
+    // loads: Freelance 11-29 dropped 9529 in one burst, karna 11-28 15831):
+    // movement and actions that old are worthless, but equipment and the
+    // reliable relay messages must arrive, so those get room of their own.
     capture_set_sink([this](const proto::GameEvent& ev) {
+        const bool must_arrive = ev.kind == proto::EventKind::Equip ||
+                                 (ev.kind == proto::EventKind::Relay && relay_is_reliable(ev));
         std::lock_guard lock(outbox_mutex_);
-        if (outbox_.size() >= kMaxOutbox) {
+        if (outbox_.size() >= (must_arrive ? 2 * kMaxOutbox : kMaxOutbox)) {
             ++outbox_dropped_;
+            if (must_arrive) ++outbox_dropped_reliable_;
             return;
         }
         outbox_.push_back(ev);
@@ -632,12 +639,12 @@ std::string CoopLink::describe() const {
     const auto worst = delay_.worst();
     return std::format("co-op: other player {}{} | events in {} | clock offset {} (target {}) | "
                        "playout delay {} ms (target {}, worst late {}, range {}-{}, snaps {}) | "
-                       "reliable pending {} | outbox dropped {}",
+                       "reliable pending {} | outbox dropped {} (must-arrive {})",
                        puppet_spawned() ? "loaded" : "not loaded", peer_load_.peer_loading() ? ", loading" : "",
                        events_in_, off ? std::format("{} ms", *off) : std::string("unknown"),
                        target ? std::format("{} ms", *target) : std::string("-"), delay_ms_, delay_.target(),
                        worst ? std::format("{} ms", *worst) : std::string("-"), delay_.floor_ms(), delay_.cap_ms(),
-                       delay_.snaps(), session_.reliable_pending(), outbox_dropped_);
+                       delay_.snaps(), session_.reliable_pending(), outbox_dropped_, outbox_dropped_reliable_);
 }
 
 }  // namespace cdmp::net

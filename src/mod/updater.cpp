@@ -158,6 +158,16 @@ void run() {
         log::warn("Update: the update list could not be read; ignored");
         return;
     }
+    // The developer's notice and this build's status go to the log only: the
+    // launcher shows them in its window, and a bug report then carries them.
+    if (m->notice) {
+        if (m->notice->warn) log::warn("Update: notice from the CDMP developer: {}", m->notice->text);
+        else log::info("Update: notice from the CDMP developer: {}", m->notice->text);
+    }
+    if (const auto* st = update::status_for(*m, pe); st && st->off) {
+        log::warn("Update: co-op is known not to work on this game build ({:08X}) yet{}{}", pe,
+                  st->text.empty() ? "" : ": ", st->text);
+    }
     const auto e = update::newer_mod(*m, pe, *current);
     if (!e) {
         log::info("Update: {} is the newest version for game build {:08X}", g_settings.version, pe);

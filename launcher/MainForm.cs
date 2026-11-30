@@ -8,6 +8,16 @@ public sealed class MainForm : Form
     public const string SiteUrl = "https://cdmp.breakneckhosting.com";
 
     private readonly Settings _s = Settings.Load();
+    // The developer's notice from the signed update list (Updater.cs): a banner above everything else.
+    private readonly Label _notice = new()
+    {
+        AutoSize = true, Font = Theme.Body, Visible = false, Padding = new Padding(8, 6, 8, 6),
+        MaximumSize = new Size(490, 0), Margin = new Padding(3, 0, 3, 12),
+    };
+    // Shown when the update list says co-op is known not to work on the installed game build.
+    private readonly Label _buildOff = new() { AutoSize = true, Font = Theme.Label, ForeColor = Theme.Bad, Visible = false, MaximumSize = new Size(470, 0) };
+    private UpdateManifest? _manifest;
+    private TableLayoutPanel _root = null!;
     private readonly Label _gamePath = new() { AutoSize = true, ForeColor = Theme.Ink, Font = Theme.Body, MaximumSize = new Size(380, 0) };
     private readonly Label _modState = new() { AutoSize = true, Font = Theme.Body };
     private readonly Button _browse = new() { Text = "Change...", Width = 90, Height = 28 };
@@ -22,6 +32,7 @@ public sealed class MainForm : Form
     private readonly Label _hint = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(490, 0) };
     private readonly Button _play = new() { Text = "Start Crimson Desert", Tag = "primary", Height = 40, Dock = DockStyle.Fill };
     private readonly Button _sendLogs = new() { Text = "Send logs", Width = 110, Height = 28 };
+    private readonly Button _backups = new() { Text = "Save backups", Width = 120, Height = 28 };
     private readonly CheckBox _liveLog = new() { Text = "Share my log live with the CDMP developer while playing", AutoSize = true };
     private readonly Label _liveLogNote = new()
     {
@@ -35,6 +46,7 @@ public sealed class MainForm : Form
     private Version? _pendingModVersion;
     private uint _pendingModPe;
     private bool _started;
+    private readonly Label _ping = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, Text = "Relay ping: measuring..." };
     private readonly Label _status = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(470, 0) };
     private readonly FlowLayoutPanel _hostPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 2) };
     private readonly FlowLayoutPanel _joinPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 2) };
@@ -62,12 +74,13 @@ public sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(540, 860);
+        ClientSize = new Size(540, BaseHeight);
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
 
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(22, 18, 22, 14), AutoScroll = true };
+        var root = _root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(22, 18, 22, 14), AutoScroll = true };
         Controls.Add(root);
 
+        root.Controls.Add(_notice);
         var title = new Label { Text = "Crimson Desert Multiplayer", Font = Theme.Title, ForeColor = Theme.Ink, AutoSize = true };
         var sub = new Label { Text = $"Unofficial co-op mod, alpha {typeof(MainForm).Assembly.GetName().Version?.ToString(3)}", ForeColor = Theme.Muted, AutoSize = true, Margin = new Padding(3, 0, 3, 14) };
         root.Controls.Add(title);
@@ -77,6 +90,7 @@ public sealed class MainForm : Form
         var gameRow = Row(_gamePath);
         root.Controls.Add(gameRow);
         root.Controls.Add(Row(_modState));
+        root.Controls.Add(Row(_buildOff));
         root.Controls.Add(Row(_browse, _install));
 
         root.Controls.Add(Section("Your name"));
@@ -112,8 +126,10 @@ public sealed class MainForm : Form
         root.Controls.Add(playHolder);
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         playHolder.Width = 490;
+        _ping.Margin = new Padding(3, 0, 3, 4);
+        root.Controls.Add(_ping);
         root.Controls.Add(_status);
-        root.Controls.Add(Row(_sendLogs));
+        root.Controls.Add(Row(_sendLogs, _backups));
         root.Controls.Add(Row(_liveLog));
         _liveLogNote.Margin = new Padding(22, 0, 3, 0);
         root.Controls.Add(_liveLogNote);
@@ -158,6 +174,7 @@ public sealed class MainForm : Form
         _servers.SelectedIndexChanged += (_, _) => _joinServer.Enabled = _servers.SelectedItems.Count == 1;
         _joinServer.Enabled = false;
         _sendLogs.Click += async (_, _) => await SendLogs();
+        _backups.Click += (_, _) => OpenBackups();
         _liveLog.CheckedChanged += (_, _) => { _s.LiveLog = _liveLog.Checked; _s.Save(); };
         FormClosing += (_, _) => { _s.Name = _name.Text; _s.PublicName = _publicName.Text; _s.JoinCode = RoomCode.Normalize(_joinCode.Text) ?? _s.JoinCode; _s.Save(); };
         HandleCreated += (_, _) => Theme.DarkTitleBar(this);
@@ -169,6 +186,7 @@ public sealed class MainForm : Form
             else UpdateNote("Automatic updates are off.");
         };
         Shown += async (_, _) => await CheckUpdatesAsync();
+        Shown += async (_, _) => await MeasurePingAsync();
 
         if (_s.GameDir == null || Game.BinFolder(_s.GameDir) == null) _s.GameDir = Game.Find();
         RefreshGame();
@@ -192,6 +210,7 @@ public sealed class MainForm : Form
     private void RefreshGame()
     {
         var bin = Bin;
+        ShowBuildStatus(bin);
         if (bin == null)
         {
             _gamePath.Text = "Crimson Desert not found. Click Change... and pick its folder.";
@@ -278,6 +297,12 @@ public sealed class MainForm : Form
         string? code = host ? _s.HostCode : RoomCode.Normalize(_joinCode.Text);
         if (code == null) { Status("Enter your friend's code first.", bad: true); return; }
         if (Game.BuildProblem(bin) is { } problem) { Status(problem, bad: true); return; }
+        if (BuildOff(bin) is { } off)
+        {
+            var why = off.Length > 0 ? $": {off.TrimEnd('.')}." : ".";
+            if (MessageBox.Show(this, $"Co-op is known not to work on this game version yet{why} Start anyway?", Text,
+                                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        }
         try
         {
             if (PendingFor(bin) != null) Mod.Install(bin, _pendingMod);  // newer than what's installed and ours
@@ -347,6 +372,28 @@ public sealed class MainForm : Form
         Status(r.Full ? $"'{r.Name}' is full right now; you'll get in when a place frees up." : $"Code of '{r.Name}' filled in. Press Start to join.");
     }
 
+    /// <summary>The round trip to the relay both players go through: a high one explains laggy co-op before it starts.</summary>
+    private async Task MeasurePingAsync()
+    {
+        var ms = await RelayPing.MeasureAsync(_s.Relay);
+        _ping.Text = ms is { } n ? $"Relay ping: {n} ms" : "Relay ping: no answer (offline, or UDP blocked by a firewall?)";
+        _ping.ForeColor = ms == null ? Theme.Bad : Theme.Muted;
+    }
+
+    // Where the mod copies the game's saves at the first co-op connection of a session (it keeps the newest 5).
+    // The mod makes them, so they exist however the game was started; the launcher only shows the folder.
+    public static string SaveBackupFolder() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pearl Abyss", "CD", "save_cdmp_backups");
+
+    private void OpenBackups()
+    {
+        var dir = SaveBackupFolder();
+        // Never created here: an empty folder would only suggest backups that don't exist.
+        if (!Directory.Exists(dir)) { Status("No backups yet: the mod makes one when you connect to another player."); return; }
+        try { Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = false }); }
+        catch (Exception e) { Status($"Couldn't open {dir} ({e.Message}).", bad: true); }
+    }
+
     private async Task SendLogs()
     {
         using var dlg = new SendLogsDialog(_s.Contact);
@@ -379,20 +426,73 @@ public sealed class MainForm : Form
         return Mod.IsNewer(_pendingModVersion, have) && Mod.IsNewer(_pendingModVersion, ours) ? _pendingModVersion : null;
     }
 
+    /// <summary>The update list's text for this folder's game build if co-op is known broken on it ("" = no text), else null.</summary>
+    private string? BuildOff(string bin) =>
+        _manifest != null && Game.PeTimestamp(Path.Combine(bin, Game.Exe)) is { } pe
+        && _manifest.Statuses.TryGetValue(pe, out var st) && st.Off ? st.Text : null;
+
+    private void ShowBuildStatus(string? bin)
+    {
+        var off = bin == null ? null : BuildOff(bin);
+        _buildOff.Visible = off != null;
+        _buildOff.Text = off is { Length: > 0 } ? $"Co-op is known not to work on this game version yet: {off}"
+                                                 : "Co-op is known not to work on this game version yet.";
+        FitHeight();
+    }
+
+    internal void ShowNotice(UpdateNotice? n)
+    {
+        _notice.Visible = n != null;
+        if (n == null) { FitHeight(); return; }
+        _notice.Text = n.Text;
+        _notice.BackColor = n.Warn ? Theme.WarnGround : Theme.Panel;
+        _notice.ForeColor = n.Warn ? Theme.Warn : Theme.Ink;
+        FitHeight();
+    }
+
+    private const int BaseHeight = 870;  // fits the Servers list
+
+    /// <summary>Grows the window for the banner / build warning instead of hiding the bottom rows behind a scroll bar.</summary>
+    private void FitHeight()
+    {
+        if (_root == null) return;
+        // A wrapped label gets its final height only after the current layout pass: measure after it.
+        if (IsHandleCreated) BeginInvoke(MeasureAndFit);
+        else MeasureAndFit();
+    }
+
+    private void MeasureAndFit()
+    {
+        _root.PerformLayout();
+        var footer = _root.Controls[_root.Controls.Count - 1];  // always the last row
+        int want = Math.Max(BaseHeight, footer.Bottom - _root.AutoScrollPosition.Y + footer.Margin.Bottom + _root.Padding.Bottom);
+        int max = Screen.FromControl(this).WorkingArea.Height - (Height - ClientSize.Height);
+        ClientSize = new Size(ClientSize.Width, Math.Min(want, max));
+    }
+
     private bool _checking;
 
-    /// <summary>Background check (never blocks the window): the launcher replaces itself, a newer mod is fetched for Start.</summary>
+    /// <summary>
+    /// Background check (never blocks the window): the launcher replaces itself, a newer mod is fetched for Start.
+    /// The list is read even with updates off: its notice and "co-op broken on this build" warning still matter.
+    /// </summary>
     private async Task CheckUpdatesAsync()
     {
         var exe = Updater.SelfExe();
         if (exe != null) _ = Updater.CleanupOldAsync(exe);
-        if (!_s.AutoUpdate) { UpdateNote("Automatic updates are off."); return; }
         if (_checking) return;
         _checking = true;
         try
         {
-            UpdateNote("Checking for updates...");
+            UpdateNote(_s.AutoUpdate ? "Checking for updates..." : "Automatic updates are off.");
             var m = await Updater.FetchManifestAsync();
+            if (m != null)
+            {
+                _manifest = m;
+                ShowNotice(m.Notice);
+                ShowBuildStatus(Bin);
+            }
+            if (!_s.AutoUpdate) { UpdateNote("Automatic updates are off."); return; }
             if (m == null) { UpdateNote("Couldn't check for updates right now."); return; }
             var notes = new List<string>();
             if (m.Launcher is { } l && l.Version > Updater.OwnVersion())

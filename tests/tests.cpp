@@ -1466,6 +1466,7 @@ int main() {
     test_live_crash_upload();
     test_update_version();
     test_update_manifest();
+    test_update_notice_status();
     test_update_crypto();
     test_playout_delay();
     test_traffic_stats();
