@@ -131,6 +131,92 @@ code, res = live_post(dict(batch, lines=["over"]))
 check("live: session cap -> 413", code == 413)
 ok = [live_post(dict(batch, session="f" * 32, lines=["x"]), ip="198.51.100.77")[0] for _ in range(r.LIVE_IP_LIMIT[0] + 1)]
 check("live: per-IP rate limit", ok[-1] == 429 and ok[0] == 200)
+
+# ---- /api/rooms (public room list)
+rooms_url = url.replace("/api/report", "/api/rooms")
+ROOM = {"code": "01ab-cdef-ghjk-mnpq", "name": "Kody's\x07 room", "players": 1, "max": 2, "build": "6ab28f00",
+        "version": "0.4.7"}
+
+
+def rooms_post(obj, ip="192.0.2.1", raw=None):
+    data = raw if raw is not None else json.dumps(obj).encode()
+    req = urllib.request.Request(rooms_url, data=data, method="POST",
+                                 headers={"Content-Type": "application/json", "CF-Connecting-IP": ip})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def rooms_get(query="", ip="192.0.2.50"):
+    req = urllib.request.Request(rooms_url + query, headers={"CF-Connecting-IP": ip})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+a, err = r.parse_announce(json.dumps(ROOM).encode())
+check("rooms: announce parses", err is None and a["code"] == "01ABCDEFGHJKMNPQ" and a["build"] == "6AB28F00")
+check("rooms: name cleaned", a["name"] == "Kody's room")
+check("rooms: O/I/L typed like the mod", r.normalize_code("o1AB CDEF GHJK MNPL") == "01ABCDEFGHJKMNP1")
+check("rooms: empty name gets a default", r.parse_announce(json.dumps(dict(ROOM, name=" ")).encode())[0]["name"] == "CDMP room")
+check("rooms: long name cut", len(r.parse_announce(json.dumps(dict(ROOM, name="n" * 99)).encode())[0]["name"]) == 32)
+for bad, why in [(dict(ROOM, code="ABCD-EFGH"), "bad code"), (dict(ROOM, code="ABCD-EFGH-JKMN-PQRU"), "bad code"),
+                 (dict(ROOM, code=5), "bad code"), (dict(ROOM, players=0), "bad players"),
+                 (dict(ROOM, players=3, max=2), "bad players"), (dict(ROOM, max=5), "bad players"),
+                 (dict(ROOM, players=True), "bad players"), (dict(ROOM, build="6AB28F0"), "bad build"),
+                 (dict(ROOM, build="zzzzzzzz"), "bad build"), (dict(ROOM, version="0.4.7<script>"), "bad version"),
+                 (dict(ROOM, version=47), "bad version")]:
+    check("rooms: refused " + why + " " + json.dumps(bad)[:40], r.parse_announce(json.dumps(bad).encode())[1] == why)
+check("rooms: not json", r.parse_announce(b"\xff")[1] == "not json")
+check("rooms: too large", r.parse_announce(b" " * (r.ROOMS_MAX_BODY + 1))[1] == "too large")
+
+code, res = rooms_post(ROOM)
+check("rooms POST -> 200", code == 200 and res.get("ok") and res.get("ttl") == 90)
+code, res = rooms_get()
+check("rooms GET lists it", code == 200 and len(res["rooms"]) == 1 and res["rooms"][0]["code"] == "01AB-CDEF-GHJK-MNPQ"
+      and res["rooms"][0]["name"] == "Kody's room" and res["rooms"][0]["players"] == 1)
+check("rooms GET has no IPs", "192.0.2.1" not in json.dumps(res) and "ip" not in res["rooms"][0])
+code, res = rooms_post(dict(ROOM, name="Hijack", players=2), ip="192.0.2.99")
+check("rooms: another address cannot take a listed code", code == 409)
+code, _ = rooms_post(dict(ROOM, players=2))
+check("rooms: the owner refreshes it", code == 200 and rooms_get()[1]["rooms"][0]["players"] == 2)
+code, res = rooms_get("?build=6AB28F00")
+code2, res2 = rooms_get("?build=00000000")
+check("rooms: build filter", len(res["rooms"]) == 1 and len(res2["rooms"]) == 0)
+code, _ = rooms_post({"code": ROOM["code"], "closing": True}, ip="192.0.2.99")
+check("rooms: another address cannot close it", code == 409 and len(rooms_get()[1]["rooms"]) == 1)
+code, _ = rooms_post({"code": ROOM["code"], "closing": True})
+check("rooms: the owner closes it", code == 200 and len(rooms_get()[1]["rooms"]) == 0)
+code, _ = rooms_post(None, raw=b'{"code": 1}')
+check("rooms: bad body -> 400", code == 400)
+code, _ = rooms_post(None, raw=b" " * 4000)
+check("rooms: big body -> 413", code == 413)
+# Expiry, per-address limit and the list cap (pure, with a clock).
+r._rooms.clear()
+t0 = 1_000_000.0
+codes = [r.normalize_code(c * 16) for c in "23456789"]
+for c in codes[:4]:
+    check("rooms: listed " + c[:4], r.rooms_announce(dict(a, code=c), "198.18.0.1", now=t0) == (200, None))
+check("rooms: per-address limit", r.rooms_announce(dict(a, code=codes[4]), "198.18.0.1", now=t0)[0] == 429)
+check("rooms: other addresses still list", r.rooms_announce(dict(a, code=codes[4]), "198.18.0.2", now=t0)[0] == 200)
+check("rooms: alive before 90 s", len(r.rooms_list(now=t0 + 89)) == 5)
+r.rooms_announce(dict(a, code=codes[0]), "198.18.0.1", now=t0 + 60)
+left = r.rooms_list(now=t0 + 91)
+check("rooms: gone 90 s after the last announce", len(left) == 1 and left[0]["code"] == r.format_code(codes[0]))
+check("rooms: a gone code is free for another address", r.rooms_announce(dict(a, code=codes[1]), "198.18.0.9", now=t0 + 91)[0] == 200)
+saved = r.ROOMS_MAX
+r.ROOMS_MAX = 2
+check("rooms: list cap", r.rooms_announce(dict(a, code=codes[5]), "198.18.0.3", now=t0 + 91)[0] == 503)
+r.ROOMS_MAX = saved
+r._rooms.clear()
+oks = [rooms_post(ROOM, ip="198.51.100.200")[0] for _ in range(r.ROOMS_POST_LIMIT[0] + 1)]
+check("rooms: announce rate limit per address", oks[:-1] == [200] * r.ROOMS_POST_LIMIT[0] and oks[-1] == 429)
+gets = [rooms_get(ip="198.51.100.201")[0] for _ in range(r.ROOMS_GET_LIMIT[0] + 1)]
+check("rooms: list rate limit per address", gets[0] == 200 and gets[-1] == 429)
 srv.shutdown()
 print("ALL PASS" if not fails else "{} FAILED".format(fails))
 sys.exit(1 if fails else 0)

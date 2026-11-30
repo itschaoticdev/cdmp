@@ -15,6 +15,12 @@ POST /api/live: the mod's live log (opt-in, [report] live_log=1; src/mod/live_lo
 ~3 s: {"session": 32 hex, "version", "role", "name", "dropped", "lines": [...]}. Appended to
 <dir>\\live\\<date>-<time>-<name>-<session[:8]>.log; read with live_tail.py. Discord gets one line when
 a session starts and each distinct ERR / Fault line (at most 10 per session).
+
+Public room list (opt-in by the host, [relay] public=1; src/mod/room_announce.cpp), in memory only:
+POST /api/rooms {"code": room code, "name", "players", "max", "build": game PE hex (8), "version": mod version
+[, "closing": true]} every 60 s while hosting; a room not announced again for 90 s is gone. Only the address
+that first announced a code may update it until it expires. GET /api/rooms[?build=XXXXXXXX] ->
+{"ok": true, "rooms": [{"code", "name", "players", "max", "build", "version", "age"}], "ttl": 90}: never an IP.
 """
 import argparse
 import json
@@ -51,6 +57,20 @@ SESSION_RE = re.compile(r"^[0-9a-f]{32}$")
 ALERT_RE = re.compile(r" ERR |Fault 0x|report this line")
 _live_hits = {}       # ip -> [times]
 _live = {}            # session -> {"path", "bytes", "alerts": set, "dropped"}
+
+# /api/rooms: the public room list (in memory; a restart empties it for at most one announce interval).
+ROOMS_TTL = 90                    # seconds without an announce before a room is gone
+ROOMS_MAX = 1000                  # rooms listed at once
+ROOMS_PER_IP = 4                  # rooms one address may list
+ROOMS_MAX_BODY = 2048
+ROOMS_POST_LIMIT = (30, 600)      # announces per address per window (s): ~1 per 60 s per room
+ROOMS_GET_LIMIT = (60, 60)        # list fetches per address per window (s)
+ROOMS_MAX_NAME = 32
+ROOM_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+BUILD_RE = re.compile(r"^[0-9A-F]{8}$")
+VERSION_RE = re.compile(r"^[0-9]{1,3}(\.[0-9]{1,4}){1,3}$")
+_rooms = {}           # code -> {"name", "players", "max", "build", "version", "ip", "first", "at"}
+_rooms_hits = {}      # (kind, ip) -> [times]
 
 
 def clean_text(s, limit):
@@ -287,6 +307,118 @@ def live_rate_ok(ip, now=None):
         return ok
 
 
+def normalize_code(text):
+    """The canonical room code, like the mod and the launcher (O = 0, I/L = 1), or None."""
+    if not isinstance(text, str) or len(text) > 40:
+        return None
+    out = []
+    for ch in text:
+        if ch in "- \t":
+            continue
+        c = ch.upper()
+        c = {"O": "0", "I": "1", "L": "1"}.get(c, c)
+        if c not in ROOM_ALPHABET:
+            return None
+        out.append(c)
+    return "".join(out) if len(out) == 16 else None
+
+
+def format_code(code):
+    return "-".join(code[i:i + 4] for i in range(0, 16, 4))
+
+
+def clean_room_name(s):
+    """Printable ASCII only (the launcher and the mod show it), trimmed, 32 characters."""
+    s = "".join(c for c in (s if isinstance(s, str) else "") if " " <= c <= "~")
+    return s.strip()[:ROOMS_MAX_NAME].strip()
+
+
+def _int(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def parse_announce(raw):
+    """-> (announce dict, None) or (None, error). Pure, for tests."""
+    if len(raw) > ROOMS_MAX_BODY:
+        return None, "too large"
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None, "not json"
+    if not isinstance(body, dict):
+        return None, "not an object"
+    code = normalize_code(body.get("code"))
+    if not code:
+        return None, "bad code"
+    if body.get("closing") is True:
+        return {"code": code, "closing": True}, None
+    players, mx = _int(body.get("players")), _int(body.get("max"))
+    if mx is None or not 2 <= mx <= 4 or players is None or not 1 <= players <= mx:
+        return None, "bad players"
+    build = body.get("build")
+    if not isinstance(build, str) or not BUILD_RE.match(build.upper()):
+        return None, "bad build"
+    version = body.get("version")
+    if not isinstance(version, str) or not VERSION_RE.match(version):
+        return None, "bad version"
+    return {"code": code, "closing": False, "name": clean_room_name(body.get("name")) or "CDMP room",
+            "players": players, "max": mx, "build": build.upper(), "version": version}, None
+
+
+def _rooms_prune(now):
+    for code in [c for c, r in _rooms.items() if now - r["at"] >= ROOMS_TTL]:
+        del _rooms[code]
+
+
+def rooms_announce(ann, ip, now=None):
+    """Lists, refreshes or removes a room. -> (http status, error or None)."""
+    now = now or time.time()
+    with _lock:
+        _rooms_prune(now)
+        code = ann["code"]
+        cur = _rooms.get(code)
+        if cur is not None and cur["ip"] != ip:
+            return 409, "another address lists this room"
+        if ann["closing"]:
+            _rooms.pop(code, None)
+            return 200, None
+        if cur is None:
+            if sum(1 for r in _rooms.values() if r["ip"] == ip) >= ROOMS_PER_IP:
+                return 429, "too many rooms from this address"
+            if len(_rooms) >= ROOMS_MAX:
+                return 503, "the list is full"
+        entry = {k: ann[k] for k in ("name", "players", "max", "build", "version")}
+        entry.update(ip=ip, first=cur["first"] if cur else now, at=now)
+        _rooms[code] = entry
+        return 200, None
+
+
+def rooms_list(now=None, build=None):
+    """The public list, newest first. No IPs."""
+    now = now or time.time()
+    with _lock:
+        _rooms_prune(now)
+        rows = [{"code": format_code(code), "name": r["name"], "players": r["players"], "max": r["max"],
+                 "build": r["build"], "version": r["version"], "age": int(now - r["first"])}
+                for code, r in _rooms.items() if build is None or r["build"] == build]
+    rows.sort(key=lambda r: (r["players"] >= r["max"], r["age"]))
+    return rows
+
+
+def rooms_rate_ok(kind, ip, now=None):
+    now = now or time.time()
+    limit, window = ROOMS_POST_LIMIT if kind == "post" else ROOMS_GET_LIMIT
+    with _lock:
+        if len(_rooms_hits) > 50000:  # bounded, whatever the traffic
+            _rooms_hits.clear()
+        t = [x for x in _rooms_hits.get((kind, ip), []) if now - x < window]
+        ok = len(t) < limit
+        if ok:
+            t.append(now)
+        _rooms_hits[(kind, ip)] = t
+        return ok
+
+
 def make_handler(root):
     class H(BaseHTTPRequestHandler):
         server_version = "cdmp-reports"
@@ -301,8 +433,8 @@ def make_handler(root):
 
         def log_message(self, fmt, *args):
             msg = fmt % args
-            if "/api/live" in msg and '" 200 ' in msg:
-                return  # one every 3 s per player: only failures go to the pm2 log
+            if ("/api/live" in msg or "/api/rooms" in msg) and '" 200 ' in msg:
+                return  # frequent: only failures go to the pm2 log
             print("%s %s" % (self.client_ip(), msg), flush=True)
 
         def client_ip(self):
@@ -343,9 +475,26 @@ def make_handler(root):
                 threading.Thread(target=_post_text_bg, args=(hook, text), daemon=True).start()
             return self._send(200, {"ok": True})
 
+        def do_rooms_post(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n <= 0 or n > ROOMS_MAX_BODY:
+                return self._send(413, {"ok": False, "error": "too large"})
+            ip = self.client_ip()
+            if not rooms_rate_ok("post", ip):
+                return self._send(429, {"ok": False, "error": "slow down"})
+            ann, err = parse_announce(self.rfile.read(n))
+            if err:
+                return self._send(400, {"ok": False, "error": err})
+            status, err = rooms_announce(ann, ip)
+            if err:
+                return self._send(status, {"ok": False, "error": err})
+            return self._send(200, {"ok": True, "ttl": ROOMS_TTL})
+
         def do_POST(self):
             if self.path.split("?")[0] == "/api/live":
                 return self.do_live()
+            if self.path.split("?")[0] == "/api/rooms":
+                return self.do_rooms_post()
             if self.path.split("?")[0] != "/api/report":
                 return self._send(404, {"ok": False, "error": "not found"})
             n = int(self.headers.get("Content-Length") or 0)
@@ -368,7 +517,17 @@ def make_handler(root):
             return self._send(200, {"ok": True, "id": rid})
 
         def do_GET(self):
-            self._send(404, {"ok": False})
+            path, _, query = self.path.partition("?")
+            if path != "/api/rooms":
+                return self._send(404, {"ok": False})
+            if not rooms_rate_ok("get", self.client_ip()):
+                return self._send(429, {"ok": False, "error": "slow down"})
+            build = None
+            for part in query.split("&"):
+                k, _, v = part.partition("=")
+                if k == "build":
+                    build = v.upper() if BUILD_RE.match(v.upper()) else ""
+            return self._send(200, {"ok": True, "rooms": rooms_list(build=build), "ttl": ROOMS_TTL})
     return H
 
 
