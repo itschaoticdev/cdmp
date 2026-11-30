@@ -1,6 +1,7 @@
 #include "mod/mod.h"
 
 #include <cmath>
+#include <cstring>
 #include <exception>
 #include <memory>
 #include <cstdlib>
@@ -654,7 +655,18 @@ DWORD WINAPI late_init(LPVOID param) {
     if (init->in_game) crash_log_install();
     bool sniffer_ok = false;
     if (init->sniffer && init->in_game) sniffer_ok = net::sniffer_install(init->dir, g_stop, init->record);
-    if (sniffer_ok) game::game_errors_install();  // drained by the sniffer's writer thread
+    if (sniffer_ok) {
+        // The game's "Actor unpackInformation failed" names the actor in one
+        // of its values (karna 11-29: 3rd value = the copy 0xB01F0001..3).
+        game::game_errors_set_sink([](const char* text, const unsigned long long (&values)[4]) {
+            if (!std::strstr(text, "unpackInformation")) return;
+            for (const unsigned long long v : values) {
+                const auto key = static_cast<uint32_t>(v);
+                if (static_cast<unsigned long long>(key) == v) net::enemy_note_game_error_key(key);
+            }
+        });
+        game::game_errors_install();  // drained by the sniffer's writer thread
+    }
     if (init->overlay) render::install(render::hud_draw);
     if (init->combat_tests && sniffer_ok) {
         CloseHandle(CreateThread(

@@ -37,6 +37,10 @@ void puppet_request_reload();
 // already translated, moved by the puppet offset, plus its recent actions
 // (n x 725-byte StartActionReq, oldest first) queued right behind it. Network thread.
 bool puppet_spawn_enemy(uint32_t copy_key, std::vector<uint8_t> load, std::vector<uint8_t> action_req);
+// The same actions again (StartActionAck, stamped with our game clock now),
+// due at `due_ms` (steady clock; 0 = now). Returns how many went in the queue.
+// Network thread.
+int puppet_enemy_start_actions(const std::vector<uint8_t>& action_req, uint64_t due_ms = 0);
 // Moves / animates such a copy (network thread): a still sample where the
 // enemy stands (built on the other player's last Move) or one of its
 // StartActionReq / RotateActorReq, as the Acks a server would relay.

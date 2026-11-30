@@ -146,6 +146,25 @@ std::atomic<uint32_t> g_last_shape[3] = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
 thread_local uint32_t t_last_copy = 0;
 thread_local uint64_t t_last_copy_at = 0;
 
+// Each enemy copy's action state as its CC update last saw it, for the
+// network thread (horse_diag_copy_state). Slot = net id % kSlots; the key
+// tells a slot's owner (at most 64 copies at once, net ids handed out in turn).
+constexpr size_t kSlots = 256;
+struct CopySlot {
+    std::atomic<uint32_t> key{0};
+    std::atomic<uint8_t> flags{0};  // bit 0 no action, bit 1 pending
+    std::atomic<uint64_t> at{0};
+};
+CopySlot g_copy_slots[kSlots];
+
+void note_copy_state(uint32_t key, const State& s) {
+    CopySlot& slot = g_copy_slots[(key & 0xFFFFu) % kSlots];
+    const uint8_t flags = static_cast<uint8_t>((layer_without_action(s) ? 1 : 0) | (s.pending ? 2 : 0));
+    slot.flags.store(flags, std::memory_order_relaxed);
+    slot.at.store(GetTickCount64(), std::memory_order_relaxed);
+    slot.key.store(key, std::memory_order_release);
+}
+
 void on_cc_update(safetyhook::Context& ctx) {
     uint32_t key = 0;
     if (!read_key(ctx.rcx, key) || !watched(key)) return;
@@ -156,6 +175,7 @@ void on_cc_update(safetyhook::Context& ctx) {
     State s;
     s.key = key;
     if (!read_state(ctx.rcx, s)) return;
+    if (is_enemy_copy_key(key)) note_copy_state(key, s);
     const uint32_t sh = shape(s);
     auto& last = g_last_shape[key == kCopyHorse ? 0 : is_enemy_copy_key(key) ? 2 : 1];
     if (last.exchange(sh, std::memory_order_relaxed) != sh) log_state("update", s);
@@ -245,6 +265,22 @@ bool horse_diag_install(bool contain) {
     g_contain = contain && hook(kCcPost, g_post_hook, on_cc_post);
     log::info("HorseDiag: installed (containment {})", g_contain ? "on" : "off");
     return true;
+}
+
+bool horse_diag_copy_state(uint32_t key, CopyActionState& out) {
+    const CopySlot& slot = g_copy_slots[(key & 0xFFFFu) % kSlots];
+    if (slot.key.load(std::memory_order_acquire) != key) return false;
+    const uint8_t flags = slot.flags.load(std::memory_order_relaxed);
+    out.no_action = (flags & 1) != 0;
+    out.pending = (flags & 2) != 0;
+    out.seen_at_ms = slot.at.load(std::memory_order_relaxed);
+    return slot.key.load(std::memory_order_relaxed) == key;
+}
+
+void horse_diag_forget_copy(uint32_t key) {
+    CopySlot& slot = g_copy_slots[(key & 0xFFFFu) % kSlots];
+    uint32_t k = key;
+    slot.key.compare_exchange_strong(k, 0, std::memory_order_acq_rel);
 }
 
 uint32_t horse_diag_last_copy_here(uint64_t& at_ms) {

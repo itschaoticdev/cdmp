@@ -300,8 +300,19 @@ inline constexpr uint8_t kActionLayerAdvanceHead[] = {0x48, 0x8B, 0xC4, 0x57, 0x
 inline constexpr uintptr_t kActionLayersAdvance = 0x2670B90;
 inline constexpr uint8_t kActionLayersAdvanceHead[] = {0x48, 0x8B, 0xC4, 0x41, 0x55, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x68, 0xC5, 0xF8, 0x29, 0x70, 0xC8};
 inline constexpr uint32_t kControl_Layer0 = 0x88;
+inline constexpr uint32_t kLayer_Current = 0x10;  // the layer's current action
 inline constexpr uint32_t kLayer_Playback = 0x18;
 inline constexpr uint32_t kLayer_Chart = 0x110;
+// Per-frame movement/animation step of a character, called from 0x9BB8C0
+// (at 0x9BBC9A, rcx = [actor part +0x108], return value unused; the function
+// has its own early return when [[rcx]+0xB8]+0x1C == 0). rcx = X with
+// [X] = the character-control component (CC). Below it 0x85F000 reads
+// [[CC+0x88+8*layer]+0x10]+0x116 with no null check: karna 2026-11-29 21:40:30
+// crashed there ("Fault ... exe+0x85F1D6 reading 0x116") 0.5 s after an enemy
+// copy loaded with no action on either layer. Not reached by the
+// kActionLayersAdvance skip. Skipped for our copies in that state.
+inline constexpr uintptr_t kCopyMotionStep = 0x85B680;
+inline constexpr uint8_t kCopyMotionStepHead[] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57};
 inline constexpr uintptr_t kRideOnEnter = 0x7B6060;
 inline constexpr uintptr_t kRideOffEnter = 0x7B7030;
 inline constexpr uint8_t kRideEnterHead[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10, 0x48,

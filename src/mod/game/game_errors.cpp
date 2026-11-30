@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -140,6 +141,12 @@ bool game_errors_install() {
     return true;
 }
 
+namespace {
+std::atomic<GameErrorSink> g_sink{nullptr};
+}  // namespace
+
+void game_errors_set_sink(GameErrorSink sink) { g_sink.store(sink, std::memory_order_release); }
+
 void game_errors_drain() {
     if (!g_hook) return;
     Entry local[32];
@@ -154,8 +161,13 @@ void game_errors_drain() {
 
     static std::map<std::string, int> seen;
     static uint64_t logged = 0, reported_lost = 0;
+    const GameErrorSink sink = g_sink.load(std::memory_order_acquire);
     for (uint32_t i = 0; i < n; ++i) {
         const Entry& e = local[i];
+        if (sink) {
+            const unsigned long long values[4] = {e.value, e.extra[0], e.extra[1], e.extra[2]};
+            sink(e.text, values);
+        }
         const uintptr_t rva = e.caller >= g_base ? e.caller - g_base : e.caller;
         const std::string id = std::to_string(rva) + "|" + e.text;
         if (logged >= 400 || ++seen[id] > 10) continue;  // each distinct error up to 10 times

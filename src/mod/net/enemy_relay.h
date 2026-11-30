@@ -103,6 +103,9 @@ void enemy_on_state(const std::vector<uint8_t>& bytes, uint64_t delay_ms);
 // Network thread, every loop: loads the copies waiting their turn and logs
 // where new copies ended up.
 void enemy_tick();
+// Any thread: the game failed to unpack the actor `key` (its "Actor
+// unpackInformation" error); a copy of ours is then dropped in enemy_tick.
+void enemy_note_game_error_key(uint32_t key);
 // Network thread: an EnemyAct / EnemyPos event, with the clock shift and
 // playout delay co-op uses for the other player's own events.
 void enemy_on_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t delay_ms);

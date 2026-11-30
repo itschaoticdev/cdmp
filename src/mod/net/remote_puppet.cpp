@@ -885,8 +885,11 @@ uint32_t puppet_layer_without_action(uintptr_t control) {
         for (uint32_t i = 0; i < 2; ++i) {
             const auto layer = *reinterpret_cast<const uintptr_t*>(control + off::kControl_Layer0 + 8 * i);
             if (!layer) continue;
+            // Either pointer null with a chart: both were null on the copies
+            // that crashed (horse 10-03, enemies 11-28 / 11-29).
             if (*reinterpret_cast<const uintptr_t*>(layer + off::kLayer_Chart) != 0 &&
-                *reinterpret_cast<const uintptr_t*>(layer + off::kLayer_Playback) == 0) {
+                (*reinterpret_cast<const uintptr_t*>(layer + off::kLayer_Playback) == 0 ||
+                 *reinterpret_cast<const uintptr_t*>(layer + off::kLayer_Current) == 0)) {
                 return key;
             }
         }
@@ -902,6 +905,30 @@ void action_layers_advance(safetyhook::Context& ctx) {
     g_layers_skipped_key.store(key, std::memory_order_relaxed);
     g_layers_skipped.fetch_add(1, std::memory_order_relaxed);
     ctx.rip = reinterpret_cast<uintptr_t>(g_ret_stub);  // return at once
+}
+
+// The movement step (off::kCopyMotionStep): rcx = X, [X] = the CC.
+SafetyHookMid g_motion_skip_hook;
+std::atomic<uint64_t> g_motion_skipped{0};
+std::atomic<uint32_t> g_motion_skipped_key{0};
+uint64_t g_motion_skipped_logged = 0;
+
+uintptr_t control_of(uintptr_t x) {
+    __try {
+        return x ? *reinterpret_cast<const uintptr_t*>(x) : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+void copy_motion_step(safetyhook::Context& ctx) {
+    const uintptr_t control = control_of(ctx.rcx);
+    if (!control) return;
+    const uint32_t key = puppet_layer_without_action(control);
+    if (!key) return;
+    g_motion_skipped_key.store(key, std::memory_order_relaxed);
+    g_motion_skipped.fetch_add(1, std::memory_order_relaxed);
+    ctx.rip = reinterpret_cast<uintptr_t>(g_ret_stub);  // return at once (value unused)
 }
 
 SafetyHookInline g_ride_on_hook;
@@ -1269,6 +1296,28 @@ void puppet_forget() {
 
 bool puppet_take_reload_request() { return g_reload_request.exchange(false); }
 void puppet_request_reload() { g_reload_request = true; }
+int puppet_enemy_start_actions(const std::vector<uint8_t>& action_req, uint64_t due_ms) {
+    // They are its pose, not movement: all stamped "now" on this client's game
+    // clock. Their recorded times are the sender's, up to minutes old or ahead
+    // of ours, and the client held the copy's samples until then (copies drawn
+    // between the origin and their place, enemigos-faltan-invitado-7oct.md §4).
+    std::optional<uint64_t> game_now = capture_game_clock_trusted() ? game::client_game_clock_ms() : std::nullopt;
+    if (!game_now) {
+        if (const uint64_t est = capture_game_clock_ms()) game_now = est;  // the estimate (clock read off)
+    }
+    int with_action = 0;
+    for (size_t at = 0; at + off::kActionSize <= action_req.size(); at += off::kActionSize) {
+        const Bytes one(action_req.begin() + at, action_req.begin() + at + off::kActionSize);
+        if (auto ack = start_action_ack(one)) {
+            constexpr size_t ts_at = off::kActionTs + kAck;
+            if (game_now && ack->size() >= ts_at + 8) std::memcpy(ack->data() + ts_at, &*game_now, 8);
+            enqueue_at(make_packet(off::kOpStartActionAck, *ack), due_ms ? due_ms : steady_ms(), /*movement=*/false);
+            ++with_action;
+        }
+    }
+    return with_action;
+}
+
 bool puppet_spawn_enemy(uint32_t copy_key, std::vector<uint8_t> load, std::vector<uint8_t> action_req) {
     // Every copy of its position moves by the puppet offset (found from the
     // last Transform, as for the horse).
@@ -1298,25 +1347,9 @@ bool puppet_spawn_enemy(uint32_t copy_key, std::vector<uint8_t> load, std::vecto
     const uint64_t now = steady_ms();
     enqueue_at(make_packet(off::kOpActorLoadDataAck, load), now, /*movement=*/false);
     // Its recent actions, oldest first, right behind the load (one per action
-    // layer at least; see enemy_relay.cpp).
-    // They are its pose, not movement: all stamped "now" on this client's game
-    // clock. Their recorded times are the sender's, up to minutes old or ahead
-    // of ours, and the client held the copy's samples until then (copies drawn
-    // between the origin and their place, enemigos-faltan-invitado-7oct.md §4).
-    std::optional<uint64_t> game_now = capture_game_clock_trusted() ? game::client_game_clock_ms() : std::nullopt;
-    if (!game_now) {
-        if (const uint64_t est = capture_game_clock_ms()) game_now = est;  // the estimate (clock read off)
-    }
-    int with_action = 0;
-    for (size_t at = 0; at + off::kActionSize <= action_req.size(); at += off::kActionSize) {
-        const Bytes one(action_req.begin() + at, action_req.begin() + at + off::kActionSize);
-        if (auto ack = start_action_ack(one)) {
-            constexpr size_t ts_at = off::kActionTs + kAck;
-            if (game_now && ack->size() >= ts_at + 8) std::memcpy(ack->data() + ts_at, &*game_now, 8);
-            enqueue_at(make_packet(off::kOpStartActionAck, *ack), now, /*movement=*/false);
-            ++with_action;
-        }
-    }
+    // layer at least; see enemy_relay.cpp). These may reach the game before
+    // it has made the actor; enemy_relay sends them again once it exists.
+    const int with_action = puppet_enemy_start_actions(action_req, now);
     // A network-driven actor is placed (and drawn) from its movement samples:
     // without one the first copies loaded but never showed (live test). One
     // still sample where it stands, built on the other player's last Move.
@@ -2020,6 +2053,16 @@ void puppet_tick() {
             g_layers_skipped_logged = skipped;
         }
     }
+    if (const uint64_t motion = g_motion_skipped.load(std::memory_order_relaxed); motion != g_motion_skipped_logged) {
+        static uint64_t last_log = 0;
+        const uint64_t now = steady_ms();
+        if (g_motion_skipped_logged == 0 || now - last_log >= 5000) {
+            log::info("Puppet: copy 0x{:08X} has no action yet; its movement step was skipped {} times",
+                      g_motion_skipped_key.load(std::memory_order_relaxed), motion);
+            last_log = now;
+            g_motion_skipped_logged = motion;
+        }
+    }
     const uint64_t guard = g_layer_guard_fired.load(std::memory_order_relaxed);
     if (guard != g_layer_guard_logged && g_layer_guard_logged < 1000000) {
         static const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
@@ -2520,11 +2563,21 @@ bool puppet_install_layer_guards() {
                         reinterpret_cast<void*>(base + off::kActionLayersAdvance), action_layers_advance);
                     if (skip) g_layers_skip_hook = std::move(*skip);
                 }
+                uint8_t h3[sizeof off::kCopyMotionStepHead];
+                if (game::safe_read(base + off::kCopyMotionStep, h3, sizeof h3) &&
+                    std::memcmp(h3, off::kCopyMotionStepHead, sizeof h3) == 0) {
+                    auto skip = safetyhook::MidHook::create(reinterpret_cast<void*>(base + off::kCopyMotionStep),
+                                                            copy_motion_step);
+                    if (skip) g_motion_skip_hook = std::move(*skip);
+                } else {
+                    log::warn("Puppet: movement step (exe+0x{:X}) not recognised", off::kCopyMotionStep);
+                }
             }
         }
-        if (!g_layer_guard_hook || !g_layers_skip_hook) {
+        if (!g_layer_guard_hook || !g_layers_skip_hook || !g_motion_skip_hook) {
             g_layer_guard_hook = {};
             g_layers_skip_hook = {};
+            g_motion_skip_hook = {};
             return false;
         }
         log::info("Puppet: action-layer crash guard installed");

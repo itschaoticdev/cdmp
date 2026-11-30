@@ -25,4 +25,15 @@ void horse_diag_tick();
 // when (GetTickCount64), 0 if none: the crash log names it.
 uint32_t horse_diag_last_copy_here(uint64_t& at_ms);
 
+// An enemy copy's action layers as its last CC update saw them (any thread).
+struct CopyActionState {
+    bool no_action = false;  // a layer has a chart but no current action / playback
+    bool pending = false;    // CC+0xA8: an action is queued and applies soon
+    uint64_t seen_at_ms = 0; // GetTickCount64 of that update
+};
+// False if no CC update of that copy was seen (not created yet, or never).
+bool horse_diag_copy_state(uint32_t key, CopyActionState& out);
+// The copy went: its slot no longer answers for it.
+void horse_diag_forget_copy(uint32_t key);
+
 }  // namespace cdmp::net

@@ -22,6 +22,8 @@
 #include "mod/net/loot_twin.h"
 #include "mod/net/native_suppress.h"
 #include "mod/net/remote_puppet.h"
+#include "mod/net/horse_diag.h"
+#include "mod/net/troc_sniffer.h"
 
 namespace cdmp::net {
 namespace off = game::build_3840;
@@ -1598,8 +1600,10 @@ struct RateLimit {
         return true;
     }
 };
-// Loads of copies: the sender's automatic mode sends up to 8 at once.
-RateLimit g_load_rate{8.0, 2.0};
+// Loads of copies: the sender's automatic mode sends up to 8 at once; 3 at
+// once here (karna 11-29: 10 in 0.9 s, the crash came with the 5th), then 2 a
+// second.
+RateLimit g_load_rate{3.0, 2.0};
 
 // Log lines the other side can trigger at will: the first 20, then 1 in 100.
 bool log_turn(uint64_t& n) { return n++ < 20 || n % 100 == 0; }
@@ -1635,6 +1639,60 @@ std::vector<BadEnemy> g_bad_enemies;
 std::map<uint32_t, proto::Vec3> g_copy_place;  // copy key -> its load's place (where it was put)
 std::set<uint32_t> g_dead_copies;              // copies whose death came (their place no longer counts)
 uint64_t g_bad_logged = 0;
+
+// A copy's first actions go in right behind its load, and the game may not
+// have made the actor yet: then they are lost and the copy stands with an
+// action chart but nothing playing, which crashes the game a moment later
+// (karna 11-28 0xB01F0017 and 11-29 21:40:30, 0xB01F0004/5: "pending 0" at
+// their first update, every good copy had 1; exe+0x85F1D6 reading 0x116).
+// Enemies in a fight send new actions all the time and recovered; idle zone
+// enemies send almost none. So until its CC update shows an action, the copy's
+// actions go in again (only once the game updates it, i.e. it exists), and a
+// copy that still has none is removed and not loaded again.
+struct ActionWatch {
+    Bytes actions;          // its StartActionReqs as check_spawn passed them
+    Bytes load;             // its load as it went in (for one dump per session)
+    uint64_t loaded_at = 0; // GetTickCount64
+    uint64_t next_at = 0;   // next re-send no earlier than this
+    int resent = 0;
+    bool seen = false;
+};
+std::map<uint32_t, ActionWatch> g_action_watch;
+constexpr uint64_t kResendEveryMs = 600;
+constexpr int kMaxResends = 4;
+constexpr uint64_t kNoActionGiveUpMs = 4000;  // after its first update, with every re-send spent
+constexpr uint64_t kNeverUpdatedMs = 10000;    // never updated by the game: it was not made
+uint64_t g_resend_logged = 0, g_got_action_logged = 0, g_gave_up_logged = 0, g_unpack_logged = 0;
+bool g_failed_dumped = false, g_good_dumped = false;
+
+// The whole load in hex, 64 bytes a line: the first that the game could not
+// unpack and the first that worked, once per session, to compare offline.
+void dump_load(const char* what, uint32_t copy, const Bytes& load) {
+    log::info("Enemy relay: load dump ({}) of copy 0x{:08X}: {} bytes. Please report these lines.", what, copy,
+              load.size());
+    static const char* kHex = "0123456789ABCDEF";
+    for (size_t at = 0; at < load.size(); at += 64) {
+        std::string line;
+        for (size_t i = at; i < load.size() && i < at + 64; ++i) {
+            line += kHex[load[i] >> 4];
+            line += kHex[load[i] & 15];
+        }
+        log::info("Enemy relay: load dump 0x{:08X} +{:04X} {}", copy, at, line);
+    }
+}
+
+// The game's "Actor unpackInformation failed" naming a copy (any thread, from
+// the game error hook); acted on in enemy_tick.
+std::mutex g_unpack_mutex;
+std::vector<uint32_t> g_unpack_failed;
+
+void mark_bad_enemy(uint32_t copy) {
+    const auto v = g_copy_variant.find(copy);
+    const auto place = g_copy_place.find(copy);
+    if (v != g_copy_variant.end() && v->second && place != g_copy_place.end() && g_bad_enemies.size() < kMaxBadEnemies) {
+        g_bad_enemies.push_back({v->second, place->second});
+    }
+}
 
 bool is_bad_enemy(uint32_t variant, const proto::Vec3& at) {
     return std::any_of(g_bad_enemies.begin(), g_bad_enemies.end(), [&](const BadEnemy& b) {
@@ -1814,7 +1872,16 @@ void load_copy(WaitingCopy& w) {
         }
         return;
     }
+    Bytes actions = action, sent_load = load;
     if (!puppet_spawn_enemy(w.copy, std::move(load), std::move(action))) return;
+    {
+        ActionWatch watch;
+        watch.actions = std::move(actions);
+        watch.load = std::move(sent_load);
+        watch.loaded_at = now_ms();
+        watch.next_at = watch.loaded_at + kResendEveryMs;
+        g_action_watch[w.copy] = std::move(watch);
+    }
     g_copies[w.copy] = true;
     g_copy_variant[w.copy] = variant;
     if (place) g_copy_place[w.copy] = *place;
@@ -1970,6 +2037,8 @@ std::map<uint32_t, uint64_t> g_kept_corpses;  // copy -> when its removal came
 
 void remove_copy_now(uint32_t copy) {
     g_kept_corpses.erase(copy);
+    g_action_watch.erase(copy);
+    horse_diag_forget_copy(copy);
     if (!g_copies.erase(copy)) return;
     g_copy_variant.erase(copy);
     g_copy_place.erase(copy);
@@ -2020,7 +2089,113 @@ void enemy_on_spawn(const std::vector<uint8_t>& bytes) {
 
 void enemy_kept_corpses_tick();
 
+void enemy_note_game_error_key(uint32_t key) {
+    if (!is_enemy_copy_key(key)) return;
+    std::lock_guard lock(g_unpack_mutex);
+    if (g_unpack_failed.size() < 256) g_unpack_failed.push_back(key);
+}
+
+namespace {
+void actions_tick() {
+    std::vector<uint32_t> failed;
+    {
+        std::lock_guard lock(g_unpack_mutex);
+        failed.swap(g_unpack_failed);
+    }
+    for (uint32_t copy : failed) {
+        if (!g_copies.count(copy)) continue;
+        const auto v = g_copy_variant.find(copy);
+        if (log_turn(g_unpack_logged)) {
+            log::warn("Enemy relay: the game could not unpack copy 0x{:08X} (variant {}); removed, and this enemy is "
+                      "not loaded again this session",
+                      copy, v != g_copy_variant.end() ? v->second : 0);
+        }
+        if (!g_failed_dumped) {
+            if (const auto w = g_action_watch.find(copy); w != g_action_watch.end() && !w->second.load.empty()) {
+                g_failed_dumped = true;
+                dump_load("could not unpack", copy, w->second.load);
+            }
+        }
+        mark_bad_enemy(copy);
+        remove_copy_now(copy);
+    }
+    const uint64_t now = now_ms();
+    // Paused (menu) or loading: the game updates no actor, so the clocks stop.
+    static uint64_t last_tick = 0;
+    const uint64_t step = last_tick ? now - last_tick : 0;
+    last_tick = now;
+    if (puppet_local_paused() || sniffer_world_loading()) {
+        for (auto& [copy, w] : g_action_watch) w.loaded_at += step, w.next_at += step;
+        return;
+    }
+    std::vector<uint32_t> gave_up, never;
+    for (auto it = g_action_watch.begin(); it != g_action_watch.end();) {
+        const uint32_t copy = it->first;
+        ActionWatch& w = it->second;
+        if (g_dead_copies.count(copy)) {  // a corpse: its death is its last action
+            it = g_action_watch.erase(it);
+            continue;
+        }
+        CopyActionState s;
+        const bool seen = horse_diag_copy_state(copy, s) && s.seen_at_ms >= w.loaded_at;
+        const uint64_t age = now - w.loaded_at;
+        if (seen && !s.no_action) {
+            if (log_turn(g_got_action_logged)) {
+                log::info("Enemy relay: copy 0x{:08X} has its action ({} ms after loading, {} re-sends)", copy, age,
+                          w.resent);
+            }
+            if (!g_good_dumped && !w.load.empty()) {
+                g_good_dumped = true;
+                dump_load("worked", copy, w.load);
+            }
+            it = g_action_watch.erase(it);
+            continue;
+        }
+        if (!seen) {
+            if (age >= kNeverUpdatedMs) never.push_back(copy);
+            ++it;
+            continue;
+        }
+        w.seen = true;
+        if (s.pending && age < kNoActionGiveUpMs) {  // an action applies in a moment
+            ++it;
+            continue;
+        }
+        if (now >= w.next_at && w.resent < kMaxResends) {
+            const int n = puppet_enemy_start_actions(w.actions);
+            ++w.resent;
+            w.next_at = now + kResendEveryMs;
+            if (log_turn(g_resend_logged)) {
+                log::info("Enemy relay: copy 0x{:08X} has no action {} ms after loading; its {} actions sent again "
+                          "({} of {})",
+                          copy, age, n, w.resent, kMaxResends);
+            }
+        } else if (w.resent >= kMaxResends && age >= kNoActionGiveUpMs) {
+            gave_up.push_back(copy);
+        }
+        ++it;
+    }
+    for (uint32_t copy : gave_up) {
+        if (log_turn(g_gave_up_logged)) {
+            log::warn("Enemy relay: copy 0x{:08X} still has no action after {} re-sends; removed, and this enemy is "
+                      "not loaded again this session",
+                      copy, kMaxResends);
+        }
+        mark_bad_enemy(copy);
+        remove_copy_now(copy);
+    }
+    for (uint32_t copy : never) {
+        if (log_turn(g_gave_up_logged)) {
+            log::warn("Enemy relay: copy 0x{:08X} was never updated by the game {} s after loading (not made); removed",
+                      copy, kNeverUpdatedMs / 1000);
+        }
+        remove_copy_now(copy);
+    }
+}
+}  // namespace
+
 void enemy_tick() {
+    actions_tick();
     // The guest (no relay of ours): the same 30 s report on our own world's
     // persons, which the zone hides with the very same predicate.
     if (!g_relay_running.load()) {
@@ -2127,8 +2302,10 @@ void enemy_reset_partner() {
     for (const auto& [copy, loaded] : g_copies) {
         puppet_remove_actor(copy);
         note_removed(copy);
+        horse_diag_forget_copy(copy);
     }
     g_copies.clear();
+    g_action_watch.clear();
     g_kept_corpses.clear();
     g_copy_variant.clear();
     g_copy_place.clear();

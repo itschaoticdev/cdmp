@@ -11,5 +11,9 @@ namespace cdmp::game {
 bool game_errors_install();
 // Writer thread, regularly: logs what was collected (deduplicated, capped).
 void game_errors_drain();
+// Called from game_errors_drain for EVERY collected error (before the log's
+// dedup), with its text and its 4 values. Set once at start-up.
+using GameErrorSink = void (*)(const char* text, const unsigned long long (&values)[4]);
+void game_errors_set_sink(GameErrorSink sink);
 
 }  // namespace cdmp::game

@@ -17,11 +17,13 @@
 #include <vector>
 
 #include "common/byte_ring.h"
+#include "mod/game/actor_lookup.h"
 #include "mod/game/offsets.h"
 #include "mod/game/rtti.h"
 #include "mod/game/safe_memory.h"
 #include "mod/log.h"
 #include "mod/game/game_errors.h"
+#include "mod/net/enemy_relay.h"
 #include "mod/net/local_capture.h"
 #include "mod/net/loot_twin.h"
 #include "mod/net/native_suppress.h"
@@ -301,6 +303,14 @@ void on_recv_packet(safetyhook::Context& ctx) {
                 static int horse_actions = 0;
                 if (key == 0xB010F002 && horse_actions++ < 20) {
                     log::info("Inject: delivered StartActionAck of the horse copy ({} bytes)", pkt.size());
+                }
+                // An enemy copy's first actions (do they go in before or after
+                // the game makes it? enemy_relay ActionWatch).
+                static int enemy_actions = 0;
+                if (is_enemy_copy_key(key) && enemy_actions < 60) {
+                    ++enemy_actions;
+                    log::info("Inject: delivered StartActionAck of enemy copy 0x{:08X} ({} bytes, game knows it: {})",
+                              key, pkt.size(), game::find_actor(key).has_value() ? "yes" : "no");
                 }
             }
         } else {
