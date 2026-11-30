@@ -228,6 +228,22 @@ void test_relay_rooms() {
         c3.expire(30 + r::kMaxBanMinutes * 60000u + 1, o3);
         CHECK(c3.bans() == 0);
     }
+    // Two guests behind one address (one home): banning one leaves the other in.
+    {
+        r::RelayCore c8(1, 2);
+        std::vector<r::RelayCore::Out> o8;
+        const net::Endpoint home1{0x0A00007F, 7001}, home2{0x0A00007F, 7002};
+        c8.on_datagram(h, r::encode_join_v2(room, r::Role::Host, 3, 0), 10, o8);
+        c8.on_datagram(home1, r::encode_join_v2(room, r::Role::Guest, 0, 0), 10, o8);
+        c8.on_datagram(home2, r::encode_join_v2(room, r::Role::Guest, 0, 0), 10, o8);
+        c8.on_datagram(h, r::encode_kick(room, 1, 10), 20, o8);
+        o8.clear();
+        c8.on_datagram(home2, r::encode_join_v2(room, r::Role::Guest, 0, 0), 30, o8);  // its keep-alive
+        CHECK(o8.size() == 1 && ack_of(o8[0]) && ack_of(o8[0])->status == r::Status::Ok && ack_of(o8[0])->slot == 2);
+        o8.clear();
+        c8.on_datagram(home1, r::encode_join_v2(room, r::Role::Guest, 0, 0), 30, o8);
+        CHECK(o8.size() == 1 && ack_of(o8[0]) && ack_of(o8[0])->status == r::Status::Banned);
+    }
     // A host that wants one guest gets one (the mod today).
     {
         r::RelayCore c4(1, 2);
@@ -522,9 +538,93 @@ void test_relay_transport_rooms() {
         CHECK(host.guests() == 2 && b.ready() && c.ready());
         events = host.take_slot_events();
         CHECK(events.size() == 1 && !events.empty() && !events[0].joined);
-        // It keeps asking (slowly) and stays out.
+        // It stops asking (kicked and banned are final until the player acts).
+        CHECK(a.stopped() && !b.stopped());
+        const uint64_t joins_before = fx.core.stats().banned_joins;
         for (int step = 0; step < 12; ++step) pump(fx, {&host, &a, &b, &c}, now += 1000);
-        CHECK(!a.ready() && host.guests() == 2);
+        // (All three share 127.0.0.1: the ban on a's address leaves b and c, already in, alone.)
+        CHECK(!a.ready() && host.guests() == 2 && fx.core.stats().banned_joins == joins_before);
+        CHECK(b.ready() && c.ready() && b.last_status() == r::Status::Ok && c.last_status() == r::Status::Ok);
+        // Asked to try again, it is told it is still banned, and stops again.
+        a.retry_again();
+        for (int step = 0; step < 3; ++step) pump(fx, {&host, &a, &b, &c}, now += 1000);
+        CHECK(fx.core.stats().banned_joins == joins_before + 1 && a.stopped() && !a.ready());
+        // A kick without minutes stops it too, though the relay would let it back.
+        CHECK(host.kick(b.slot(), 0));
+        for (int step = 0; step < 3; ++step) pump(fx, {&host, &a, &b, &c}, now += 50);
+        CHECK(!b.ready() && b.stopped() && b.last_status() == r::Status::Kicked && host.guests() == 1);
+        for (int step = 0; step < 6; ++step) pump(fx, {&host, &a, &b, &c}, now += 1000);
+        CHECK(!b.ready() && host.guests() == 1);
+        // b shares a's address, banned for a minute: let that minute pass first.
+        for (int step = 0; step < 50; ++step) pump(fx, {&host, &a, &b, &c}, now += 1000);
+        fx.core.expire(now, fx.out);
+        fx.out.clear();
+        CHECK(fx.core.bans() == 0 && host.guests() == 1);
+        b.retry_again();
+        for (int step = 0; step < 3; ++step) pump(fx, {&host, &a, &b, &c}, now += 1000);
+        CHECK(b.ready() && host.guests() == 2);
+    }
+    // A refused guest (nobody hosts yet) asks again 1 s, 2 s, 3 s... up to 5 s apart.
+    {
+        Fixture fx;
+        for (net::Endpoint ep; relay_sock.recv_from(ep, rbuf, 5);) {
+        }  // the Leaves of the transports above
+        net::RelayTransport guest;
+        CHECK(guest.open(relay_ep, net::generate_room_code(), false));
+        std::vector<uint32_t> joins;
+        for (uint32_t now = 1; now < 30000; now += 100) {
+            guest.poll(now);
+            for (int i = 0; i < 8; ++i) {
+                net::Endpoint ep;
+                auto n = relay_sock.recv_from(ep, rbuf, 0);
+                if (!n) break;
+                joins.push_back(now);
+                fx.core.on_datagram(ep, {rbuf.data(), *n}, now, fx.out);
+            }
+            for (const auto& o : fx.out) relay_sock.send_to(o.to, o.bytes);
+            fx.out.clear();
+            while (guest.recv(from, buf, 1)) {
+            }
+        }
+        CHECK(guest.last_status() == r::Status::NoHost && !guest.stopped());
+        CHECK(joins.size() == 8);  // 1, 1001, 3001, 6001, 10001, 15001, 20001, 25001
+        if (joins.size() >= 7) {
+            CHECK(joins[1] - joins[0] == 1000 && joins[2] - joins[1] == 2000 && joins[3] - joins[2] == 3000);
+            CHECK(joins[4] - joins[3] == 4000 && joins[5] - joins[4] == 5000 && joins[6] - joins[5] == 5000);
+        }
+        // Admitted once, the count starts over: refused again later, it asks after 1 s.
+        const std::string code = net::generate_room_code();
+        net::RelayTransport h2, g2;
+        CHECK(h2.open(relay_ep, code, true) && g2.open(relay_ep, code, false));
+        std::vector<uint32_t> guest_joins;
+        auto run = [&](uint32_t from_ms, uint32_t to_ms, bool with_host) {
+            for (uint32_t now = from_ms; now < to_ms; now += 100) {
+                if (with_host) h2.poll(now);
+                g2.poll(now);
+                for (int i = 0; i < 8; ++i) {
+                    net::Endpoint ep;
+                    auto n = relay_sock.recv_from(ep, rbuf, 0);
+                    if (!n) break;
+                    auto f = r::decode({rbuf.data(), *n});
+                    if (f && f->type == r::Type::Join && f->body[0] == 2) guest_joins.push_back(now);
+                    fx.core.on_datagram(ep, {rbuf.data(), *n}, now, fx.out);
+                }
+                for (const auto& o : fx.out) relay_sock.send_to(o.to, o.bytes);
+                fx.out.clear();
+                for (auto* t : {&h2, &g2}) {
+                    while (t->recv(from, buf, 1)) {
+                    }
+                }
+            }
+        };
+        run(30000, 50000, false);  // refused for 20 s: 5 s apart by now
+        run(50000, 56000, true);   // the host comes: in
+        CHECK(g2.ready());
+        h2.leave();                // the host goes: the next keep-alive is refused
+        guest_joins.clear();
+        run(56000, 62000, false);
+        CHECK(!g2.ready() && guest_joins.size() >= 3);
+        if (guest_joins.size() >= 3) CHECK(guest_joins[1] - guest_joins[0] == 1000 && guest_joins[2] - guest_joins[1] == 2000);
     }
     // An old relay (version 1 only): the transport falls back and still works.
     {

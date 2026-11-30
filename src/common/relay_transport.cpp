@@ -10,8 +10,9 @@ namespace cdmp::net {
 namespace {
 
 constexpr uint32_t kJoinEveryMs = 2000;      // keeps the slot and the NAT mapping alive
-constexpr uint32_t kJoinRetryMs = 500;       // until the relay answers
-constexpr uint32_t kRefusedRetryMs = 5000;   // removed by the host: ask again, slowly
+constexpr uint32_t kJoinRetryMs = 500;       // until the relay answers at all
+constexpr uint32_t kRefusedStepMs = 1000;    // refused (full, no host...): 1 s x refusals...
+constexpr uint32_t kRefusedMaxMs = 5000;     // ...up to 5 s; kicked or banned: no more Joins
 constexpr uint32_t kRelaySilentMs = 10000;   // no answer for this long = not joined any more
 constexpr uint32_t kFirstJoinsV2 = 3;        // version-2 Joins before trying version 1 too
 
@@ -102,7 +103,7 @@ bool RelayTransport::handle(std::span<const uint8_t> bytes, std::span<uint8_t> b
             if (!v2) {
                 if (frame->body.size() < 2) return false;
                 version_ = relay::kVersion;
-                last_status_ = static_cast<relay::Status>(frame->body[0]);
+                note_status(static_cast<relay::Status>(frame->body[0]));
                 joined_ = last_status_ == relay::Status::Ok;
                 slot_ = joined_ ? (host_ ? relay::kHostSlot : 1) : relay::kNoSlot;
                 max_guests_ = 1;
@@ -112,13 +113,13 @@ bool RelayTransport::handle(std::span<const uint8_t> bytes, std::span<uint8_t> b
             auto a = relay::parse_join_ack_v2(frame->body);
             if (!a) return false;
             version_ = relay::kVersionRooms;
-            last_status_ = a->status;
+            note_status(a->status);
             joined_ = a->status == relay::Status::Ok && a->slot < relay::kSlots;
             slot_ = joined_ ? a->slot : relay::kNoSlot;
             if (joined_ && a->max_guests) max_guests_ = a->max_guests;
             if (a->token != token_) {
                 token_ = a->token;
-                join_now_ = true;  // echo it: the relay then sends us broadcasts too
+                join_now_ = joined_;  // echo it once in: the relay then sends us broadcasts too
             }
             set_mask(joined_ ? a->mask : 0);
             return false;
@@ -189,14 +190,34 @@ void RelayTransport::send_join() {
                               : relay::encode_join(secrets_.room_id, role));
 }
 
+void RelayTransport::note_status(relay::Status st) {
+    last_status_ = st;
+    if (st == relay::Status::Ok) {
+        refusals_ = 0;
+        return;
+    }
+    ++refusals_;
+    // Removed by the host: asking again cannot help (and a kick without a
+    // ban would let us straight back in). Until retry_again().
+    if (st == relay::Status::Kicked || st == relay::Status::Banned) stopped_ = true;
+}
+
+void RelayTransport::retry_again() {
+    stopped_ = false;
+    refusals_ = 0;
+    last_join_ms_ = 0;
+}
+
 void RelayTransport::poll(uint32_t now_ms) {
     now_ms_ = now_ms;
     if (joined_ && last_heard_ms_ && now_ms - last_heard_ms_ > kRelaySilentMs) {
         joined_ = false;
         set_mask(0);
     }
-    const bool refused = last_status_ == relay::Status::Kicked || last_status_ == relay::Status::Banned;
-    const uint32_t every = joined_ ? kJoinEveryMs : refused ? kRefusedRetryMs : kJoinRetryMs;
+    if (stopped_) return;
+    const uint32_t every = joined_ ? kJoinEveryMs
+                           : refusals_ ? std::min(kRefusedStepMs * refusals_, kRefusedMaxMs)
+                                       : kJoinRetryMs;
     if (join_now_ || last_join_ms_ == 0 || now_ms - last_join_ms_ >= every) {
         join_now_ = false;
         last_join_ms_ = now_ms ? now_ms : 1;

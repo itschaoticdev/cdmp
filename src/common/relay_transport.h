@@ -68,11 +68,15 @@ public:
     // Guests who came or went since the last call (host and guests see every slot).
     std::vector<SlotEvent> take_slot_events();
     relay::Status last_status() const { return last_status_; }
+    // Kicked or banned by the host: no more Joins until retry_again().
+    bool stopped() const { return stopped_; }
+    void retry_again();
 
 private:
     // A frame from the relay; true (and n, slot) when it carried another player's data.
     bool handle(std::span<const uint8_t> bytes, std::span<uint8_t> buf, size_t& n, uint8_t& from_slot);
     void set_mask(uint8_t mask);
+    void note_status(relay::Status st);
     void send_join();
 
     UdpSocket sock_;
@@ -93,6 +97,8 @@ private:
     uint32_t join_attempts_ = 0;
     std::vector<SlotEvent> events_;
     relay::Status last_status_ = relay::Status::Ok;
+    uint32_t refusals_ = 0;  // refused Joins in a row (backoff)
+    bool stopped_ = false;
     uint32_t last_join_ms_ = 0;
     uint32_t last_heard_ms_ = 0;
     uint32_t now_ms_ = 0;

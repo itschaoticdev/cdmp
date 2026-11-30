@@ -362,7 +362,9 @@ void RelayCore::join(const Endpoint& from, const RoomId& id, const JoinReq& req,
             reply(Status::NoHost, -1, &room);
             return;
         }
-        if (banned(key, from.ip, now_ms)) {
+        // A ban stops new places only: other players already in the room
+        // from the same address (one home, one NAT) keep theirs.
+        if (slot_of(room, from) < 0 && banned(key, from.ip, now_ms)) {
             ++stats_.banned_joins;
             reply(Status::Banned, -1, &room);
             return;
