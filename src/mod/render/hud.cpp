@@ -140,7 +140,13 @@ void hud_draw(float width, float height) {
         ImGui::Text(en ? "Other player: HP %.0f/%.0f  %.0f m away" : "Otro jugador: HP %.0f/%.0f  a %.0f m",
                     d.remote->health, d.remote->health_max, remote_distance);
     }
+    if (!d.peer_loading.empty()) {
+        ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), en ? "%s is loading..." : "%s está cargando...",
+                           d.peer_loading.c_str());
+    }
     if (!d.enemy_zone.empty()) ImGui::TextColored(ImVec4(0.75f, 0.85f, 1, 1), "%s", d.enemy_zone.c_str());
+    if (!d.traffic.empty()) ImGui::TextDisabled("%s", d.traffic.c_str());
+    for (const auto& line : d.traffic_top) ImGui::TextDisabled("  %s", line.c_str());
     if (!cam) ImGui::TextDisabled(en ? "Camera: %s" : "Cámara: %s", camera.last_failure().c_str());
     ImGui::End();
 

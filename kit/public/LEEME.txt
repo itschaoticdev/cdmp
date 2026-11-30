@@ -79,7 +79,9 @@ LIMITACIONES CONOCIDAS
 - Ser amigos en Steam.
 - COPIA DE TUS PARTIDAS antes de nada:
     %LOCALAPPDATA%\Pearl Abyss\CD\save
-  Copia la carpeta "save" entera a otro sitio.
+  Copia la carpeta "save" entera a otro sitio. (El mod tambien la copia solo
+  antes de cada sesion cooperativa, en ...\CD\save_cdmp_backups, y guarda las
+  5 ultimas: [coop] save_backup=1. Tu propia copia sigue siendo la segura.)
 - MIENTRAS EL OTRO JUGADOR ESTÉ EN TU MUNDO, NO GUARDES LA PARTIDA. Sal sin
   guardar o espera a que se vaya.
 

@@ -15,6 +15,9 @@ transport=steam
 ; host = waits for their friend; guest = connects to the host
 role=guest
 send_rate_hz=20
+; 1 = espera 1 hora (no 5 s) antes de dar por perdido al otro jugador; solo para depurar
+; 1 = wait 1 hour (not 5 s) before the other player counts as gone; only for debugging
+debug_no_timeout=0
 
 [steam]
 ; Invitado: SteamID64 del anfitrion (17 cifras). Vacio = el unico amigo que este jugando a Crimson Desert ahora.
@@ -44,9 +47,17 @@ record=0
 ; 1 = el otro jugador aparece como un personaje en tu mundo
 ; 1 = the other player appears as a character in your world
 enabled=1
-; Retardo de reproduccion en ms (mas = escaladas mas suaves, pero mas retraso)
-; Playback delay in ms (more = smoother climbing, but more delay)
-delay_ms=200
+; Retardo de reproduccion en ms: se adapta a la conexion entre delay_floor_ms y delay_ms
+; (mas = escaladas mas suaves, pero mas retraso). delay_floor_ms=delay_ms = retardo fijo.
+; Playback delay in ms: it adapts to the connection between delay_floor_ms and delay_ms
+; (more = smoother climbing, but more delay). delay_floor_ms=delay_ms = a fixed delay.
+delay_ms=300
+delay_floor_ms=200
+; 1 = copia tu carpeta de partidas antes de la primera conexion de cada sesion (se guardan
+; las 5 ultimas en %LOCALAPPDATA%\Pearl Abyss\CD\save_cdmp_backups)
+; 1 = copies your save folder before the first co-op connection of each session (the
+; newest 5 are kept in %LOCALAPPDATA%\Pearl Abyss\CD\save_cdmp_backups)
+save_backup=1
 ; Desplazamiento lateral del otro jugador en metros (0 = posicion exacta)
 ; Sideways offset of the other player in metres (0 = exact position)
 offset_m=0

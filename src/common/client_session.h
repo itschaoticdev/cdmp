@@ -108,6 +108,11 @@ public:
     // side restarted without us noticing a timeout: co-op re-sends its data.
     uint32_t epoch() const { return epoch_; }
     Role role() const { return role_; }
+    // Silence after which the peer counts as gone (kTimeoutMs by default):
+    // raised while the peer loads (peer_loading.h) or for debugger sessions
+    // ([net] debug_no_timeout). At least 1 s.
+    void set_timeout_ms(uint32_t ms) { timeout_ms_ = ms < 1000 ? 1000 : ms; }
+    uint32_t timeout_ms() const { return timeout_ms_; }
     const std::optional<proto::PlayerState>& remote_state() const { return remote_state_; }
     // Why we cannot connect or what is wrong with the peer's build ("" if
     // nothing): another protocol version, or another mod build.
@@ -170,6 +175,7 @@ private:
     uint32_t last_hello_ms_ = 0;
     uint32_t last_ping_ms_ = 0;
     uint32_t last_recv_ms_ = 0;
+    uint32_t timeout_ms_ = kTimeoutMs;
 };
 
 }  // namespace cdmp

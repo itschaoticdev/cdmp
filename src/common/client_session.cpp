@@ -31,8 +31,8 @@ void ClientSession::tick(uint32_t now_ms) {
         return;
     }
 
-    if (now_ms - last_recv_ms_ >= kTimeoutMs) {
-        event("peer timed out after " + std::to_string(kTimeoutMs) + " ms; reconnecting");
+    if (now_ms - last_recv_ms_ >= timeout_ms_) {
+        event("peer timed out after " + std::to_string(timeout_ms_) + " ms; reconnecting");
         reset_to_connecting(now_ms);
         last_reason_ = proto::Reason::Timeout;
         return;

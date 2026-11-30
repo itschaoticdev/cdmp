@@ -100,8 +100,11 @@ enum class RelKind : uint8_t {
     EnemyRemove = 6,  // n x u32 copy key
     EnemyState = 7,   // u16 opcode + server->client message about such a copy (HP, death)
     EnemyZone = 8,    // EnemyZoneMsg: the guest's enemy zone and the host's answer
+    // u8 1 = the sender's loading screen started, 0 = it ended (peer_loading.h).
+    // Older builds acknowledge and drop it (kMaxRelKind 8): no protocol bump.
+    Loading = 9,
 };
-inline constexpr uint8_t kMaxRelKind = 8;  // newer kinds are acknowledged and dropped
+inline constexpr uint8_t kMaxRelKind = 9;  // newer kinds are acknowledged and dropped
 
 // In a sender's enemy messages, the receiver itself (the sender's copy of
 // the receiver, 0xA010F001 there; the receiver's own player key is not

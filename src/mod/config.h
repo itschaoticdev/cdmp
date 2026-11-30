@@ -37,6 +37,9 @@ struct Config {
     RefuseList ban_list;
     std::string ban_list_note;  // what loading it said, for the log ("" = off)
     bool net_role_host = false;
+    // [net] debug_no_timeout=1: the session waits 1 h of silence instead of
+    // 5 s before it drops the peer (for sessions under a debugger).
+    bool net_debug_no_timeout = false;
     // [steam] peer_steamid: guest = the host's SteamID64 (0 = the only friend
     // playing); host = accept only this friend (0 = any friend playing).
     uint64_t steam_peer_id = 0;
@@ -73,7 +76,14 @@ struct Config {
     // cdmp_peer --mode relay with nobody else connected, yourself) appears as
     // a remote character. Writes packets into the game; off by default.
     bool coop_enabled = false;
-    uint32_t coop_delay_ms = 300;  // playout delay; longer = smoother climb-ups
+    // Playout delay (playout_delay.h): adaptive between delay_floor_ms and
+    // delay_ms, following the jitter measured; floor = delay_ms is the old
+    // fixed delay. Longer = smoother climb-ups, more lag.
+    uint32_t coop_delay_ms = 300;        // the most it can grow to
+    uint32_t coop_delay_floor_ms = 200;  // the least it goes down to
+    // Copy %LOCALAPPDATA%\Pearl Abyss\CD\save before the first co-op
+    // connection of each game session (newest 5 kept; save_backup_task.h).
+    bool coop_save_backup = true;
     float coop_offset_m = 0.0f;    // sideways offset of the remote character
     // Experimental, off by default: the copy's horse is not created by the
     // client (owned load) or crashes the game (ownerless load); live tests 1-2.

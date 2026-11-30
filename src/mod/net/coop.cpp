@@ -10,6 +10,7 @@
 #include "common/equip_state.h"
 #include "mod/game/offsets.h"
 #include "mod/log.h"
+#include "mod/save_backup_task.h"
 #include "mod/net/enemy_relay.h"
 #include "mod/net/loot_twin.h"
 #include "mod/net/guest_hits.h"
@@ -60,7 +61,12 @@ bool relay_is_reliable(const proto::GameEvent& ev) {
 void coop_set_ready() { g_ready = true; }
 
 CoopLink::CoopLink(ClientSession& session, uint32_t delay_ms, float offset_m, bool map_pin)
-    : session_(session), delay_ms_(delay_ms), offset_m_(offset_m), map_pin_(map_pin) {
+    : session_(session),
+      delay_ms_(delay_ms),
+      delay_cap_(delay_ms),
+      delay_(delay_ms, delay_ms),
+      offset_m_(offset_m),
+      map_pin_(map_pin) {
     puppet_set_offset(offset_m_);
     session_.set_game_handlers(
         [this](const proto::GameEvent& ev, uint32_t now) { on_event(ev, now); },
@@ -73,7 +79,7 @@ CoopLink::CoopLink(ClientSession& session, uint32_t delay_ms, float offset_m, bo
         }
         outbox_.push_back(ev);
     });
-    log::info("Co-op: enabled (playout delay {} ms)", delay_ms_);
+    log::info("Co-op: enabled (playout delay up to {} ms)", delay_ms_);
 }
 
 CoopLink::~CoopLink() {
@@ -99,11 +105,28 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
             held_enemy_spawns_.pop_front();
         }
     }
+    // The other player's loading screens (peer_loading.h): any datagram of
+    // theirs is traffic; the session timeout follows what they told us.
+    if (session_.stats().received != last_received_) {
+        last_received_ = session_.stats().received;
+        peer_load_.on_traffic(now_ms);
+    }
+    if (const uint32_t timeout = peer_load_.timeout_ms(now_ms); timeout != timeout_set_) {
+        session_.set_timeout_ms(timeout);
+        if (timeout_set_) {
+            log::info("Co-op: session timeout {} s{}", timeout / 1000,
+                      timeout > timeout_set_ ? " while the other player loads" : " again");
+        }
+        timeout_set_ = timeout;
+    }
     if (was_connected_ && !connected) {
         log::info("Co-op: link lost; removing the other player");
         forget_partner(now_ms);
     }
     if (!was_connected_ && connected) {
+        // Before anything of the other player's reaches our game.
+        if (save_backup_) save_backup_start_once();
+        loading_sent_ = false;      // a loading screen right now is announced again
         announced_generation_ = 0;  // a (new) partner needs our spawn data
         log::info("Co-op: connected to '{}'", session_.peer_name());
     }
@@ -126,6 +149,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
         announced_generation_ = 0;
     }
     if (!connected) partner_.clear();
+    delay_ms_ = delay_.update(now_ms);
     update_map_pin(connected, now_ms);
 
     // Our own events go out first: the enemy work below can take 100+ ms with
@@ -157,6 +181,13 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     enemy_set_linked(connected && g_ready);
     update_enemy_zone(connected && g_ready, local_pos, now_ms);
     if (!connected || !g_ready) return;
+    // Our loading screens, so the other side waits longer for us (peer_loading.h).
+    const bool loading = sniffer_world_loading();
+    if (loading != loading_sent_ &&
+        session_.send_reliable(proto::RelKind::Loading, PeerLoadWatch::encode(loading), now_ms)) {
+        loading_sent_ = loading;
+        log::info("Co-op: told the other player our loading screen {}", loading ? "started" : "ended");
+    }
     enemy_tick();
     loot_tick();
     // Enemy messages wait in the relay while the reliable channel is backed up
@@ -196,6 +227,10 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     if (session_.stats().remote_states != last_remote_states_) {
         last_remote_states_ = session_.stats().remote_states;
         last_remote_ms_ = now_ms;
+        if (const auto& rs = session_.remote_state();
+            rs && delay_.observe_position(rs->pos.x, rs->pos.y, rs->pos.z) && delay_.teleports() <= 50) {
+            log::info("Co-op: the other player teleported; playout delay snaps to {} ms", delay_.target());
+        }
     }
     if (puppet_spawned() && now_ms - last_remote_ms_ > kRemoteSilenceMs) {
         log::info("Co-op: nothing from the other player for {} s; removing their character",
@@ -222,7 +257,6 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     constexpr uint32_t kSpawnGraceMs = 8000, kMissingMs = 3000;
     // While the world loads our injections wait: the copy is not missing, its
     // load is held (a second load of the same keys would follow it).
-    const bool loading = sniffer_world_loading();
     if (loading && puppet_spawned()) {
         spawned_at_ms_ = now_ms;
         missing_since_ms_ = 0;
@@ -398,6 +432,9 @@ void CoopLink::forget_partner(uint32_t now_ms) {
     // character was removed and loaded again at once (live test, 21:03:53).
     last_remote_ms_ = now_ms;
     clock_.reset();
+    delay_.reset();
+    peer_load_.reset();
+    loading_sent_ = false;
     ordered_in_ = 0;
     ordered_held_.clear();
     held_enemy_spawns_.clear();
@@ -499,6 +536,11 @@ void CoopLink::on_event(const proto::GameEvent& ev, uint32_t now_ms) {
             return;
         }
         clock_.add(local, ts, now_ms);
+        // How late it came compared with the fastest transit (the applied
+        // offset): what the playout delay has to cover.
+        if (const auto off = clock_.offset()) {
+            delay_.add_lateness(static_cast<int64_t>(local) - static_cast<int64_t>(ts) - *off, now_ms);
+        }
     }
     const auto offset = clock_.offset();
     if (!offset) return;
@@ -567,6 +609,12 @@ void CoopLink::on_reliable(const ReliableChannel::Message& msg, uint32_t now_ms)
         enemy_on_state(msg.bytes, delay_ms_);
     } else if (msg.kind == proto::RelKind::EnemyZone) {
         on_enemy_zone(msg.bytes, now_ms);
+    } else if (msg.kind == proto::RelKind::Loading) {
+        const auto loading = PeerLoadWatch::decode(msg.bytes);
+        if (!loading) return;
+        if (peer_load_.on_notice(*loading, now_ms)) {
+            log::info("Co-op: '{}' {}", partner_, *loading ? "is loading" : "finished loading");
+        }
     } else if (msg.kind == proto::RelKind::Despawn && msg.bytes.size() >= 4) {
         uint32_t gen = 0;
         std::memcpy(&gen, msg.bytes.data(), 4);
@@ -581,12 +629,15 @@ void CoopLink::on_reliable(const ReliableChannel::Message& msg, uint32_t now_ms)
 std::string CoopLink::describe() const {
     const auto off = clock_.offset();
     const auto target = clock_.target();
-    return std::format("co-op: other player {} | events in {} | clock offset {} (target {}) | "
+    const auto worst = delay_.worst();
+    return std::format("co-op: other player {}{} | events in {} | clock offset {} (target {}) | "
+                       "playout delay {} ms (target {}, worst late {}, range {}-{}, snaps {}) | "
                        "reliable pending {} | outbox dropped {}",
-                       puppet_spawned() ? "loaded" : "not loaded", events_in_,
-                       off ? std::format("{} ms", *off) : std::string("unknown"),
-                       target ? std::format("{} ms", *target) : std::string("-"),
-                       session_.reliable_pending(), outbox_dropped_);
+                       puppet_spawned() ? "loaded" : "not loaded", peer_load_.peer_loading() ? ", loading" : "",
+                       events_in_, off ? std::format("{} ms", *off) : std::string("unknown"),
+                       target ? std::format("{} ms", *target) : std::string("-"), delay_ms_, delay_.target(),
+                       worst ? std::format("{} ms", *worst) : std::string("-"), delay_.floor_ms(), delay_.cap_ms(),
+                       delay_.snaps(), session_.reliable_pending(), outbox_dropped_);
 }
 
 }  // namespace cdmp::net

@@ -2,6 +2,10 @@
 // No framework: each CHECK prints the failing line and the run exits non-zero.
 
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <memory>
 #include <cmath>
 #include <string>
 #include <cstdio>
@@ -18,6 +22,7 @@
 #include "common/enemy_load.h"
 #include "common/enemy_zone.h"
 #include "common/equip_state.h"
+#include "common/exit_marker.h"
 #include "common/field_time.h"
 #include "common/inject_clock.h"
 #include "common/layout_search.h"
@@ -26,6 +31,8 @@
 #include "common/live_log_format.h"
 #include "common/math3d.h"
 #include "common/pattern.h"
+#include "common/peer_loading.h"
+#include "common/playout_delay.h"
 #include "common/protocol.h"
 #include "common/refuse_list.h"
 #include "common/reliable.h"
@@ -33,6 +40,8 @@
 #include "common/relay_transport.h"
 #include "common/room_code.h"
 #include "common/room_list.h"
+#include "common/save_backup.h"
+#include "common/traffic_stats.h"
 #include "common/update_manifest.h"
 #include "common/udp.h"
 
@@ -1150,8 +1159,8 @@ void test_enemy_zone_message() {
     for (uint16_t i = 0; i < n; ++i) many.insert(many.end(), {1, 0, 0, 0});
     CHECK(!proto::decode_enemy_zone(many));
     CHECK(!proto::decode_enemy_zone({}));
-    // The session hands kind 8 to the game; a newer kind is dropped.
-    static_assert(proto::kMaxRelKind == static_cast<uint8_t>(proto::RelKind::EnemyZone));
+    // The session hands kind 8 to the game (and 9, Loading, since phase 1); a newer kind is dropped.
+    static_assert(proto::kMaxRelKind >= static_cast<uint8_t>(proto::RelKind::EnemyZone));
 }
 
 void test_enemy_zone_machine() {
@@ -1405,6 +1414,7 @@ void test_enemy_zone_machine() {
 #include "copy_place_tests.inc"
 #include "live_log_tests.inc"
 #include "update_tests.inc"
+#include "phase1_robust_tests.inc"
 
 }  // namespace
 
@@ -1457,6 +1467,13 @@ int main() {
     test_update_version();
     test_update_manifest();
     test_update_crypto();
+    test_playout_delay();
+    test_traffic_stats();
+    test_peer_loading();
+    test_session_timeout_setter();
+    test_session_loading_kind_is_new();
+    test_save_backup();
+    test_exit_marker();
     if (g_failures == 0) std::printf("All tests passed\n");
     return g_failures == 0 ? 0 : 1;
 }

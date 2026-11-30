@@ -22,6 +22,9 @@ struct Settings {
     std::string version;  // "0.4.4 (build C341A18F)"
     std::string name;     // player name
     bool host = false;
+    // "previous run did not exit cleanly (...)" or "" (last_exit.h): added on
+    // top of the previous session's log when that log is sent after a crash.
+    std::string previous_exit;
 };
 // Turns the live log on (a sender thread) or off (the kept lines go away).
 void start(const Settings& s);
