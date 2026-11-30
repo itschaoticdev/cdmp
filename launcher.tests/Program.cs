@@ -73,6 +73,42 @@ var off = Ini.Build(false, "Friend", "1.2.3.4:37020", "01ABCDEFGHJKMNPQ", liveLo
 Check(off.Contains("live_log=0") && !off.Contains("live_log=1"), "live log off when turned off");
 Check(new Settings().LiveLog, "live log setting defaults on");
 
+// Public rooms: off unless the host asks; a guest never lists anything.
+Check(host.Contains("public=0") && !host.Contains("public=1"), "public room off by default");
+var pubIni = Ini.Build(true, "Kody", "1.2.3.4:37020", "01ABCDEFGHJKMNPQ", publicRoom: true, publicName: " Kody's=room;\n ");
+Check(pubIni.Contains("public=1") && pubIni.Contains("public_name=Kody'sroom"), "public room listed, name cleaned for the ini");
+var guestPub = Ini.Build(false, "Friend", "1.2.3.4:37020", "01ABCDEFGHJKMNPQ", publicRoom: true, publicName: "x");
+Check(guestPub.Contains("public=0") && !guestPub.Contains("public_name=x"), "a guest never lists a room");
+Check(!new Settings().PublicRoom, "public room setting defaults off");
+
+// The "Servers" list: only well-formed rooms are shown.
+var roomsJson = """
+{"ok": true, "ttl": 90, "rooms": [
+ {"code": "01AB-CDEF-GHJK-MNPQ", "name": "Kody\u0007's room", "players": 1, "max": 2, "build": "6B07E5E9", "version": "0.4.7", "age": 30},
+ {"code": "o1ab cdef ghjk mnpl", "name": "", "players": 2, "max": 2, "build": "6b07e5e9", "version": "0.5.0", "age": 5},
+ {"code": "not a code", "name": "bad code", "players": 1, "max": 2, "build": "6B07E5E9", "version": "0.4.7"},
+ {"code": "01AB-CDEF-GHJK-MNPQ", "name": "too many", "players": 3, "max": 2, "build": "6B07E5E9", "version": "0.4.7"},
+ {"code": "01AB-CDEF-GHJK-MNPQ", "name": "max 9", "players": 1, "max": 9, "build": "6B07E5E9", "version": "0.4.7"},
+ {"code": "01AB-CDEF-GHJK-MNPQ", "name": "bad build", "players": 1, "max": 2, "build": "XYZ", "version": "0.4.7"},
+ {"code": "01AB-CDEF-GHJK-MNPQ", "name": "bad version", "players": 1, "max": 2, "build": "6B07E5E9", "version": "1;rm"},
+ {"code": "01AB-CDEF-GHJK-MNPQ", "name": "players as text", "players": "1", "max": 2, "build": "6B07E5E9", "version": "0.4.7"},
+ "not an object"
+]}
+""";
+var parsed = Rooms.Parse(roomsJson);
+Check(parsed.Count == 2, "rooms: malformed entries skipped");
+Check(parsed.Count == 2 && parsed[0].Code == "01ABCDEFGHJKMNPQ" && parsed[0].Name == "Kody's room" && parsed[0].Build == 0x6B07E5E9
+      && parsed[0].Players == 1 && parsed[0].Max == 2 && !parsed[0].Full, "rooms: first room read and cleaned");
+Check(parsed.Count == 2 && parsed[1].Code == "01ABCDEFGHJKMNP1" && parsed[1].Name == "CDMP room" && parsed[1].Full, "rooms: code typed like the mod, empty name, full");
+Check(Rooms.Parse("garbage").Count == 0 && Rooms.Parse("[]").Count == 0 && Rooms.Parse("{\"rooms\": 5}").Count == 0, "rooms: garbage gives none");
+Check(Rooms.CleanName(new string('n', 50)).Length == 32, "rooms: names cut to 32");
+var fetched = Rooms.FetchAsync(new HttpClient(new FakeHandler(200, roomsJson)), "http://x/api/rooms").GetAwaiter().GetResult();
+Check(fetched.Count == 2, "rooms: fetched through HTTP");
+bool roomsThrew = false;
+try { Rooms.FetchAsync(new HttpClient(new FakeHandler(429, "{}")), "http://x/api/rooms").GetAwaiter().GetResult(); }
+catch (InvalidOperationException) { roomsThrew = true; }
+Check(roomsThrew, "rooms: an error answer is reported, not shown as an empty list");
+
 // Install / remove in a stand-in game folder.
 var dir = Path.Combine(Path.GetTempPath(), "cdmp_launcher_test_" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(Path.Combine(dir, "bin64"));

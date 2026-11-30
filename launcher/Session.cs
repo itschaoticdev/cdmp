@@ -81,7 +81,10 @@ internal static class Ini
 
     /// <summary>The full cdmp.ini for a host or a guest joining through the relay.</summary>
     /// <param name="liveLog">[report] live_log: the mod sends its log live to the CDMP developer (on by default).</param>
-    public static string Build(bool host, string name, string relay, string code, bool liveLog = true)
+    /// <param name="publicRoom">[relay] public: a host lists its room on the public room list (off by default).</param>
+    /// <param name="publicName">[relay] public_name: the name in that list (empty = the player name).</param>
+    public static string Build(bool host, string name, string relay, string code, bool liveLog = true,
+                               bool publicRoom = false, string publicName = "")
     {
         var text = Mod.Template(host);
         text = Set(text, "general", "player_name", CleanName(name));
@@ -90,6 +93,8 @@ internal static class Ini
         text = Set(text, "relay", "server", relay);
         text = Set(text, "relay", "room", RoomCode.Format(code));
         text = Set(text, "report", "live_log", liveLog ? "1" : "0");
+        text = Set(text, "relay", "public", host && publicRoom ? "1" : "0");
+        text = Set(text, "relay", "public_name", host && publicRoom ? new string(Rooms.CleanName(publicName).Where(c => c != '=' && c != ';').ToArray()) : "");
         return text;
     }
 }
@@ -111,6 +116,9 @@ internal sealed class Settings
     public string Contact { get; set; } = "";
     /// <summary>On by default: the mod sends its log live while playing ([report] live_log).</summary>
     public bool LiveLog { get; set; } = true;
+    /// <summary>Off by default: a host lists its room on the public room list ([relay] public).</summary>
+    public bool PublicRoom { get; set; }
+    public string PublicName { get; set; } = "";
 
     private static string PathOf() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CDMP", "launcher.json");

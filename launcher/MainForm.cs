@@ -38,6 +38,20 @@ public sealed class MainForm : Form
     private readonly Label _status = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(470, 0) };
     private readonly FlowLayoutPanel _hostPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 2) };
     private readonly FlowLayoutPanel _joinPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 2) };
+    // Public rooms: a host may list its room; a guest picks one from the "Servers" list.
+    private readonly CheckBox _public = new() { Text = "List my game publicly (anyone can join)", AutoSize = true };
+    private readonly TextBox _publicName = new() { Width = 220, PlaceholderText = "Name in the list" };
+    private readonly FlowLayoutPanel _publicPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 2, 0, 2) };
+    private readonly FlowLayoutPanel _serversPanel = new() { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = new Padding(0, 6, 0, 2) };
+    private readonly ListView _servers = new()
+    {
+        View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false, HeaderStyle = ColumnHeaderStyle.Nonclickable,
+        Width = 490, Height = 120, BorderStyle = BorderStyle.FixedSingle,
+    };
+    private readonly Button _refreshServers = new() { Text = "Refresh", Width = 90, Height = 28 };
+    private readonly Button _joinServer = new() { Text = "Join selected", Width = 120, Height = 28 };
+    private readonly Label _serversNote = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(490, 0) };
+    private bool _fetchingServers;
 
     public MainForm()
     {
@@ -48,7 +62,7 @@ public sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(540, 690);
+        ClientSize = new Size(540, 860);
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
 
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(22, 18, 22, 14), AutoScroll = true };
@@ -76,8 +90,22 @@ public sealed class MainForm : Form
         _copy.Margin = _newCode.Margin = new Padding(6, 4, 0, 0);
         _joinPanel.Controls.Add(_joinCode);
         root.Controls.Add(_hostPanel);
+        _publicPanel.Controls.AddRange([_public, _publicName]);
+        _public.Margin = new Padding(3, 6, 8, 0);
+        root.Controls.Add(_publicPanel);
         root.Controls.Add(_joinPanel);
         root.Controls.Add(_hint);
+        _servers.Columns.Add("Servers (public games)", 250);
+        _servers.Columns.Add("Players", 70);
+        _servers.Columns.Add("Mod", 70);
+        _servers.Columns.Add("Game", 80);
+        _servers.BackColor = Theme.Field;
+        _servers.ForeColor = Theme.Ink;
+        var serverButtons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 0) };
+        serverButtons.Controls.AddRange([_refreshServers, _joinServer]);
+        _refreshServers.Margin = new Padding(0, 0, 8, 0);
+        _serversPanel.Controls.AddRange([_servers, serverButtons, _serversNote]);
+        root.Controls.Add(_serversPanel);
 
         var playHolder = new Panel { Height = 40, Dock = DockStyle.Top, Margin = new Padding(3, 16, 3, 6) };
         playHolder.Controls.Add(_play);
@@ -111,6 +139,8 @@ public sealed class MainForm : Form
         _s.HostCode ??= RoomCode.New();
         _hostMode.Checked = _s.Host;
         _liveLog.Checked = _s.LiveLog;
+        _public.Checked = _s.PublicRoom;
+        _publicName.Text = _s.PublicName;
         _autoUpdate.Checked = _s.AutoUpdate;
         _joinMode.Checked = !_s.Host;
 
@@ -121,9 +151,15 @@ public sealed class MainForm : Form
         _newCode.Click += (_, _) => { _s.HostCode = RoomCode.New(); ShowMode(); _s.Save(); };
         _joinCode.TextChanged += (_, _) => ShowMode();
         _play.Click += (_, _) => Play();
+        _public.CheckedChanged += (_, _) => { _s.PublicRoom = _public.Checked; _s.Save(); ShowMode(); };
+        _refreshServers.Click += async (_, _) => await RefreshServersAsync();
+        _joinServer.Click += (_, _) => JoinSelectedServer();
+        _servers.DoubleClick += (_, _) => JoinSelectedServer();
+        _servers.SelectedIndexChanged += (_, _) => _joinServer.Enabled = _servers.SelectedItems.Count == 1;
+        _joinServer.Enabled = false;
         _sendLogs.Click += async (_, _) => await SendLogs();
         _liveLog.CheckedChanged += (_, _) => { _s.LiveLog = _liveLog.Checked; _s.Save(); };
-        FormClosing += (_, _) => { _s.Name = _name.Text; _s.JoinCode = RoomCode.Normalize(_joinCode.Text) ?? _s.JoinCode; _s.Save(); };
+        FormClosing += (_, _) => { _s.Name = _name.Text; _s.PublicName = _publicName.Text; _s.JoinCode = RoomCode.Normalize(_joinCode.Text) ?? _s.JoinCode; _s.Save(); };
         HandleCreated += (_, _) => Theme.DarkTitleBar(this);
         _autoUpdate.CheckedChanged += async (_, _) =>
         {
@@ -187,11 +223,16 @@ public sealed class MainForm : Form
         bool host = _hostMode.Checked;
         _s.Host = host;
         _hostPanel.Visible = host;
+        _publicPanel.Visible = host;
+        _publicName.Enabled = _public.Checked;
         _joinPanel.Visible = !host;
+        _serversPanel.Visible = !host;
         _hostCode.Text = RoomCode.Format(_s.HostCode!);
         if (host)
         {
-            _hint.Text = "Send this code to your friend, then press Start. Anyone with the code can join, so only share it with them.";
+            _hint.Text = _public.Checked
+                ? "Your game will be in the public list while you host: anyone can join with this code. A ban list ([net] ban_list in cdmp.ini) keeps people out."
+                : "Send this code to your friend, then press Start. Anyone with the code can join, so only share it with them.";
         }
         else
         {
@@ -243,11 +284,12 @@ public sealed class MainForm : Form
             else if (Mod.State(bin) != ModState.Installed) Mod.Install(bin);
             var ini = Path.Combine(bin, "cdmp.ini");
             if (File.Exists(ini) && !File.Exists(ini + ".before-launcher")) File.Copy(ini, ini + ".before-launcher");
-            var text = Ini.Build(host, _name.Text, _s.Relay, code, _liveLog.Checked);
+            var text = Ini.Build(host, _name.Text, _s.Relay, code, _liveLog.Checked, _public.Checked, _publicName.Text);
             text = Ini.Set(text, "update", "auto", _autoUpdate.Checked ? "1" : "0");
             File.WriteAllText(ini, text, new System.Text.UTF8Encoding(false));
             _started = true;
             _s.Name = _name.Text;
+            _s.PublicName = _publicName.Text;
             if (!host) _s.JoinCode = code;
             _s.Save();
             Game.Launch();
@@ -256,6 +298,53 @@ public sealed class MainForm : Form
         }
         catch (Exception e) { Status(e.Message, bad: true); }
         RefreshGame();
+    }
+
+    /// <summary>Fills the "Servers" list from the public room list (never blocks the window).</summary>
+    private async Task RefreshServersAsync()
+    {
+        if (_fetchingServers) return;
+        _fetchingServers = true;
+        _refreshServers.Enabled = false;
+        _serversNote.Text = "Loading public games...";
+        try
+        {
+            var rooms = await Rooms.FetchAsync();
+            uint? mine = Bin is { } bin ? Game.PeTimestamp(Path.Combine(bin, Game.Exe)) : null;
+            _servers.BeginUpdate();
+            _servers.Items.Clear();
+            // Joinable first: same game build, not full.
+            foreach (var r in rooms.OrderBy(r => r.Build != mine).ThenBy(r => r.Full).ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                var item = new ListViewItem(r.Name) { Tag = r };
+                item.SubItems.Add($"{r.Players}/{r.Max}");
+                item.SubItems.Add(r.Version);
+                item.SubItems.Add(mine == null ? $"{r.Build:X8}" : r.Build == mine ? "same" : "other");
+                if (r.Build != mine || r.Full) item.ForeColor = Theme.Muted;
+                _servers.Items.Add(item);
+            }
+            _servers.EndUpdate();
+            _serversNote.Text = rooms.Count == 0 ? "No public games right now. Hosts choose to be listed."
+                : $"{rooms.Count} public game(s). Only games of the same game version (\"same\") can be joined.";
+        }
+        catch (Exception e)
+        {
+            _serversNote.Text = $"Couldn't load the list ({e.Message}).";
+        }
+        finally
+        {
+            _fetchingServers = false;
+            _refreshServers.Enabled = true;
+        }
+    }
+
+    private void JoinSelectedServer()
+    {
+        if (_servers.SelectedItems.Count != 1 || _servers.SelectedItems[0].Tag is not PublicRoom r) return;
+        _joinMode.Checked = true;
+        _joinCode.Text = RoomCode.Format(r.Code);
+        ShowMode();
+        Status(r.Full ? $"'{r.Name}' is full right now; you'll get in when a place frees up." : $"Code of '{r.Name}' filled in. Press Start to join.");
     }
 
     private async Task SendLogs()
