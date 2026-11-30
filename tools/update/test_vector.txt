@@ -1,0 +1,7 @@
+# Test vector for update clients (TEST key, not the real one): pub = raw X||Y hex, sig = base64 r||s, manifest follows the --- line
+pub 78a8aeee2738bf07f0ae32f09f2f77f1b413e8079b3d72b46bde436dbe4b30662496be2be44ba9d6e93e9dade6ed58a1e607a290acff55dbf48ca1888d20af46
+sig Dh3CV6nPeZ1v9hke5hW595dGNfEqmdvbzfvBSWhdap3QIcTrz/BXI2YRKIT+dz0yEfu+WduTsbperS5E5F3XgA==
+---
+cdmp-update 1
+mod 0.4.6 6B07E5E9 abababababababababababababababababababababababababababababababab 4446208 https://cdmp.breakneckhosting.com/update/files/cdmp-0.4.6-6B07E5E9.asi
+launcher 0.6.4 cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd 55000000 https://cdmp.breakneckhosting.com/update/files/CDMP-Launcher-0.6.4.exe
