@@ -76,6 +76,7 @@ private:
     std::mutex outbox_mutex_;  // filled on the sniffer's writer thread
     std::vector<proto::GameEvent> outbox_;
     uint64_t outbox_dropped_ = 0;
+    uint64_t outbox_dropped_reliable_ = 0;  // equipment / reliable relay among them
 
     uint32_t announced_generation_ = 0;  // template generation we sent as Spawn
     uint32_t seen_generation_ = 0;       // latest template generation and since when

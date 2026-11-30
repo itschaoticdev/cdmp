@@ -156,6 +156,9 @@ struct CopySlot {
     std::atomic<uint64_t> at{0};
 };
 CopySlot g_copy_slots[kSlots];
+// The horse copy apart: its net id would share a slot with an enemy copy.
+std::atomic<uint8_t> g_horse_lower_ok{0};  // 1 = playing (or no chart), 0 = chart but nothing
+std::atomic<uint64_t> g_horse_lower_at{0};
 
 void note_copy_state(uint32_t key, const State& s) {
     CopySlot& slot = g_copy_slots[(key & 0xFFFFu) % kSlots];
@@ -176,6 +179,11 @@ void on_cc_update(safetyhook::Context& ctx) {
     s.key = key;
     if (!read_state(ctx.rcx, s)) return;
     if (is_enemy_copy_key(key)) note_copy_state(key, s);
+    if (key == kCopyHorse) {
+        const Layer& lower = s.layer[1];
+        g_horse_lower_ok.store(!lower.chart || (lower.a10 && lower.a18) ? 1 : 0, std::memory_order_relaxed);
+        g_horse_lower_at.store(GetTickCount64(), std::memory_order_release);
+    }
     const uint32_t sh = shape(s);
     auto& last = g_last_shape[key == kCopyHorse ? 0 : is_enemy_copy_key(key) ? 2 : 1];
     if (last.exchange(sh, std::memory_order_relaxed) != sh) log_state("update", s);
@@ -275,6 +283,12 @@ bool horse_diag_copy_state(uint32_t key, CopyActionState& out) {
     out.pending = (flags & 2) != 0;
     out.seen_at_ms = slot.at.load(std::memory_order_relaxed);
     return slot.key.load(std::memory_order_relaxed) == key;
+}
+
+bool horse_diag_horse_lower_playing(uint64_t max_age_ms) {
+    const uint64_t at = g_horse_lower_at.load(std::memory_order_acquire);
+    if (!at || GetTickCount64() - at > max_age_ms) return false;
+    return g_horse_lower_ok.load(std::memory_order_relaxed) != 0;
 }
 
 void horse_diag_forget_copy(uint32_t key) {

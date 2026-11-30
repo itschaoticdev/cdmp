@@ -144,6 +144,13 @@ inline constexpr size_t kActionTs = 0x15E;     // u64 Req  [0x15F]
 inline constexpr size_t kActionKey = 0x16C;    // u32 Req, may name another actor  [0x168]
 inline constexpr size_t kActionTarget = 0x170; // u32 Req, action target  [0x16C]
 // [Req 0xAA u32 key: gone, 0xAA is a vec3 now]
+// Two action records, one per action layer: the upper one at +0x04 (prev
+// +0x04, new +0x08) and the lower one 0x45 bytes later (prev +0x49, new
+// +0x4D) up to +0x8A. Same on 2976 and 3840 (troc_layout: the field list
+// from +0x45 repeats the one from +0x00; enemigos-agachados-apose.md).
+inline constexpr size_t kActionLowerBegin = 0x45;
+inline constexpr size_t kActionLowerNew = 0x4D;
+inline constexpr size_t kActionLowerEnd = 0x8A;
 // RotateActorReq 176 / Ack 177: unchanged.
 // UpdateWallUpDataAck: 135 [132] (3 u8 at 0x55 became u32 + 2 u8). Our copy
 // is read from the client's memory with 2976 struct offsets: off until a
@@ -163,6 +170,7 @@ static_assert(kAarSource + 4 == kAarSize, "ApplyActionRestriction source key end
 static_assert(kMoveTs + 8 <= kMoveAckSplit && kMoveAckSplit < kMoveHead, "Move ts before the Ack's extra byte");
 static_assert(kMoveParent + 8 <= 0x4C && kMoveWorld + kMoveWorldLen <= kMoveTs, "Move parent / Path.world");
 static_assert(kActionForce == kActionSize - 1, "StartAction force flag is the Req's last byte");
+static_assert(kActionLowerEnd <= 0x8E, "the lower record sits before the Ack's extra byte");
 static_assert(kActionParent >= 0x8E && kActionTarget + 4 <= kActionForce, "StartAction fields after the Ack's byte");
 
 // Map pins (docs/research/mapa-minimapa.md §1; capture cdmp_packets_20261003-211630):

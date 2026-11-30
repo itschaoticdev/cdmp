@@ -790,6 +790,7 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
             g_horse_last_move = payload;
             std::memcpy(g_horse_sent_pos, payload.data() + 0x04, sizeof g_horse_sent_pos);
         }
+        if (kind == proto::EventKind::StartAction) puppet_note_own_horse_action(payload);
         emit(kind, std::move(payload));
         return;
     }

@@ -1538,9 +1538,77 @@ void ride_horse(const Bytes& rider_req, uint64_t now, uint64_t delay_ms) {
     g_horse_ridden_until = now + 200;
 }
 
+// The horse copy's lower action layer (CC layer 1). An idle horse sends upper
+// actions only, so the copy's lower layer kept its chart with nothing playing
+// and the action-layer guard held the copy still for good (karna 11-29: 20
+// horse actions in 6 min, none reached layer 1, 1,300+ skipped steps). The
+// last lower record that came with an action, from the other player's horse
+// or from our own, goes into the horse actions we deliver until the copy's
+// lower layer plays something (off::kActionLowerBegin).
+std::mutex g_horse_lower_mutex;
+Bytes g_horse_lower;  // [kActionLowerBegin, kActionLowerEnd) of a StartAction with a lower action
+std::atomic<int> g_horse_actions_logged{0}, g_own_horse_actions_logged{0};
+std::atomic<uint64_t> g_horse_lower_filled{0};
+
+void log_horse_action(const Bytes& req, const char* whose, std::atomic<int>& logged) {
+    if (req.size() != off::kActionSize) return;
+    const int n = logged.fetch_add(1) + 1;
+    if (n > 10) return;
+    log::info("Puppet: {} action #{}: upper 0x{:08X}>0x{:08X} lower 0x{:08X}>0x{:08X}", whose, n, u32_at(req, 0x04),
+              u32_at(req, 0x08), u32_at(req, off::kActionLowerNew - 4), u32_at(req, off::kActionLowerNew));
+}
+
+void note_horse_lower(const Bytes& req, const char* from) {
+    if (req.size() != off::kActionSize || u32_at(req, off::kActionLowerNew) == 0) return;
+    std::lock_guard lock(g_horse_lower_mutex);
+    const bool first = g_horse_lower.empty();
+    g_horse_lower.assign(req.begin() + off::kActionLowerBegin, req.begin() + off::kActionLowerEnd);
+    if (first) {
+        log::info("Puppet: horse lower-layer action 0x{:08X} learnt from {}", u32_at(req, off::kActionLowerNew),
+                  from);
+    }
+}
+
+// A horse action without a lower action gets the learnt one while the copy's
+// lower layer plays nothing (or the copy is not updated yet: its first action).
+void fill_horse_lower(Bytes& req) {
+    if (req.size() != off::kActionSize || u32_at(req, off::kActionLowerNew) != 0) return;
+    if (horse_diag_horse_lower_playing(2000)) return;
+    Bytes lower;
+    {
+        std::lock_guard lock(g_horse_lower_mutex);
+        lower = g_horse_lower;
+    }
+    if (lower.empty()) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) {
+            log::info("Puppet: horse copy: no lower-layer action known yet (none from either horse); it stands "
+                      "still until one comes");
+        }
+        return;
+    }
+    std::memcpy(req.data() + off::kActionLowerBegin, lower.data(), lower.size());
+    const uint64_t n = g_horse_lower_filled.fetch_add(1) + 1;
+    if (n <= 5 || n % 50 == 0) {
+        log::info("Puppet: horse copy's lower layer is empty: action 0x{:08X} added to its action ({} so far)",
+                  u32_at(req, off::kActionLowerNew), n);
+    }
+}
+
+void puppet_note_own_horse_action(const Bytes& req) {
+    log_horse_action(req, "our horse", g_own_horse_actions_logged);
+    note_horse_lower(req, "our own horse");
+}
+
 // The horse's own messages (unridden moves, actions, turns).
-void horse_event(proto::EventKind kind, const Bytes& payload, uint64_t now, uint64_t delay_ms) {
+void horse_event(proto::EventKind kind, const Bytes& payload_in, uint64_t now, uint64_t delay_ms) {
     if (!g_horse_spawned) return;
+    Bytes payload = payload_in;
+    if (kind == proto::EventKind::StartAction) {
+        log_horse_action(payload, "the other player's horse", g_horse_actions_logged);
+        note_horse_lower(payload, "the other player's horse");
+        fill_horse_lower(payload);
+    }
     Bytes load;
     uint64_t load_at = 0;
     {
