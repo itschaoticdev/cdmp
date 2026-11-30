@@ -41,9 +41,13 @@ inline constexpr size_t kMaxNameLen = 32;
 enum class Type : uint8_t {
     Hello = 1,    // client -> peer, repeated until Welcome arrives
     Welcome = 2,  // peer -> client
-    Bye = 3,      // either side, best effort
+    Bye = 3,      // either side, best effort; optional u8 Reason (a plain Bye follows, for older peers)
     Ping = 4,
     Pong = 5,
+    // Host -> a guest it will not take (its refuse list). Added without a
+    // kVersion bump: nothing else changed, and a peer that does not know the
+    // type drops it as malformed and keeps saying Hello, as it did before.
+    Refused = 6,
     PlayerState = 16,
     GameEvent = 17,  // one of the player's internal game messages (unreliable)
     RelData = 18,    // fragment of a reliable message
@@ -120,6 +124,26 @@ enum StateFlags : uint8_t {
     kStateSynthetic = 1 << 0,  // position is generated, not read from the game
 };
 
+// Why a connection ended or was refused (in Bye and Refused, one byte; the
+// receiver words it itself, so no text from the other side reaches its log).
+// A guest keeps trying after some and stops after others (reason_stops_retry).
+enum class Reason : uint8_t {
+    Unknown = 0,  // also: a Bye without a reason (every peer before reasons existed)
+    Timeout = 1,  // nothing heard for kTimeoutMs (local, never sent)
+    PeerQuit = 2,  // the other side closed the session (game exit, disconnect)
+    VersionMismatch = 3,  // another protocol version (detected locally from its Hello/Welcome)
+    BuildMismatch = 4,  // the host requires the same mod build
+    RoomFull = 5,  // the host has no place for another player now
+    Kicked = 6,  // the host removed us
+    Banned = 7,  // on the host's ban list
+    DuplicateIdentity = 8,  // someone with the same name or Steam account is already in the session
+};
+inline constexpr uint8_t kMaxReason = 8;  // newer values decode as Unknown
+const char* reason_text(Reason r);
+// Stop saying Hello after this (version, build, kick, ban, duplicate): trying
+// again cannot work until a person changes something.
+bool reason_stops_retry(Reason r);
+
 // `nonce` is random per session: a repeated Hello with the same nonce is a
 // duplicate (Steam may deliver several queued ones at once), a different one
 // means the other side restarted.
@@ -133,12 +157,18 @@ struct Welcome {
     uint32_t nonce = 0;
     uint32_t mod_build = 0;  // 0 = not a mod (cdmp_peer's relay)
 };
-struct Bye {};
+// Wire: nothing (Reason::Unknown, as every older peer sends it) or u8 reason.
+struct Bye {
+    Reason reason = Reason::Unknown;
+};
 struct Ping {
     uint32_t origin_ms = 0;
 };
 struct Pong {
     uint32_t origin_ms = 0;  // copied from the Ping being answered
+};
+struct Refused {
+    Reason reason = Reason::Banned;
 };
 struct PlayerState {
     Vec3 pos;
@@ -167,7 +197,7 @@ struct RelAck {
     uint16_t index = 0;
 };
 
-using Body = std::variant<Hello, Welcome, Bye, Ping, Pong, PlayerState, GameEvent, RelData, RelAck>;
+using Body = std::variant<Hello, Welcome, Bye, Ping, Pong, PlayerState, GameEvent, RelData, RelAck, Refused>;
 
 struct Packet {
     uint16_t version = kVersion;  // decoded: != kVersion only for a Hello/Welcome of another version

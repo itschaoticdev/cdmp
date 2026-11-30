@@ -123,7 +123,43 @@ Quat read_quat(Reader& r) {
     return q;
 }
 
+Reason reason_from(uint8_t v) {
+    return v <= kMaxReason ? static_cast<Reason>(v) : Reason::Unknown;
+}
+
 }  // namespace
+
+const char* reason_text(Reason r) {
+    switch (r) {
+        case Reason::Unknown: return "unknown reason";
+        case Reason::Timeout: return "timed out";
+        case Reason::PeerQuit: return "the other player left";
+        case Reason::VersionMismatch: return "different protocol version (update both to the same mod version)";
+        case Reason::BuildMismatch: return "the host requires the same mod build";
+        case Reason::RoomFull: return "the host's game is full";
+        case Reason::Kicked: return "kicked by host";
+        case Reason::Banned: return "banned by host";
+        case Reason::DuplicateIdentity: return "someone with the same name or Steam account is already in that game";
+    }
+    return "unknown reason";
+}
+
+bool reason_stops_retry(Reason r) {
+    switch (r) {
+        case Reason::VersionMismatch:
+        case Reason::BuildMismatch:
+        case Reason::Kicked:
+        case Reason::Banned:
+        case Reason::DuplicateIdentity:
+            return true;
+        case Reason::Unknown:
+        case Reason::Timeout:
+        case Reason::PeerQuit:
+        case Reason::RoomFull:
+            return false;
+    }
+    return false;
+}
 
 Type type_of(const Body& body) {
     struct Visitor {
@@ -136,6 +172,7 @@ Type type_of(const Body& body) {
         Type operator()(const GameEvent&) const { return Type::GameEvent; }
         Type operator()(const RelData&) const { return Type::RelData; }
         Type operator()(const RelAck&) const { return Type::RelAck; }
+        Type operator()(const Refused&) const { return Type::Refused; }
     };
     return std::visit(Visitor{}, body);
 }
@@ -151,6 +188,7 @@ const char* type_name(Type type) {
         case Type::GameEvent: return "GameEvent";
         case Type::RelData: return "RelData";
         case Type::RelAck: return "RelAck";
+        case Type::Refused: return "Refused";
     }
     return "Unknown";
 }
@@ -176,7 +214,9 @@ std::vector<uint8_t> encode(const Packet& packet) {
             w.u32(b.nonce);
             w.u32(b.mod_build);
         }
-        void operator()(const Bye&) const {}
+        void operator()(const Bye& b) const {
+            if (b.reason != Reason::Unknown) w.u8(static_cast<uint8_t>(b.reason));
+        }
         void operator()(const Ping& b) const { w.u32(b.origin_ms); }
         void operator()(const Pong& b) const { w.u32(b.origin_ms); }
         void operator()(const PlayerState& b) const {
@@ -204,6 +244,7 @@ std::vector<uint8_t> encode(const Packet& packet) {
             w.u32(b.msg_id);
             w.u16(b.index);
         }
+        void operator()(const Refused& b) const { w.u8(static_cast<uint8_t>(b.reason)); }
     };
     std::visit(BodyWriter{w}, packet.body);
     return w.take();
@@ -249,9 +290,12 @@ std::optional<Packet> decode(std::span<const uint8_t> bytes) {
             p.body = b;
             break;
         }
-        case Type::Bye:
-            p.body = Bye{};
+        case Type::Bye: {
+            Bye b;
+            if (!r.at_end()) b.reason = reason_from(r.u8());
+            p.body = b;
             break;
+        }
         case Type::Ping:
             p.body = Ping{r.u32()};
             break;
@@ -312,6 +356,9 @@ std::optional<Packet> decode(std::span<const uint8_t> bytes) {
             p.body = b;
             break;
         }
+        case Type::Refused:
+            p.body = Refused{reason_from(r.u8())};
+            break;
         default:
             return std::nullopt;
     }

@@ -27,6 +27,7 @@
 #include "common/math3d.h"
 #include "common/pattern.h"
 #include "common/protocol.h"
+#include "common/refuse_list.h"
 #include "common/reliable.h"
 #include "common/relay.h"
 #include "common/relay_transport.h"
@@ -1395,6 +1396,7 @@ void test_enemy_zone_machine() {
 
 #include "relay_tests.inc"
 #include "relay_rooms_tests.inc"
+#include "session_refuse_tests.inc"
 #include "layout_tests.inc"
 #include "load_transform_tests.inc"
 #include "character_no_tests.inc"
@@ -1435,6 +1437,10 @@ int main() {
     test_field_time();
     test_learnt_file();
     test_session_host_guest();
+    test_refuse_list_parse();
+    test_session_refuse();
+    test_session_reasons();
+    test_session_silent_drop();
     test_enemy_zone_predicate();
     test_enemy_zone_message();
     test_enemy_zone_machine();

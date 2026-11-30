@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "common/protocol.h"
+#include "common/refuse_list.h"
 #include "common/reliable.h"
 
 namespace cdmp {
@@ -34,9 +35,12 @@ public:
         uint64_t events_received = 0;
         uint64_t reliable_received = 0;
         uint64_t unknown_kinds = 0;  // events / reliable messages of a newer version, dropped
+        uint64_t refused = 0;        // responder: Hellos refused (refuse list)
+        uint64_t refusals = 0;       // initiator: Refused answers from the host
     };
 
-    static constexpr uint32_t kHelloRetryMs = 1000;
+    static constexpr uint32_t kHelloRetryMs = 1000;     // Hello n waits n x this...
+    static constexpr uint32_t kMaxHelloRetryMs = 5000;  // ...up to this
     static constexpr uint32_t kPingIntervalMs = 1000;
     static constexpr uint32_t kTimeoutMs = 5000;
 
@@ -64,10 +68,38 @@ public:
     }
     size_t reliable_pending() const { return reliable_.unacked_fragments(); }
 
-    // Sends Bye (best effort) and resets to Connecting.
-    void disconnect(uint32_t now_ms);
+    // Sends Bye (best effort, with the reason) and resets to Connecting.
+    // Kicked / Banned / ... make the other side stop retrying.
+    void disconnect(uint32_t now_ms, proto::Reason reason = proto::Reason::PeerQuit);
+    // Initiator: stop for a reason learnt elsewhere (the relay said we were
+    // kicked); with a reason that stops retries, no more Hellos.
+    void stop(proto::Reason reason, uint32_t now_ms);
+    // Says Hello again after a stop (a person changed something).
+    void retry_again();
+    bool retry_stopped() const { return retry_stopped_; }
+    // The last reason a connection ended or was refused (Unknown: none / not told).
+    proto::Reason last_reason() const { return last_reason_; }
 
-    void on_datagram(std::span<const uint8_t> bytes, uint32_t now_ms);
+    // peer_id: the sender's SteamID64 when the transport knows it (0 otherwise),
+    // for the refuse list.
+    void on_datagram(std::span<const uint8_t> bytes, uint32_t now_ms, uint64_t peer_id = 0);
+
+    // Responder: Hellos from these players are answered with Refused and never
+    // connect (empty = everyone may connect, the default).
+    void set_refuse_list(RefuseList list) { refuse_ = std::move(list); }
+    const RefuseList& refuse_list() const { return refuse_; }
+    // Responder: refuse guests of another mod build (BuildMismatch). Off by
+    // default: today a different build only gives a warning.
+    void set_require_same_build(bool on) { require_same_build_ = on; }
+    // Responder: is this name / SteamID64 already in the session (another
+    // connection)? Yes = refused with DuplicateIdentity. For a host with
+    // several guests (phase 2); unset = never.
+    void set_identity_in_use(std::function<bool(const std::string& name, uint64_t steam_id)> fn) {
+        identity_in_use_ = std::move(fn);
+    }
+    // A Refused datagram, for a transport to answer a Hello the session
+    // never sees (the host already has its player: RoomFull).
+    static std::vector<uint8_t> refusal_packet(proto::Reason reason);
 
     State state() const { return state_; }
     const Stats& stats() const { return stats_; }
@@ -88,6 +120,11 @@ private:
     void reset_to_connecting(uint32_t now_ms);
     bool other_version(const proto::Packet& packet, uint32_t now_ms);
     void check_build(const std::string& name, uint32_t build);
+    proto::Reason refusal_for(const proto::Hello& hello, uint64_t peer_id) const;
+    void refuse(const proto::Hello& hello, proto::Reason reason, uint32_t now_ms);
+    void on_refused(const proto::Refused& r, uint32_t now_ms);
+    void note_reason(proto::Reason reason, uint32_t now_ms);
+    uint32_t hello_interval() const;
 
     std::string player_name_;
     uint32_t mod_build_;
@@ -114,6 +151,19 @@ private:
     bool restarted_ = false;  // last_restart_ms_ is set
     static constexpr uint32_t kMinRestartMs = 3000;
     std::optional<proto::PlayerState> remote_state_;
+    RefuseList refuse_;
+    bool require_same_build_ = false;
+    std::function<bool(const std::string&, uint64_t)> identity_in_use_;
+    proto::Reason last_reason_ = proto::Reason::Unknown;
+    proto::Reason last_evented_reason_ = proto::Reason::Unknown;
+    bool retry_stopped_ = false;
+    uint32_t hello_attempts_ = 0;  // since the last connection
+    bool bye_reset_ = false;       // the last reset came from a Bye...
+    uint32_t bye_reset_ms_ = 0;    // ...at this time
+    uint32_t last_refuse_reply_ms_ = 0;
+    bool refuse_replied_ = false;
+    uint32_t last_refuse_event_ms_ = 0;
+    bool refuse_evented_ = false;
 
     uint32_t next_seq_ = 1;
     bool started_ = false;

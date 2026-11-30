@@ -62,6 +62,7 @@ add_library(cdmp_common STATIC
     src/common/room_code.cpp
     src/common/relay.cpp
     src/common/relay_transport.cpp
+    src/common/refuse_list.cpp
     src/common/live_log_format.cpp
     src/common/update_manifest.cpp
 )
