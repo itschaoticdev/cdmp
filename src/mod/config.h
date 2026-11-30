@@ -133,10 +133,11 @@ struct Config {
     bool coop_suppress_lab = false;
     float coop_suppress_lab_radius_m = 60.0f;
 
-    // [report] live_log=1: this session's log is also sent live to the CDMP
-    // developer (mod/live_log.h). Off unless the player turns it on: the log
-    // has their player name.
-    bool report_live_log = false;
+    // [report] live_log: this session's log is also sent live to the CDMP
+    // developer (mod/live_log.h). On unless the player sets live_log=0 (Kody
+    // 11-29: on by default); the log says so at start, with how to turn it
+    // off. The log has their player name; room codes are removed.
+    bool report_live_log = true;
 };
 
 Config load_config(const std::wstring& ini_path);

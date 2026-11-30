@@ -106,7 +106,7 @@ rope_piece_lookup=1
 enemy_relay=1
 
 [report]
-; 1 = send this log live to the CDMP developer while you play (helps fix bugs).
+; 1 (default) = send this log live to the CDMP developer while you play (helps fix bugs). 0 = off.
 ; It includes your player name; room codes are removed before anything is sent.
 ; A crashed session's log is also sent once when you start the game again.
-live_log=0
+live_log=1

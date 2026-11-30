@@ -1,5 +1,5 @@
 #pragma once
-// Live log (opt-in, [report] live_log=1 in cdmp.ini): every line of cdmp.log
+// Live log (on by default; [report] live_log=0 in cdmp.ini turns it off): every line of cdmp.log
 // is also sent, a few seconds later, to the CDMP developer's server
 // (https://cdmp.breakneckhosting.com/api/live, tools/reports/cdmp_reports.py),
 // so a session can be followed while it is played. Room codes are removed
