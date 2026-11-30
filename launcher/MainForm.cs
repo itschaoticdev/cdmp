@@ -8,6 +8,15 @@ public sealed class MainForm : Form
     public const string SiteUrl = "https://cdmp.breakneckhosting.com";
 
     private readonly Settings _s = Settings.Load();
+    // The developer's notice from the signed update list (Updater.cs): a banner above everything else.
+    private readonly Label _notice = new()
+    {
+        AutoSize = true, Font = Theme.Body, Visible = false, Padding = new Padding(8, 6, 8, 6),
+        MaximumSize = new Size(490, 0), Margin = new Padding(3, 0, 3, 12),
+    };
+    // Shown when the update list says co-op is known not to work on the installed game build.
+    private readonly Label _buildOff = new() { AutoSize = true, Font = Theme.Label, ForeColor = Theme.Bad, Visible = false, MaximumSize = new Size(470, 0) };
+    private UpdateManifest? _manifest;
     private readonly Label _gamePath = new() { AutoSize = true, ForeColor = Theme.Ink, Font = Theme.Body, MaximumSize = new Size(380, 0) };
     private readonly Label _modState = new() { AutoSize = true, Font = Theme.Body };
     private readonly Button _browse = new() { Text = "Change...", Width = 90, Height = 28 };
@@ -54,6 +63,7 @@ public sealed class MainForm : Form
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(22, 18, 22, 14), AutoScroll = true };
         Controls.Add(root);
 
+        root.Controls.Add(_notice);
         var title = new Label { Text = "Crimson Desert Multiplayer", Font = Theme.Title, ForeColor = Theme.Ink, AutoSize = true };
         var sub = new Label { Text = $"Unofficial co-op mod, alpha {typeof(MainForm).Assembly.GetName().Version?.ToString(3)}", ForeColor = Theme.Muted, AutoSize = true, Margin = new Padding(3, 0, 3, 14) };
         root.Controls.Add(title);
@@ -63,6 +73,7 @@ public sealed class MainForm : Form
         var gameRow = Row(_gamePath);
         root.Controls.Add(gameRow);
         root.Controls.Add(Row(_modState));
+        root.Controls.Add(Row(_buildOff));
         root.Controls.Add(Row(_browse, _install));
 
         root.Controls.Add(Section("Your name"));
@@ -167,6 +178,7 @@ public sealed class MainForm : Form
         _gamePath.Text = bin;
         _install.Enabled = true;
         _play.Enabled = true;
+        ShowBuildStatus(bin);
         var problem = Game.BuildProblem(bin);
         if (problem != null) Status(problem, bad: true);
         else if (_status.Text.StartsWith(Game.BuildProblemPrefix)) Status(""); // a supported folder was picked after an old one
@@ -237,6 +249,12 @@ public sealed class MainForm : Form
         string? code = host ? _s.HostCode : RoomCode.Normalize(_joinCode.Text);
         if (code == null) { Status("Enter your friend's code first.", bad: true); return; }
         if (Game.BuildProblem(bin) is { } problem) { Status(problem, bad: true); return; }
+        if (BuildOff(bin) is { } off)
+        {
+            var why = off.Length > 0 ? $": {off.TrimEnd('.')}." : ".";
+            if (MessageBox.Show(this, $"Co-op is known not to work on this game version yet{why} Start anyway?", Text,
+                                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        }
         try
         {
             if (PendingFor(bin) != null) Mod.Install(bin, _pendingMod);  // newer than what's installed and ours
@@ -290,20 +308,51 @@ public sealed class MainForm : Form
         return Mod.IsNewer(_pendingModVersion, have) && Mod.IsNewer(_pendingModVersion, ours) ? _pendingModVersion : null;
     }
 
+    /// <summary>The update list's text for this folder's game build if co-op is known broken on it ("" = no text), else null.</summary>
+    private string? BuildOff(string bin) =>
+        _manifest != null && Game.PeTimestamp(Path.Combine(bin, Game.Exe)) is { } pe
+        && _manifest.Statuses.TryGetValue(pe, out var st) && st.Off ? st.Text : null;
+
+    private void ShowBuildStatus(string? bin)
+    {
+        var off = bin == null ? null : BuildOff(bin);
+        _buildOff.Visible = off != null;
+        _buildOff.Text = off is { Length: > 0 } ? $"Co-op is known not to work on this game version yet: {off}"
+                                                 : "Co-op is known not to work on this game version yet.";
+    }
+
+    private void ShowNotice(UpdateNotice? n)
+    {
+        _notice.Visible = n != null;
+        if (n == null) return;
+        _notice.Text = n.Text;
+        _notice.BackColor = n.Warn ? Theme.WarnGround : Theme.Panel;
+        _notice.ForeColor = n.Warn ? Theme.Warn : Theme.Ink;
+    }
+
     private bool _checking;
 
-    /// <summary>Background check (never blocks the window): the launcher replaces itself, a newer mod is fetched for Start.</summary>
+    /// <summary>
+    /// Background check (never blocks the window): the launcher replaces itself, a newer mod is fetched for Start.
+    /// The list is read even with updates off: its notice and "co-op broken on this build" warning still matter.
+    /// </summary>
     private async Task CheckUpdatesAsync()
     {
         var exe = Updater.SelfExe();
         if (exe != null) _ = Updater.CleanupOldAsync(exe);
-        if (!_s.AutoUpdate) { UpdateNote("Automatic updates are off."); return; }
         if (_checking) return;
         _checking = true;
         try
         {
-            UpdateNote("Checking for updates...");
+            UpdateNote(_s.AutoUpdate ? "Checking for updates..." : "Automatic updates are off.");
             var m = await Updater.FetchManifestAsync();
+            if (m != null)
+            {
+                _manifest = m;
+                ShowNotice(m.Notice);
+                ShowBuildStatus(Bin);
+            }
+            if (!_s.AutoUpdate) { UpdateNote("Automatic updates are off."); return; }
             if (m == null) { UpdateNote("Couldn't check for updates right now."); return; }
             var notes = new List<string>();
             if (m.Launcher is { } l && l.Version > Updater.OwnVersion())

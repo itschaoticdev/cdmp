@@ -212,6 +212,31 @@ Check(Updater.Three(new Version(0, 6, 4, 0)) == new Version(0, 6, 4), "assembly 
           && me.Sha256 == sha && m.Launcher?.Version == new Version(0, 6, 5), "manifest parsed, unknown kinds ignored");
 }
 Check(UpdateManifest.Parse(System.Text.Encoding.ASCII.GetBytes("cdmp-update 1\n")) is { Launcher: null } em && em.Mods.Count == 0, "empty manifest");
+{
+    // Notice and per-build status lines (publish_update.py --notice / --status).
+    var sha = new string('a', 64);
+    var old = $"cdmp-update 1\nmod 0.4.6 6B07E5E9 {sha} 4446208 https://x/m.asi\nlauncher 0.6.5 {sha} 100 https://x/l.exe\n";
+    var withNew = old.Replace("launcher ", "notice warn Game patch 1.0.0.4000 is out: co-op is off until the mod catches up.\n"
+        + "status 6B07E5E9 off Broken since the 12-01 patch;  fix coming\nstatus 6AE58024 ok\nlauncher ");
+    var mo = UpdateManifest.Parse(System.Text.Encoding.ASCII.GetBytes(old))!;
+    var mn = UpdateManifest.Parse(System.Text.Encoding.ASCII.GetBytes(withNew));
+    // What older launchers read (they skip unknown kinds) is unchanged by the new lines.
+    Check(mn != null && mn.Mods.Count == 1 && mn.Mods[0x6B07E5E9] == mo.Mods[0x6B07E5E9] && mn.Launcher == mo.Launcher, "mod/launcher lines unchanged by notice/status");
+    Check(mo.Notice == null && mo.Statuses.Count == 0, "no notice in an old list");
+    Check(mn?.Notice is { Warn: true } nt && nt.Text == "Game patch 1.0.0.4000 is out: co-op is off until the mod catches up.", "warn notice, text to end of line");
+    Check(mn != null && mn.Statuses.TryGetValue(0x6B07E5E9, out var s1) && s1.Off && s1.Text == "Broken since the 12-01 patch;  fix coming", "off status with its text");
+    Check(mn != null && mn.Statuses.TryGetValue(0x6AE58024, out var s2) && !s2.Off && s2.Text == "", "ok status without text");
+    Check(UpdateManifest.Parse(System.Text.Encoding.ASCII.GetBytes("cdmp-update 1\nnotice info Hello\r\n"))?.Notice is { Warn: false, Text: "Hello" }, "info notice, CR trimmed");
+    // Malformed ones are skipped, never the whole list (updates must keep working).
+    foreach (var bad in new[] { "notice loud Hello", "notice warn ", "notice warn " + new string('x', 301), "notice warn tab\there",
+                                "status 6b07e5e9 off x", "status 6B07E5E9 broken x", "status 6B07E5 off x", "status 6B07E5E9 off bell\a" })
+    {
+        var p = UpdateManifest.Parse(System.Text.Encoding.ASCII.GetBytes(old + bad + "\n"));
+        Check(p != null && p.Mods.Count == 1 && p.Notice == null && p.Statuses.Count == 0, $"bad line skipped, list kept: {bad[..Math.Min(bad.Length, 30)]}");
+    }
+    Check(UpdateManifest.Parse(System.Text.Encoding.ASCII.GetBytes(old + "notice info " + new string('x', 300) + "\n"))?.Notice?.Text.Length == 300, "300-char notice kept");
+    Check(UpdateManifest.Parse(System.Text.Encoding.UTF8.GetBytes(old + "notice info café\n")) == null, "non-ASCII list still refused");
+}
 foreach (var bad in new[] { "cdmp-update 2\n", "cdmp-update 1\nmod 0.4.6 6b07e5e9 " + new string('a', 64) + " 1 https://x\n",
                             "cdmp-update 1\nmod 0.4.6 6B07E5E9 " + new string('a', 64) + " 1 http://x\n",
                             "cdmp-update 1\nmod 0.4.6 6B07E5E9 " + new string('A', 64) + " 1 https://x\n",

@@ -17,6 +17,9 @@ internal static class Theme
     public static readonly Color AccentHover = Color.FromArgb(0xB5, 0x24, 0x28);
     public static readonly Color Good = Color.FromArgb(0x7F, 0xA8, 0x6A);
     public static readonly Color Bad = Color.FromArgb(0xD0, 0x5A, 0x4E);
+    // Amber for warnings that are not errors (the developer's warn notice); its own dark ground keeps it readable.
+    public static readonly Color Warn = Color.FromArgb(0xE0, 0xB0, 0x55);
+    public static readonly Color WarnGround = Color.FromArgb(0x33, 0x29, 0x14);
 
     public static readonly Font Body = new("Segoe UI", 9.5f);
     public static readonly Font Small = new("Segoe UI", 8f);
