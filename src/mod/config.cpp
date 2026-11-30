@@ -27,6 +27,9 @@ constexpr wchar_t kDefaultIni[] =
     L"peer_host=127.0.0.1\r\n"
     L"peer_port=37015\r\n"
     L"send_rate_hz=20\r\n"
+    L"; Host: players to refuse, in a text file next to this one (one SteamID64 or player name\r\n"
+    L"; per line, # comments), e.g. ban_list=cdmp_bans.txt. Empty = off.\r\n"
+    L"ban_list=\r\n"
     L"\r\n"
     L"[steam]\r\n"
     L"; Guest: the host's SteamID64 (empty = the only friend playing Crimson Desert)\r\n"
@@ -39,6 +42,10 @@ constexpr wchar_t kDefaultIni[] =
     L"; Host: leave empty and a room code is made (written in cdmp.log); give it to your friend.\r\n"
     L"; Guest: the host's room code.\r\n"
     L"room=\r\n"
+    L"; Host: 1 lists your room (code, name, players) on the public room list, so anyone can join. 0 = private.\r\n"
+    L"public=0\r\n"
+    L"; The name shown in that list (empty = your player name)\r\n"
+    L"public_name=\r\n"
     L"\r\n"
     L"[overlay]\r\n"
     L"; 0 turns off the in-game overlay completely (no graphics hooks)\r\n"
@@ -114,6 +121,39 @@ float read_float(const std::wstring& path, const wchar_t* section, const wchar_t
     return end != s.c_str() && std::isfinite(v) && v >= lo && v <= hi ? v : fallback;
 }
 
+// [net] ban_list: a bare file name in the folder of cdmp.ini, read and parsed.
+void load_ban_list(const std::wstring& ini_path, Config& c) {
+    const std::wstring name = read_string(ini_path, L"net", L"ban_list", "");
+    c.ban_list_file = narrow(name);
+    if (name.empty()) return;
+    if (name.find_first_of(L"/\\:") != std::wstring::npos || name.find(L"..") != std::wstring::npos) {
+        c.ban_list_note = "[net] ban_list must be a file name next to cdmp.ini, not a path; no ban list";
+        return;
+    }
+    const size_t slash = ini_path.find_last_of(L"\\/");
+    const std::wstring path = (slash == std::wstring::npos ? std::wstring() : ini_path.substr(0, slash + 1)) + name;
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        c.ban_list_note = "ban list " + c.ban_list_file + " not found next to cdmp.ini; no ban list";
+        return;
+    }
+    std::string text(256 * 1024, '\0');
+    DWORD got = 0;
+    const bool ok = ReadFile(h, text.data(), static_cast<DWORD>(text.size()), &got, nullptr) != 0;
+    CloseHandle(h);
+    if (!ok) {
+        c.ban_list_note = "ban list " + c.ban_list_file + " could not be read; no ban list";
+        return;
+    }
+    text.resize(got);
+    size_t skipped = 0;
+    c.ban_list = parse_refuse_list(text, &skipped);
+    c.ban_list_note = "ban list " + c.ban_list_file + ": " + std::to_string(c.ban_list.steam_ids.size()) +
+                      " SteamID(s), " + std::to_string(c.ban_list.names.size()) + " name(s)" +
+                      (skipped ? ", " + std::to_string(skipped) + " line(s) skipped" : "");
+}
+
 }  // namespace
 
 Config load_config(const std::wstring& ini_path) {
@@ -142,6 +182,9 @@ Config load_config(const std::wstring& ini_path) {
     c.net_transport_relay = transport == L"relay";
     c.relay_server = narrow(read_string(ini_path, L"relay", L"server", ""));
     c.relay_room = narrow(read_string(ini_path, L"relay", L"room", ""));
+    c.relay_public = read_uint(ini_path, L"relay", L"public", 0) != 0;
+    c.relay_public_name = narrow(read_string(ini_path, L"relay", L"public_name", ""));
+    load_ban_list(ini_path, c);
     c.net_role_host = read_string(ini_path, L"net", L"role", "guest") == L"host";
     c.steam_peer_id = _wcstoui64(read_string(ini_path, L"steam", L"peer_steamid", "").c_str(), nullptr, 10);
     c.steam_channel = static_cast<int>(read_uint(ini_path, L"steam", L"channel", 67));

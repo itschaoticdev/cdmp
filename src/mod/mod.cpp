@@ -18,6 +18,7 @@
 #include "mod/config.h"
 #include "mod/crash_log.h"
 #include "mod/live_log.h"
+#include "mod/room_announce.h"
 #include "mod/updater.h"
 #include "mod/game/game_errors.h"
 #include "mod/game/offsets.h"
@@ -246,6 +247,7 @@ void run_network(const Config& cfg, LocalSource& local) {
             return;
         }
         auto rt = std::make_unique<net::RelayTransport>();
+        // One guest place: this mod shows one other player (more is phase 2).
         if (!rt->open(*relay_ep, code, host)) {
             log::error("Network: cannot open the relay transport: {}", net::UdpSocket::last_error());
             net::cleanup();
@@ -253,6 +255,14 @@ void run_network(const Config& cfg, LocalSource& local) {
         }
         relay = rt.get();
         transport = std::move(rt);
+        if (host && cfg.relay_public) {
+            room_announce::Settings ra;
+            ra.code = code;
+            ra.name = cfg.relay_public_name.empty() ? cfg.player_name : cfg.relay_public_name;
+            ra.version = CDMP_VERSION;
+            ra.max_players = 1 + relay->max_guests();
+            room_announce::start(ra);
+        }
         // There is only one other player in a room: the guest knows whom to
         // talk to; the host still locks on at the first Hello.
         if (!host) peer = net::PeerAddr::relay();
@@ -294,6 +304,12 @@ void run_network(const Config& cfg, LocalSource& local) {
         },
         [](const std::string& text) { log::info("Session: {}", text); },
         host ? ClientSession::Role::Responder : ClientSession::Role::Initiator);
+    if (!cfg.ban_list_note.empty()) {
+        log::info("Network: {}{}", cfg.ban_list_note, host ? "" : " (only a host uses it)");
+    }
+    if (host && !cfg.ban_list.empty()) session.set_refuse_list(cfg.ban_list);
+    uint32_t last_busy_reply = 0;  // host: "room full" answers to other players, at most 1/s
+    bool relay_stop_seen = false;
     bool was_connected = false;
     uint32_t peer_since = 0;  // host: when it locked onto its player
     uint32_t last_friend_scan = 0;
@@ -357,8 +373,42 @@ void run_network(const Config& cfg, LocalSource& local) {
                     log::info("Network: player at {} is joining", from.str());
                 }
             }
-            if (peer && from == *peer) session.on_datagram({buf.data(), *n}, now_ms());
+            if (peer && from == *peer) {
+                const uint64_t refused_before = session.stats().refused;
+                session.on_datagram({buf.data(), *n}, now_ms(), from.kind == net::PeerAddr::Kind::Steam ? from.value : 0);
+                if (host && session.stats().refused != refused_before) {
+                    // On the ban list: the Refused went out; free the place for someone else.
+                    log::info("Network: {} is on the ban list; refused", from.str());
+                    if (relay && from.kind == net::PeerAddr::Kind::Relay && from.value != 0 &&
+                        relay->kick(static_cast<uint8_t>(from.value), 10)) {
+                        log::info("Network: removed from the relay room for 10 minutes");
+                    }
+                    peer.reset();
+                    if (steam) steam->set_peer(0);
+                }
+            } else if (host && peer && now_ms() - last_busy_reply >= 1000) {
+                // Someone else says Hello while we have our player: tell them, so
+                // their game waits (and says why) instead of guessing.
+                auto packet = proto::decode({buf.data(), *n});
+                if (packet && packet->version == proto::kVersion &&
+                    std::holds_alternative<proto::Hello>(packet->body)) {
+                    last_busy_reply = now_ms();
+                    transport->send(from, ClientSession::refusal_packet(proto::Reason::RoomFull));
+                }
+            }
         }
+
+        // The relay says the host removed us: the session stops saying Hello
+        // too, and the overlay and the log say why.
+        if (relay && !host && relay->stopped() && !relay_stop_seen) {
+            relay_stop_seen = true;
+            const auto why = relay->last_status() == net::relay::Status::Banned ? proto::Reason::Banned
+                                                                                : proto::Reason::Kicked;
+            log::warn("Network: {}", net::relay::status_text(relay->last_status()));
+            session.stop(why, now_ms());
+        }
+        if (relay && !relay->stopped()) relay_stop_seen = false;
+        if (relay && host && cfg.relay_public) room_announce::update(relay->ready(), 1 + relay->guests());
 
         const uint32_t now = now_ms();
         session.tick(now);
@@ -437,6 +487,7 @@ void run_network(const Config& cfg, LocalSource& local) {
 
     coop.reset();
     session.disconnect(now_ms());
+    room_announce::stop();
     transport.reset();
     net::cleanup();
     log::info("Network stopped");

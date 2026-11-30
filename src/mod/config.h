@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <string>
 
+#include "common/refuse_list.h"
+
 namespace cdmp {
 
 struct Config {
@@ -23,6 +25,17 @@ struct Config {
     bool net_transport_relay = false;
     std::string relay_server;  // host:port of cdmp_relay
     std::string relay_room;    // XXXX-XXXX-XXXX-XXXX
+    // [relay] public=1: a host lists its room (code, name, players) on the
+    // CDMP server's public room list (mod/room_announce.h). Off by default:
+    // anyone who sees the list can join with the code.
+    bool relay_public = false;
+    std::string relay_public_name;  // [relay] public_name (empty = the player name)
+    // [net] ban_list: host only, a file next to cdmp.ini with the players to
+    // refuse (common/refuse_list.h: one SteamID64 or name per line, # comments).
+    // Empty = off (the default).
+    std::string ban_list_file;
+    RefuseList ban_list;
+    std::string ban_list_note;  // what loading it said, for the log ("" = off)
     bool net_role_host = false;
     // [steam] peer_steamid: guest = the host's SteamID64 (0 = the only friend
     // playing); host = accept only this friend (0 = any friend playing).

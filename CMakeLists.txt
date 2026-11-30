@@ -63,6 +63,7 @@ add_library(cdmp_common STATIC
     src/common/relay.cpp
     src/common/relay_transport.cpp
     src/common/refuse_list.cpp
+    src/common/room_list.cpp
     src/common/live_log_format.cpp
     src/common/update_manifest.cpp
 )
@@ -97,6 +98,7 @@ add_library(cdmp_mod SHARED
     src/mod/config.cpp
     src/mod/crash_log.cpp
     src/mod/live_log.cpp
+    src/mod/room_announce.cpp
     src/mod/updater.cpp
     src/mod/game/safe_memory.cpp
     src/mod/game/player_reader.cpp

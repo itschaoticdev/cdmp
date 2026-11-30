@@ -32,6 +32,7 @@
 #include "common/relay.h"
 #include "common/relay_transport.h"
 #include "common/room_code.h"
+#include "common/room_list.h"
 #include "common/update_manifest.h"
 #include "common/udp.h"
 
@@ -1397,6 +1398,7 @@ void test_enemy_zone_machine() {
 #include "relay_tests.inc"
 #include "relay_rooms_tests.inc"
 #include "session_refuse_tests.inc"
+#include "room_list_tests.inc"
 #include "layout_tests.inc"
 #include "load_transform_tests.inc"
 #include "character_no_tests.inc"
@@ -1441,6 +1443,7 @@ int main() {
     test_session_refuse();
     test_session_reasons();
     test_session_silent_drop();
+    test_room_list_body();
     test_enemy_zone_predicate();
     test_enemy_zone_message();
     test_enemy_zone_machine();
