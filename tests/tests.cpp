@@ -1394,6 +1394,7 @@ void test_enemy_zone_machine() {
 }
 
 #include "relay_tests.inc"
+#include "relay_rooms_tests.inc"
 #include "layout_tests.inc"
 #include "load_transform_tests.inc"
 #include "character_no_tests.inc"
@@ -1423,6 +1424,10 @@ int main() {
     test_room_cipher();
     test_relay_core();
     test_relay_transport_loopback();
+    test_relay_siphash();
+    test_relay_rooms();
+    test_relay_mixed_versions();
+    test_relay_transport_rooms();
     test_session_game_data();
     test_clock_mapper();
     test_equip_state();

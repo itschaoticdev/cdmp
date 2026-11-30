@@ -1,6 +1,8 @@
 // cdmp_relay.exe - the relay for transport=relay: players join a room with a
 // room code instead of being Steam friends. It forwards sealed datagrams
-// between the two players of each room and never sees what they say.
+// inside each room (one host and up to 3 guests; 0.4.x clients get the old
+// two-player frames) and never sees what they say. Hosts can kick and ban
+// guests from their room (src/common/relay.h, docs/PHASE1_ROOMS.md).
 //
 //   cdmp_relay [--port 37020] [--loopback] [--quiet]
 //
@@ -58,8 +60,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     SetConsoleCtrlHandler(on_ctrl, TRUE);
-    std::printf("cdmp relay on UDP %u%s (protocol %u)\n", port, loopback ? " (loopback only)" : "",
-                net::relay::kVersion);
+    std::printf("cdmp relay on UDP %u%s (frame versions %u and %u)\n", port, loopback ? " (loopback only)" : "",
+                net::relay::kVersion, net::relay::kVersionRooms);
     std::fflush(stdout);
 
     net::relay::RelayCore core;
@@ -86,9 +88,10 @@ int main(int argc, char** argv) {
             last_report = now;
             last_rooms = core.rooms();
             const auto& st = core.stats();
-            std::printf("rooms %zu  forwarded %llu  dropped %llu  rate-limited %llu\n", core.rooms(),
-                        static_cast<unsigned long long>(st.forwarded), static_cast<unsigned long long>(st.dropped),
-                        static_cast<unsigned long long>(st.rate_limited));
+            std::printf("rooms %zu  forwarded %llu  dropped %llu  rate-limited %llu  kicked %llu  bans %zu\n",
+                        core.rooms(), static_cast<unsigned long long>(st.forwarded),
+                        static_cast<unsigned long long>(st.dropped), static_cast<unsigned long long>(st.rate_limited),
+                        static_cast<unsigned long long>(st.kicked), core.bans());
             std::fflush(stdout);
         }
     }

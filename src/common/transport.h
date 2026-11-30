@@ -19,13 +19,16 @@ namespace cdmp::net {
 struct PeerAddr {
     enum class Kind : uint8_t { None, Udp, Steam, Relay };
     Kind kind = Kind::None;
-    uint64_t value = 0;  // Udp: ip (network order) << 16 | port   Steam: SteamID64   Relay: 0 (the other player in the room)
+    // Udp: ip (network order) << 16 | port   Steam: SteamID64
+    // Relay: 0 = the other side (a guest's host; a host's guests, all of them), 1..3 = one guest's slot
+    uint64_t value = 0;
 
     static PeerAddr udp(const Endpoint& ep) {
         return {Kind::Udp, (static_cast<uint64_t>(ep.ip) << 16) | ep.port};
     }
     static PeerAddr steam(uint64_t steam_id) { return {Kind::Steam, steam_id}; }
     static PeerAddr relay() { return {Kind::Relay, 0}; }
+    static PeerAddr relay_slot(uint8_t slot) { return {Kind::Relay, slot}; }
     Endpoint endpoint() const {
         return {static_cast<uint32_t>(value >> 16), static_cast<uint16_t>(value & 0xFFFF)};
     }
@@ -33,7 +36,7 @@ struct PeerAddr {
     std::string str() const {
         if (kind == Kind::Udp) return "udp:" + endpoint().str();
         if (kind == Kind::Steam) return "steam:" + std::to_string(value);
-        if (kind == Kind::Relay) return "relay:room";
+        if (kind == Kind::Relay) return value ? "relay:slot " + std::to_string(value) : "relay:room";
         return "none";
     }
     bool operator==(const PeerAddr&) const = default;

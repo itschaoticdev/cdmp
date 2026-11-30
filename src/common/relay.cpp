@@ -2,12 +2,23 @@
 
 #include <algorithm>
 #include <cstring>
+#include <random>
 
 namespace cdmp::net::relay {
 
 namespace {
 
 constexpr uint8_t kMagic[3] = {'C', 'D', 'R'};
+
+void put_u64(uint8_t* p, uint64_t v) {
+    for (int i = 0; i < 8; ++i) p[i] = static_cast<uint8_t>(v >> (8 * i));
+}
+uint64_t get_u64(const uint8_t* p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; ++i) v |= static_cast<uint64_t>(p[i]) << (8 * i);
+    return v;
+}
+uint64_t rotl(uint64_t x, int b) { return (x << b) | (x >> (64 - b)); }
 
 }  // namespace
 
@@ -18,24 +29,28 @@ const char* status_text(Status s) {
         case Status::NoHost: return "nobody is hosting this room yet";
         case Status::RoomFull: return "the room is full";
         case Status::Busy: return "the relay is full, try again later";
+        case Status::Kicked: return "the host removed you from this room";
+        case Status::Banned: return "the host banned you from this room for a while";
     }
     return "unknown";
 }
 
 std::optional<Frame> decode(std::span<const uint8_t> bytes) {
     if (bytes.size() < kHeader || bytes.size() > kHeader + kMaxPayload) return std::nullopt;
-    if (std::memcmp(bytes.data(), kMagic, 3) != 0 || bytes[3] != kVersion) return std::nullopt;
+    if (std::memcmp(bytes.data(), kMagic, 3) != 0) return std::nullopt;
+    if (bytes[3] != kVersion && bytes[3] != kVersionRooms) return std::nullopt;
     Frame f;
+    f.version = bytes[3];
     f.type = static_cast<Type>(bytes[4]);
     std::memcpy(f.room.data(), bytes.data() + 5, f.room.size());
     f.body = bytes.subspan(kHeader);
     return f;
 }
 
-std::vector<uint8_t> encode(Type type, const RoomId& room, std::span<const uint8_t> body) {
+std::vector<uint8_t> encode(Type type, const RoomId& room, std::span<const uint8_t> body, uint8_t version) {
     std::vector<uint8_t> out(kHeader + body.size());
     std::memcpy(out.data(), kMagic, 3);
-    out[3] = kVersion;
+    out[3] = version;
     out[4] = static_cast<uint8_t>(type);
     std::memcpy(out.data() + 5, room.data(), room.size());
     if (!body.empty()) std::memcpy(out.data() + kHeader, body.data(), body.size());
@@ -48,6 +63,83 @@ std::vector<uint8_t> encode_join(const RoomId& room, Role role) {
     return encode(Type::Join, room, body);
 }
 
+std::vector<uint8_t> encode_join_v2(const RoomId& room, Role role, uint8_t max_guests, uint64_t token) {
+    std::vector<uint8_t> body(kJoinSize - kHeader, 0);
+    body[0] = static_cast<uint8_t>(role);
+    body[1] = role == Role::Host ? max_guests : 0;
+    put_u64(body.data() + 2, token);
+    return encode(Type::Join, room, body, kVersionRooms);
+}
+
+std::vector<uint8_t> encode_kick(const RoomId& room, uint8_t slot, uint16_t minutes) {
+    const uint8_t body[3] = {slot, static_cast<uint8_t>(minutes), static_cast<uint8_t>(minutes >> 8)};
+    return encode(Type::Kick, room, body, kVersionRooms);
+}
+
+std::optional<JoinAckV2> parse_join_ack_v2(std::span<const uint8_t> body) {
+    if (body.size() < 12) return std::nullopt;
+    JoinAckV2 a;
+    a.status = static_cast<Status>(body[0]);
+    a.slot = body[1];
+    a.mask = body[2];
+    a.max_guests = body[3];
+    a.token = get_u64(body.data() + 4);
+    return a;
+}
+
+std::optional<PeerV2> parse_peer_v2(std::span<const uint8_t> body) {
+    if (body.size() < 3 || body[0] >= kSlots) return std::nullopt;
+    return PeerV2{body[0], body[1] != 0, body[2]};
+}
+
+uint64_t siphash24(uint64_t k0, uint64_t k1, std::span<const uint8_t> data) {
+    uint64_t v0 = 0x736f6d6570736575ULL ^ k0;
+    uint64_t v1 = 0x646f72616e646f6dULL ^ k1;
+    uint64_t v2 = 0x6c7967656e657261ULL ^ k0;
+    uint64_t v3 = 0x7465646279746573ULL ^ k1;
+    auto round = [&] {
+        v0 += v1; v1 = rotl(v1, 13); v1 ^= v0; v0 = rotl(v0, 32);
+        v2 += v3; v3 = rotl(v3, 16); v3 ^= v2;
+        v0 += v3; v3 = rotl(v3, 21); v3 ^= v0;
+        v2 += v1; v1 = rotl(v1, 17); v1 ^= v2; v2 = rotl(v2, 32);
+    };
+    const size_t n = data.size();
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const uint64_t m = get_u64(data.data() + i);
+        v3 ^= m;
+        round();
+        round();
+        v0 ^= m;
+    }
+    uint64_t b = static_cast<uint64_t>(n) << 56;
+    for (size_t j = 0; i + j < n; ++j) b |= static_cast<uint64_t>(data[i + j]) << (8 * j);
+    v3 ^= b;
+    round();
+    round();
+    v0 ^= b;
+    v2 ^= 0xff;
+    round();
+    round();
+    round();
+    round();
+    return v0 ^ v1 ^ v2 ^ v3;
+}
+
+RelayCore::RelayCore() {
+    std::random_device rd;
+    k0_ = (static_cast<uint64_t>(rd()) << 32) | rd();
+    k1_ = (static_cast<uint64_t>(rd()) << 32) | rd();
+}
+
+uint8_t RelayCore::Room::mask() const {
+    uint8_t m = 0;
+    for (size_t i = 0; i < slots.size(); ++i) {
+        if (slots[i].used) m |= static_cast<uint8_t>(1u << i);
+    }
+    return m;
+}
+
 uint64_t RelayCore::key_of(const RoomId& id) {
     uint64_t k;
     std::memcpy(&k, id.data(), sizeof k);
@@ -56,6 +148,28 @@ uint64_t RelayCore::key_of(const RoomId& id) {
 
 uint64_t RelayCore::key_of(const Endpoint& ep) {
     return (static_cast<uint64_t>(ep.ip) << 16) | ep.port;
+}
+
+int RelayCore::slot_of(const Room& room, const Endpoint& ep) {
+    for (int i = 0; i < kSlots; ++i) {
+        if (room.slots[i].used && room.slots[i].ep == ep) return i;
+    }
+    return -1;
+}
+
+uint64_t RelayCore::token_for(const Endpoint& ep, const RoomId& room) const {
+    uint8_t data[8 + 4 + 2];
+    std::memcpy(data, room.data(), 8);
+    std::memcpy(data + 8, &ep.ip, 4);
+    std::memcpy(data + 12, &ep.port, 2);
+    const uint64_t t = siphash24(k0_, k1_, data);
+    return t ? t : 1;  // 0 means "no token yet"
+}
+
+size_t RelayCore::bans() const {
+    size_t n = 0;
+    for (const auto& kv : bans_) n += kv.second.size();
+    return n;
 }
 
 bool RelayCore::allow(const Endpoint& from, uint32_t now_ms) {
@@ -74,6 +188,43 @@ bool RelayCore::allow(const Endpoint& from, uint32_t now_ms) {
     return true;
 }
 
+bool RelayCore::banned(uint64_t room_key, uint32_t ip, uint32_t now_ms) const {
+    auto it = bans_.find(room_key);
+    if (it == bans_.end()) return false;
+    for (const Ban& b : it->second) {
+        if (b.ip == ip && static_cast<int32_t>(b.until_ms - now_ms) > 0) return true;
+    }
+    return false;
+}
+
+void RelayCore::add_ban(uint64_t room_key, uint32_t ip, uint32_t until_ms, uint32_t now_ms) {
+    auto expired = [&](const Ban& b) { return static_cast<int32_t>(b.until_ms - now_ms) <= 0; };
+    if (!bans_.contains(room_key) && bans_.size() >= kMaxRooms) {
+        std::erase_if(bans_, [&](auto& kv) {
+            std::erase_if(kv.second, expired);
+            return kv.second.empty();
+        });
+        if (bans_.size() >= kMaxRooms) return;  // bounded; the kick itself still happened
+    }
+    auto& list = bans_[room_key];
+    std::erase_if(list, expired);
+    for (Ban& b : list) {
+        if (b.ip == ip) {
+            if (static_cast<int32_t>(until_ms - b.until_ms) > 0) b.until_ms = until_ms;
+            return;
+        }
+    }
+    if (list.size() >= kMaxBansPerRoom) {
+        // The one that ends first makes way.
+        auto first = std::min_element(list.begin(), list.end(), [&](const Ban& a, const Ban& b) {
+            return static_cast<int32_t>(a.until_ms - b.until_ms) < 0;
+        });
+        *first = Ban{ip, until_ms};
+        return;
+    }
+    list.push_back({ip, until_ms});
+}
+
 void RelayCore::on_datagram(const Endpoint& from, std::span<const uint8_t> bytes, uint32_t now_ms,
                             std::vector<Out>& out) {
     auto frame = decode(bytes);
@@ -86,126 +237,307 @@ void RelayCore::on_datagram(const Endpoint& from, std::span<const uint8_t> bytes
         return;
     }
     switch (frame->type) {
-        case Type::Join:
+        case Type::Join: {
             if (bytes.size() < kJoinSize || (frame->body[0] != 1 && frame->body[0] != 2)) {
                 ++stats_.dropped;
                 return;
             }
-            join(from, frame->room, static_cast<Role>(frame->body[0]), now_ms, out);
+            JoinReq req;
+            req.role = static_cast<Role>(frame->body[0]);
+            req.version = frame->version;
+            if (req.version == kVersionRooms) {
+                req.max_guests = std::clamp<uint8_t>(frame->body[1], 1, kMaxGuests);
+                req.token = get_u64(frame->body.data() + 2);
+            }
+            join(from, frame->room, req, now_ms, out);
             return;
+        }
         case Type::Leave:
             leave(from, out);
             return;
-        case Type::Data: {
-            auto r = room_of_.find(key_of(from));
-            if (r == room_of_.end() || r->second != key_of(frame->room)) {
-                ++stats_.dropped;  // not in this room: never answered, never forwarded
-                return;
-            }
-            Room& room = rooms_.at(r->second);
-            const bool from_host = room.host.used && room.host.ep == from;
-            Slot& self = from_host ? room.host : room.guest;
-            Slot& other = from_host ? room.guest : room.host;
-            self.last_ms = now_ms;
-            if (!other.used) {
-                ++stats_.dropped;
-                return;
-            }
-            out.push_back({other.ep, encode(Type::Forward, room.id, frame->body)});
-            ++stats_.forwarded;
+        case Type::Data:
+            data(from, *frame, now_ms, out);
             return;
-        }
+        case Type::Kick:
+            if (frame->version == kVersionRooms) {
+                kick(from, *frame, now_ms, out);
+                return;
+            }
+            ++stats_.dropped;
+            return;
         default:
             ++stats_.dropped;
             return;
     }
 }
 
-void RelayCore::set_slot(Room& room, bool host_slot, const Endpoint& ep, uint32_t now_ms) {
-    Slot& self = host_slot ? room.host : room.guest;
-    if (self.used) {
-        room_of_.erase(key_of(self.ep));
-        if (host_slot && --hosted_per_ip_[self.ep.ip] <= 0) hosted_per_ip_.erase(self.ep.ip);
+std::vector<uint8_t> RelayCore::join_ack(const Room* room, const Endpoint& to, const RoomId& id, uint8_t version,
+                                         Role role, Status st, uint8_t slot) const {
+    if (version == kVersion) {
+        // Exactly what a 0.4.x client expects: is "the other player" there?
+        bool peer = false;
+        if (room) peer = role == Role::Host ? room->any_guest() : room->slots[kHostSlot].used;
+        const uint8_t body[2] = {static_cast<uint8_t>(st), static_cast<uint8_t>(peer)};
+        return encode(Type::JoinAck, id, body);
     }
-    self.ep = ep;
-    self.used = true;
-    self.last_ms = now_ms;
-    room_of_[key_of(ep)] = key_of(room.id);
-    if (host_slot) ++hosted_per_ip_[ep.ip];
+    uint8_t body[12];
+    body[0] = static_cast<uint8_t>(st);
+    body[1] = slot;
+    body[2] = room ? room->mask() : 0;
+    body[3] = room ? room->max_guests : 0;
+    put_u64(body + 4, token_for(to, id));
+    return encode(Type::JoinAck, id, body, kVersionRooms);
 }
 
-void RelayCore::join(const Endpoint& from, const RoomId& id, Role role, uint32_t now_ms,
-                     std::vector<Out>& out) {
-    auto reply = [&](Status st, bool peer) {
-        const uint8_t body[2] = {static_cast<uint8_t>(st), static_cast<uint8_t>(peer)};
-        out.push_back({from, encode(Type::JoinAck, id, body)});
-    };
-    const uint64_t key = key_of(id);
-    const bool want_host = role == Role::Host;
+void RelayCore::notify(const Room& room, int slot, bool present, std::vector<Out>& out, bool v2_only) {
+    const uint8_t bit = static_cast<uint8_t>(1u << slot);
+    const uint8_t mask = present ? (room.mask() | bit) : (room.mask() & ~bit);
+    for (int i = 0; i < kSlots; ++i) {
+        const Slot& s = room.slots[i];
+        if (i == slot || !s.used) continue;
+        if (s.version == kVersionRooms) {
+            const uint8_t body[3] = {static_cast<uint8_t>(slot), static_cast<uint8_t>(present), mask};
+            out.push_back({s.ep, encode(Type::Peer, room.id, body, kVersionRooms)});
+        } else if (!v2_only) {
+            // A version-1 host only knows "a guest"; a version-1 guest only the host.
+            uint8_t v;
+            if (i == kHostSlot) v = (mask & 0xFE) != 0;
+            else if (slot == kHostSlot) v = present;
+            else continue;
+            out.push_back({s.ep, encode(Type::Peer, room.id, {&v, 1})});
+        }
+    }
+}
 
-    // One place per endpoint: joining another room, or the other place in
+void RelayCore::set_slot(Room& room, int slot, const Endpoint& ep, const JoinReq& req, uint32_t now_ms) {
+    Slot& s = room.slots[slot];
+    if (s.used) {
+        room_of_.erase(key_of(s.ep));
+        if (slot == kHostSlot && --hosted_per_ip_[s.ep.ip] <= 0) hosted_per_ip_.erase(s.ep.ip);
+    }
+    s.ep = ep;
+    s.used = true;
+    s.last_ms = now_ms;
+    s.version = req.version;
+    s.verified = req.version == kVersionRooms && req.token == token_for(ep, room.id);
+    room_of_[key_of(ep)] = key_of(room.id);
+    if (slot == kHostSlot) ++hosted_per_ip_[ep.ip];
+}
+
+void RelayCore::join(const Endpoint& from, const RoomId& id, const JoinReq& req, uint32_t now_ms,
+                     std::vector<Out>& out) {
+    const uint64_t key = key_of(id);
+    const bool want_host = req.role == Role::Host;
+    auto reply = [&](Status st, int slot, const Room* room) {
+        out.push_back({from, join_ack(room, from, id, req.version, req.role, st,
+                                      slot < 0 ? kNoSlot : static_cast<uint8_t>(slot))});
+    };
+
+    // One place per endpoint: joining another room, or the other role in
     // this one, leaves the old place first.
     if (auto r = room_of_.find(key_of(from)); r != room_of_.end()) {
-        const Room& cur = rooms_.at(r->second);
-        const bool holds_host = cur.host.used && cur.host.ep == from;
+        const bool holds_host = slot_of(rooms_.at(r->second), from) == kHostSlot;
         if (r->second != key || holds_host != want_host) leave(from, out);
     }
 
     auto it = rooms_.find(key);
     if (it == rooms_.end()) {
         if (!want_host) {
-            reply(Status::NoHost, false);
+            reply(Status::NoHost, -1, nullptr);
             return;
         }
         auto hosted = hosted_per_ip_.find(from.ip);
         if (rooms_.size() >= kMaxRooms || (hosted != hosted_per_ip_.end() && hosted->second >= kMaxHostedPerIp)) {
-            reply(Status::Busy, false);
+            reply(Status::Busy, -1, nullptr);
             return;
         }
-        it = rooms_.emplace(key, Room{id, {}, {}}).first;
+        Room fresh;
+        fresh.id = id;
+        it = rooms_.emplace(key, fresh).first;
     }
     Room& room = it->second;
-    Slot& self = want_host ? room.host : room.guest;
-    Slot& other = want_host ? room.guest : room.host;
 
-    if (!want_host && !room.host.used) {
-        reply(Status::NoHost, false);
-        return;
-    }
-    if (self.used && self.ep == from) {
-        self.last_ms = now_ms;  // keep-alive
-        reply(Status::Ok, other.used);
-        return;
-    }
-    if (self.used && now_ms - self.last_ms < kSlotTimeoutMs) {
-        reply(want_host ? Status::RoomTaken : Status::RoomFull, other.used);
-        return;
-    }
-    if (want_host && !self.used) {
-        auto hosted = hosted_per_ip_.find(from.ip);
-        if (hosted != hosted_per_ip_.end() && hosted->second >= kMaxHostedPerIp) {
-            reply(Status::Busy, other.used);
+    if (!want_host) {
+        if (!room.slots[kHostSlot].used) {
+            reply(Status::NoHost, -1, &room);
+            return;
+        }
+        if (banned(key, from.ip, now_ms)) {
+            ++stats_.banned_joins;
+            reply(Status::Banned, -1, &room);
             return;
         }
     }
-    set_slot(room, want_host, from, now_ms);
-    reply(Status::Ok, other.used);
-    if (other.used) {
-        const uint8_t present = 1;
-        out.push_back({other.ep, encode(Type::Peer, id, {&present, 1})});
+
+    if (const int self = slot_of(room, from); self >= 0) {  // keep-alive
+        Slot& s = room.slots[self];
+        s.last_ms = now_ms;
+        if (s.version != req.version) {
+            s.version = req.version;
+            s.verified = false;
+        }
+        if (req.version == kVersionRooms && req.token == token_for(from, id)) s.verified = true;
+        if (self == kHostSlot) room.max_guests = req.version == kVersionRooms ? req.max_guests : 1;
+        reply(Status::Ok, self, &room);
+        return;
+    }
+
+    if (want_host) {
+        Slot& h = room.slots[kHostSlot];
+        if (h.used && now_ms - h.last_ms < kSlotTimeoutMs) {
+            reply(Status::RoomTaken, -1, &room);
+            return;
+        }
+        if (!h.used) {
+            auto hosted = hosted_per_ip_.find(from.ip);
+            if (hosted != hosted_per_ip_.end() && hosted->second >= kMaxHostedPerIp) {
+                reply(Status::Busy, -1, &room);
+                return;
+            }
+        } else {
+            notify(room, kHostSlot, false, out, /*v2_only=*/true);  // the old host is gone
+        }
+        room.max_guests = req.version == kVersionRooms ? req.max_guests : 1;
+        set_slot(room, kHostSlot, from, req, now_ms);
+        reply(Status::Ok, kHostSlot, &room);
+        notify(room, kHostSlot, true, out);
+        return;
+    }
+
+    // A guest: the first free place, else the first one that went quiet.
+    int pick = -1, stale = -1;
+    for (int i = 1; i <= room.max_guests; ++i) {
+        const Slot& s = room.slots[i];
+        if (!s.used) {
+            pick = i;
+            break;
+        }
+        if (stale < 0 && now_ms - s.last_ms >= kSlotTimeoutMs) stale = i;
+    }
+    if (pick < 0) pick = stale;
+    if (pick >= 0 && req.version == kVersion) {
+        // At most one version-1 guest: it cannot prove its address, so it
+        // is the one unverified receiver a broadcast may have.
+        for (int i = 1; i < kSlots; ++i) {
+            const Slot& s = room.slots[i];
+            if (i != pick && s.used && s.version == kVersion && now_ms - s.last_ms < kSlotTimeoutMs) pick = -1;
+        }
+    }
+    if (pick < 0) {
+        reply(Status::RoomFull, -1, &room);
+        return;
+    }
+    if (room.slots[pick].used) notify(room, pick, false, out, /*v2_only=*/true);
+    set_slot(room, pick, from, req, now_ms);
+    reply(Status::Ok, pick, &room);
+    notify(room, pick, true, out);
+}
+
+void RelayCore::data(const Endpoint& from, const Frame& f, uint32_t now_ms, std::vector<Out>& out) {
+    auto r = room_of_.find(key_of(from));
+    if (r == room_of_.end() || r->second != key_of(f.room)) {
+        ++stats_.dropped;  // not in this room: never answered, never forwarded
+        return;
+    }
+    Room& room = rooms_.at(r->second);
+    const int self = slot_of(room, from);
+    if (self < 0) {
+        ++stats_.dropped;
+        return;
+    }
+    room.slots[self].last_ms = now_ms;
+
+    std::span<const uint8_t> sealed = f.body;
+    uint8_t target = 0;
+    if (f.version == kVersionRooms) {
+        if (f.body.empty()) {
+            ++stats_.dropped;
+            return;
+        }
+        target = f.body[0];
+        sealed = f.body.subspan(1);
+    }
+
+    int to[kSlots];
+    int n = 0;
+    if (self == kHostSlot) {
+        if (f.version == kVersion) {
+            // A version-1 host talks to "the guest": the first one.
+            for (int i = 1; i < kSlots && n == 0; ++i) {
+                if (room.slots[i].used) to[n++] = i;
+            }
+        } else if (target >= 1 && target < kSlots) {
+            if (room.slots[target].used) to[n++] = target;
+        } else if (target == kAllGuests) {
+            // Never more than one copy toward an address that has not shown
+            // it receives from us: no amplification toward a spoofed one.
+            bool unverified = false;
+            for (int i = 1; i < kSlots; ++i) {
+                const Slot& s = room.slots[i];
+                if (!s.used) continue;
+                if (s.verified) {
+                    to[n++] = i;
+                } else if (!unverified) {
+                    unverified = true;
+                    to[n++] = i;
+                }
+            }
+        }
+    } else if (target == kHostSlot && room.slots[kHostSlot].used) {
+        to[n++] = kHostSlot;  // guests only talk to the host
+    }
+    if (n == 0) {
+        ++stats_.dropped;
+        return;
+    }
+    for (int k = 0; k < n; ++k) {
+        const Slot& s = room.slots[to[k]];
+        if (s.version == kVersionRooms) {
+            if (sealed.size() + 1 > kMaxPayload) {
+                ++stats_.dropped;
+                continue;
+            }
+            std::vector<uint8_t> body(sealed.size() + 1);
+            body[0] = static_cast<uint8_t>(self);
+            std::memcpy(body.data() + 1, sealed.data(), sealed.size());
+            out.push_back({s.ep, encode(Type::Forward, room.id, body, kVersionRooms)});
+        } else {
+            out.push_back({s.ep, encode(Type::Forward, room.id, sealed)});
+        }
+        ++stats_.forwarded;
     }
 }
 
-void RelayCore::free_slot(Room& room, bool host_slot, std::vector<Out>& out) {
-    Slot& self = host_slot ? room.host : room.guest;
-    Slot& other = host_slot ? room.guest : room.host;
-    room_of_.erase(key_of(self.ep));
-    if (host_slot && --hosted_per_ip_[self.ep.ip] <= 0) hosted_per_ip_.erase(self.ep.ip);
-    self = Slot{};
-    if (other.used) {
-        const uint8_t present = 0;
-        out.push_back({other.ep, encode(Type::Peer, room.id, {&present, 1})});
+void RelayCore::kick(const Endpoint& from, const Frame& f, uint32_t now_ms, std::vector<Out>& out) {
+    auto r = room_of_.find(key_of(from));
+    if (f.body.size() < 3 || r == room_of_.end() || r->second != key_of(f.room)) {
+        ++stats_.dropped;
+        return;
     }
+    Room& room = rooms_.at(r->second);
+    const uint8_t slot = f.body[0];
+    const uint16_t minutes =
+        std::min<uint16_t>(static_cast<uint16_t>(f.body[1] | (f.body[2] << 8)), kMaxBanMinutes);
+    if (slot_of(room, from) != kHostSlot || slot < 1 || slot >= kSlots || !room.slots[slot].used) {
+        ++stats_.dropped;
+        return;
+    }
+    room.slots[kHostSlot].last_ms = now_ms;
+    const Slot victim = room.slots[slot];
+    free_slot(room, slot, out);
+    // Told once, in its own version, so it stops and says why.
+    out.push_back({victim.ep, join_ack(&room, victim.ep, room.id, victim.version, Role::Guest,
+                                       minutes ? Status::Banned : Status::Kicked, kNoSlot)});
+    if (minutes) add_ban(key_of(room.id), victim.ep.ip, now_ms + minutes * 60000u, now_ms);
+    ++stats_.kicked;
+}
+
+void RelayCore::free_slot(Room& room, int slot, std::vector<Out>& out) {
+    Slot& s = room.slots[slot];
+    room_of_.erase(key_of(s.ep));
+    if (slot == kHostSlot && --hosted_per_ip_[s.ep.ip] <= 0) hosted_per_ip_.erase(s.ep.ip);
+    s = Slot{};
+    notify(room, slot, false, out);
 }
 
 void RelayCore::leave(const Endpoint& from, std::vector<Out>& out) {
@@ -213,17 +545,23 @@ void RelayCore::leave(const Endpoint& from, std::vector<Out>& out) {
     if (r == room_of_.end()) return;
     const uint64_t key = r->second;
     Room& room = rooms_.at(key);
-    free_slot(room, room.host.used && room.host.ep == from, out);
-    if (!room.host.used && !room.guest.used) rooms_.erase(key);
+    const int slot = slot_of(room, from);
+    if (slot >= 0) free_slot(room, slot, out);
+    if (room.mask() == 0) rooms_.erase(key);
 }
 
 void RelayCore::expire(uint32_t now_ms, std::vector<Out>& out) {
     for (auto it = rooms_.begin(); it != rooms_.end();) {
         Room& room = it->second;
-        if (room.host.used && now_ms - room.host.last_ms >= kSlotTimeoutMs) free_slot(room, true, out);
-        if (room.guest.used && now_ms - room.guest.last_ms >= kSlotTimeoutMs) free_slot(room, false, out);
-        it = (!room.host.used && !room.guest.used) ? rooms_.erase(it) : std::next(it);
+        for (int i = 0; i < kSlots; ++i) {
+            if (room.slots[i].used && now_ms - room.slots[i].last_ms >= kSlotTimeoutMs) free_slot(room, i, out);
+        }
+        it = room.mask() == 0 ? rooms_.erase(it) : std::next(it);
     }
+    std::erase_if(bans_, [&](auto& kv) {
+        std::erase_if(kv.second, [&](const Ban& b) { return static_cast<int32_t>(b.until_ms - now_ms) <= 0; });
+        return kv.second.empty();
+    });
 }
 
 }  // namespace cdmp::net::relay
