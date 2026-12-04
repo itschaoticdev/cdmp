@@ -52,8 +52,8 @@ internal static class Game
     // The only game build the mod's offsets are for: kPeTimestamp in src/mod/game/offsets.h
     // (launcher.tests checks the two agree). Any other build and the mod switches its game
     // readers off, so co-op silently does nothing - better to say so before launching.
-    public const uint SupportedPeTimestamp = 0x6B07E5E9;
-    public const string SupportedBuild = "1.0.0.3840";
+    public const uint SupportedPeTimestamp = 0x6B0D18E9;
+    public const string SupportedBuild = "1.0.0.3850";
     public const string BuildProblemPrefix = "This Crimson Desert is ";
 
     /// <summary>The PE header TimeDateStamp of the exe, or null if it isn't a readable PE file.</summary>
@@ -75,12 +75,15 @@ internal static class Game
         catch (UnauthorizedAccessException) { return null; }
     }
 
-    /// <summary>Null when the game in bin is the build the mod supports, else what to tell the player.</summary>
-    public static string? BuildProblem(string bin)
+    /// <summary>Null when the game in bin is the build the mod supports, else what to tell the player.
+    /// <paramref name="listed"/>: game builds the signed update list carries a mod for (a game
+    /// patch ported after this launcher was built), so a patch doesn't need a new launcher.</summary>
+    public static string? BuildProblem(string bin, Func<uint, bool>? listed = null)
     {
         var exe = Path.Combine(bin, Exe);
         var ts = PeTimestamp(exe);
         if (ts == SupportedPeTimestamp) return null;
+        if (ts is { } listedTs && listed != null && listed(listedTs)) return null;
         // A patch can keep the file version and still move every offset, so the stamp is always shown.
         var ver = FileVersionInfo.GetVersionInfo(exe).FileVersion?.Trim();
         var stamp = ts is { } t ? $"build stamp 0x{t:X8}" : "unreadable exe";

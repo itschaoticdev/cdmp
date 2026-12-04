@@ -19,7 +19,7 @@
 
 namespace cdmp::net {
 namespace {
-namespace off = game::build_3840;
+namespace off = game::build_3850;
 
 constexpr uint32_t kSendEveryMs = 5000;
 // Below this difference nothing is done: ~2 game minutes, 10 real seconds.

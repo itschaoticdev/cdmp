@@ -27,7 +27,7 @@
 #include "mod/net/troc_sniffer.h"
 
 namespace cdmp::net {
-namespace off = game::build_3840;
+namespace off = game::build_3850;
 namespace {
 
 using Bytes = std::vector<uint8_t>;

@@ -179,7 +179,10 @@ File.WriteAllBytes(gexe, FakePe(0x6B000000));
 var problem = Game.BuildProblem(gdir);
 Check(problem != null && problem.StartsWith(Game.BuildProblemPrefix) && problem.Contains("0x6B000000") && problem.Contains(Game.SupportedBuild),
       "other build is reported with its stamp and the supported version");
+Check(Game.BuildProblem(gdir, pe => pe == 0x6B000000) == null, "a build the update list carries a mod for has no problem");
+Check(Game.BuildProblem(gdir, pe => pe == 0x6B000001) != null, "a build the update list does not carry is still a problem");
 File.WriteAllText(gexe, "stand-in");
+Check(Game.BuildProblem(gdir, _ => true) != null, "an unreadable exe is never taken as listed");
 Check(Game.PeTimestamp(gexe) == null && Game.BuildProblem(gdir) != null, "a non-PE exe is not taken as supported");
 var truncated = FakePe(Game.SupportedPeTimestamp);
 BitConverter.GetBytes(0x7FFFFFF0u).CopyTo(truncated, 0x3C);

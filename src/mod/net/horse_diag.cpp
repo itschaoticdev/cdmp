@@ -15,7 +15,7 @@
 
 namespace cdmp::net {
 namespace {
-namespace off = game::build_3840;
+namespace off = game::build_3850;
 
 constexpr uint32_t kCopyHorse = 0xB010F002;
 
@@ -30,7 +30,7 @@ constexpr Site kCcPost = {0x9B1690, {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0
                                      0x41, 0x56, 0x48, 0x83}, "CC post-update"};
 constexpr Site kRestore = {0x9B5280, {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x20, 0x48, 0x89, 0x50, 0x10, 0x55,
                                       0x56, 0x57, 0x41, 0x54}, "restore actions"};
-constexpr Site kPending = {0x2671390, {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x48, 0x89,
+constexpr Site kPending = {0x2671280, {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x48, 0x89,
                                        0x74, 0x24, 0x20, 0x57}, "pending actions"};
 
 SafetyHookMid g_cc_hook, g_post_hook, g_restore_hook, g_pending_hook;
@@ -232,7 +232,7 @@ void on_pending(safetyhook::Context& ctx) {
     State s;
     s.key = key;
     if (!read_state(ctx.rcx, s)) return;
-    if (s.pending) log_state("PENDING(0x2671390)", s);
+    if (s.pending) log_state("PENDING(0x2671280)", s);
 }
 
 bool hook(const Site& site, SafetyHookMid& out, safetyhook::MidHookFn fn) {

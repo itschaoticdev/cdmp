@@ -222,7 +222,7 @@ public sealed class MainForm : Form
         _gamePath.Text = bin;
         _install.Enabled = true;
         _play.Enabled = true;
-        var problem = Game.BuildProblem(bin);
+        var problem = Game.BuildProblem(bin, Listed);
         if (problem != null) Status(problem, bad: true);
         else if (_status.Text.StartsWith(Game.BuildProblemPrefix)) Status(""); // a supported folder was picked after an old one
         switch (Mod.State(bin))
@@ -296,7 +296,7 @@ public sealed class MainForm : Form
         bool host = _hostMode.Checked;
         string? code = host ? _s.HostCode : RoomCode.Normalize(_joinCode.Text);
         if (code == null) { Status("Enter your friend's code first.", bad: true); return; }
-        if (Game.BuildProblem(bin) is { } problem) { Status(problem, bad: true); return; }
+        if (Game.BuildProblem(bin, Listed) is { } problem) { Status(problem, bad: true); return; }
         if (BuildOff(bin) is { } off)
         {
             var why = off.Length > 0 ? $": {off.TrimEnd('.')}." : ".";
@@ -427,6 +427,9 @@ public sealed class MainForm : Form
     }
 
     /// <summary>The update list's text for this folder's game build if co-op is known broken on it ("" = no text), else null.</summary>
+    // The update list has a mod for this game build: supported even if newer than this launcher.
+    private bool Listed(uint pe) => _manifest != null && _manifest.Mods.ContainsKey(pe);
+
     private string? BuildOff(string bin) =>
         _manifest != null && Game.PeTimestamp(Path.Combine(bin, Game.Exe)) is { } pe
         && _manifest.Statuses.TryGetValue(pe, out var st) && st.Off ? st.Text : null;
@@ -491,6 +494,9 @@ public sealed class MainForm : Form
                 _manifest = m;
                 ShowNotice(m.Notice);
                 ShowBuildStatus(Bin);
+                // A game build only the list knows (patched after this launcher) is fine now.
+                if (Bin is { } b && _status.Text.StartsWith(Game.BuildProblemPrefix) && Game.BuildProblem(b, Listed) == null)
+                    Status("");
             }
             if (!_s.AutoUpdate) { UpdateNote("Automatic updates are off."); return; }
             if (m == null) { UpdateNote("Couldn't check for updates right now."); return; }

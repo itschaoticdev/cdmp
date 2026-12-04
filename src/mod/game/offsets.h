@@ -6,27 +6,29 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace cdmp::game::build_3840 {
+namespace cdmp::game::build_3850 {
 
-// CrimsonDesert.exe 1.0.0.3840 (Steam build 26949954). Ported OFFLINE from 3460 and
+// CrimsonDesert.exe 1.0.0.3850 (Steam build 27031466, depot manifest 2026-11-30). Ported
+// OFFLINE from 3840 (docs/research/port-3850.md: small hotfix, all messages + layouts same).
+// 3840 itself was ported from 3460 and
 // 2976 (docs/research/port-3840.md); struct offsets carried from 3732 (tester-verified).
 // RVAs quoted in comments below are still the 2976 ones from the research.
-inline constexpr uint32_t kPeTimestamp = 0x6B07E5E9;
+inline constexpr uint32_t kPeTimestamp = 0x6B0D18E9;
 inline constexpr uintptr_t kImageBase = 0x140000000;  // fixed, no ASLR
 
 // Static globals (RVAs).
-inline constexpr uintptr_t kWorldSystemSlot = 0x73F0D50;  // -> WorldSystem*
-inline constexpr uintptr_t kChunkOrigin = 0x73DCAF0;      // vec3: world = physics local + this
-inline constexpr uintptr_t kStaticPlayerPos = 0x73FFE08;  // vec3 world pos (cross-check)
+inline constexpr uintptr_t kWorldSystemSlot = 0x73F0CD0;  // -> WorldSystem*
+inline constexpr uintptr_t kChunkOrigin = 0x73DCA70;      // vec3: world = physics local + this
+inline constexpr uintptr_t kStaticPlayerPos = 0x73FFD88;  // vec3 world pos (cross-check)
 // The client's game clock (game_clock.h): exe+0x1416B80 returns, on client
 // threads, [kClientFrameClockMs] + [kClientFrameClockUs] / 1000 (cached per
 // frame; checked live against our Req timestamps); handlers add the server
 // offset [kClientClockBias].
-inline constexpr uintptr_t kClientClock = 0x16C5690;
-inline constexpr uint8_t kClientClockHead[] = {0x80, 0x3D, 0x96, 0x4A, 0xC4, 0x05, 0x00, 0x75, 0x17};
-inline constexpr uintptr_t kClientFrameClockMs = 0x730A170;  // u64
-inline constexpr uintptr_t kClientFrameClockUs = 0x730A178;  // u64
-inline constexpr uintptr_t kClientClockBias = 0x73F0FF8;     // i64, set by ServerTimeInfoAck
+inline constexpr uintptr_t kClientClock = 0x16C5580;
+inline constexpr uint8_t kClientClockHead[] = {0x80, 0x3D, 0x26, 0x4B, 0xC4, 0x05, 0x00, 0x75, 0x17};
+inline constexpr uintptr_t kClientFrameClockMs = 0x730A0F0;  // u64
+inline constexpr uintptr_t kClientFrameClockUs = 0x730A0F8;  // u64
+inline constexpr uintptr_t kClientClockBias = 0x73F0F78;     // i64, set by ServerTimeInfoAck
 // The client's copy of the time of day, pa::FieldTime (32 bytes; field_time.h,
 // hora-del-dia.md section 8). The server's copy is at +0x20 (0x6EA39B8).
 // Ported offline 11-09 (cd_port.py, 4/4 RIP-xref votes; server copy agrees).
@@ -35,13 +37,13 @@ inline constexpr uint16_t kOpSetFieldTimeReq = 2704;  // FieldTime(31) | u8 flag
 inline constexpr uint16_t kOpSetFieldTimeAck = 2142;  // u32 key | FieldTime(31)
 
 // vtables (RVAs), used to validate every hop of the chain.
-inline constexpr uintptr_t kVtClientActorManager = 0x5B56000;
-inline constexpr uintptr_t kVtControlledActor = 0x5B237D0;  // ClientChildOnlyInGameActor
-inline constexpr uintptr_t kVtCharacterControl = 0x5B54DA0;
-inline constexpr uintptr_t kVtStatusComponent = 0x5B2C230;
+inline constexpr uintptr_t kVtClientActorManager = 0x5B55FF0;
+inline constexpr uintptr_t kVtControlledActor = 0x5B237C0;  // ClientChildOnlyInGameActor
+inline constexpr uintptr_t kVtCharacterControl = 0x5B54D90;
+inline constexpr uintptr_t kVtStatusComponent = 0x5B2C220;
 // No RTTI: ported by constructor `lea` refs (2/2 votes, same 3-slot shape as
 // 2976). Verified in game 11-25 (tester log: runtime search hit this vtable).
-inline constexpr uintptr_t kVtPhysicsObject = 0x62DC470;
+inline constexpr uintptr_t kVtPhysicsObject = 0x62DC3F0;
 
 // WorldSystem
 inline constexpr uint32_t kWorldSystem_ActorManager = 0x30;
@@ -80,8 +82,8 @@ inline constexpr uint64_t kStatId_Stamina = 25;  // 2976: id 22, drains while sp
 inline constexpr uint32_t kMaxStatEntries = 64;  // sanity bound
 
 // Camera (CrimsonDesertTelemetry layout; vtable and sentinel checked live).
-inline constexpr uintptr_t kCameraSlot = 0x730A338;
-inline constexpr uintptr_t kVtCamera = 0x62FBAD8;
+inline constexpr uintptr_t kCameraSlot = 0x730A2B8;
+inline constexpr uintptr_t kVtCamera = 0x62FBCF8;
 // 3732: 0x430 (was 0x428), from a tester's "Camera: block found at" line.
 inline constexpr uint32_t kCamera_Block = 0x430;
 inline constexpr uint32_t kCameraBlock_Position = 0x80;
@@ -195,8 +197,8 @@ inline constexpr uint8_t kPinShapeCount = 14, kPinColourCount = 15;
 // actor. Icon keys come from a table of u16 at [[[[exe+root]]+8]+0x270].
 inline constexpr uintptr_t kMinimapIconDecide = 0xB6DE40;
 inline constexpr uint8_t kMinimapIconDecideHead[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18, 0x55};
-inline constexpr uintptr_t kMinimapIconRoot = 0x73F10E8;
-inline constexpr uintptr_t kMinimapIconRootAlt = 0x73F10F0;  // used under a TLS flag
+inline constexpr uintptr_t kMinimapIconRoot = 0x73F1068;
+inline constexpr uintptr_t kMinimapIconRootAlt = 0x73F1070;  // used under a TLS flag
 inline constexpr int kMinimapIconPlayerArrow = 0x126;       // the local player's arrow
 inline constexpr int kMinimapIconCompanion = 0x100;         // a mercenary in our clan
 inline constexpr int kMinimapIconOutlinedArrow = 0x124;     // key 23, the co-op default
@@ -208,7 +210,7 @@ inline constexpr uint32_t kActor_Key = 0x60;                 // u32 actor key
 // so its arguments tell us the item ids, which no packet to our own client
 // carries. rcx = server actor (u32 key at +0x60), r8 = u32* serial,
 // r9 = vector {item* data, u32 count at +8}, items {u32 itemKey, u16 slot, pad} (8 B).
-inline constexpr uintptr_t kServerOtherEquipWriter = 0x2E1D4A0;
+inline constexpr uintptr_t kServerOtherEquipWriter = 0x2E1D3B0;
 inline constexpr uint8_t kServerOtherEquipWriterHead[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x4C, 0x89, 0x4C,
                                                           0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x55};
 inline constexpr uint32_t kServerActor_Key = 0x60;
@@ -265,7 +267,7 @@ inline constexpr size_t kRemoteCatchSceneId = 0x0E;  // 16 B
 // scene id 16 B. A tree becomes a gimmick (an actor) only near each player,
 // on each PC on its own (interacciones-mundo.md §1.1).
 inline constexpr uint16_t kOpUpdateOnDemandGimmickAck = 2372;
-inline constexpr uintptr_t kServerDockingWriter = 0x2D80830;
+inline constexpr uintptr_t kServerDockingWriter = 0x2D80740;
 inline constexpr uint8_t kServerDockingWriterHead[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x55, 0x56, 0x57,
                                                        0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57};
 // ActorLoadDataAck: Transform at the end (position, rotation quaternion, scale).
@@ -276,7 +278,7 @@ inline constexpr size_t kLoadRotationFromEnd = 142;
 inline constexpr uint32_t kControl_MoveController = 0xC8;  // X = [CC+0xC8]
 inline constexpr uint32_t kMoveController_Method = 0xF0;   // u8 active movement method
 inline constexpr uint32_t kMoveController_WallUp = 0x120;  // WallUpMovementMethod*
-inline constexpr uintptr_t kVtWallUpMovementMethod = 0x5B359B0;
+inline constexpr uintptr_t kVtWallUpMovementMethod = 0x5B359A0;
 inline constexpr uint8_t kMoveMethodWallUp = 5;
 inline constexpr uint32_t kControl_WallData = 0xD8;        // D = [CC+0xD8]
 
@@ -295,7 +297,7 @@ inline constexpr uint8_t kPointClimbEnterHead[] = {0x4C, 0x8B, 0xDC, 0x49, 0x89,
 // which a network-driven horse copy has until its first action: crash at
 // +0x76 reading 0x10. Nothing to advance -> return 0 (as the caller does when
 // the rate is <= 0).
-inline constexpr uintptr_t kActionLayerAdvance = 0x227AB10;
+inline constexpr uintptr_t kActionLayerAdvance = 0x227AA00;
 inline constexpr uint8_t kActionLayerAdvanceHead[] = {0x48, 0x8B, 0xC4, 0x57, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00, 0xC5, 0xF8, 0x29, 0x78, 0xD8};
 // Advances both action layers of a character-control component
 // (rcx = component; +0x08 actor; layers at +0x88 / +0x90, each with the
@@ -305,7 +307,7 @@ inline constexpr uint8_t kActionLayerAdvanceHead[] = {0x48, 0x8B, 0xC4, 0x57, 0x
 // caller's defaults when it is skipped. A layer with a chart and no playback
 // crashes more than one function below it (live test 2026-10-03: exe+0x1F63FE6
 // and exe+0x232D5FF), so the puppet's update is skipped in that state.
-inline constexpr uintptr_t kActionLayersAdvance = 0x2670B90;
+inline constexpr uintptr_t kActionLayersAdvance = 0x2670A80;
 inline constexpr uint8_t kActionLayersAdvanceHead[] = {0x48, 0x8B, 0xC4, 0x41, 0x55, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x68, 0xC5, 0xF8, 0x29, 0x70, 0xC8};
 inline constexpr uint32_t kControl_Layer0 = 0x88;
 inline constexpr uint32_t kLayer_Current = 0x10;  // the layer's current action
@@ -336,4 +338,4 @@ inline constexpr size_t kLoadPositionFromEnd = 154;
 inline constexpr float kLoadingParkHeight = 1000.0f;
 inline constexpr float kLoadingParkRadius = 5.0f;
 
-}  // namespace cdmp::game::build_3840
+}  // namespace cdmp::game::build_3850
