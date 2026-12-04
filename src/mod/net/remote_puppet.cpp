@@ -739,6 +739,8 @@ Bytes g_last_move;              // last Move (Req format, puppet key)
 uint64_t g_last_move_ms = 0;    // steady_ms when it was processed
 uint64_t g_last_move_ts = 0;    // its timestamp (sender clock)
 float g_last_move_pos[3] = {NAN, NAN, NAN};
+Bytes g_last_free_move;         // last Move with no parent (walking): the template for riding ones
+uint64_t g_ride_moves_rebuilt = 0;  // riding Moves sent as walking ones (no horse copy here)
 constexpr uint64_t kMoveSilenceMs = 150;  // real MoveActorReqs come every ~25 ms
 
 // When things go in. Timestamps are moved by the playout delay D (coop
@@ -804,6 +806,46 @@ struct RecentGap {
     float end[3];          // position after the climb-up
 };
 RecentGap g_recent_gap{};
+
+// A riding (parented) Move of the other player becomes their last walking Move
+// placed where they are: position and facing from Path.local (the world
+// transform in a parented 3850 Move, layout check 12-04), else their state
+// position; key and timestamp from the riding Move. Unchanged (flattened later
+// by settle_parent) when there is no walking Move yet or no usable position.
+void rebuild_riding_move(Bytes& riding) {
+    if (g_last_free_move.size() != off::kMoveReqSize || riding.size() != off::kMoveReqSize) return;
+    float pos[3];
+    std::memcpy(pos, riding.data() + 0x4C, 12);
+    if (!sane_pos(riding, 0x4C) || move_parent::near_origin(pos)) {
+        if (!g_remote_world_ms || GetTickCount64() - g_remote_world_ms >= kRemoteWorldFreshMs ||
+            move_parent::near_origin(g_remote_world.data())) {
+            return;
+        }
+        std::memcpy(pos, g_remote_world.data(), 12);
+    }
+    Bytes m = g_last_free_move;
+    std::memcpy(m.data(), riding.data(), 4);  // key
+    std::memcpy(m.data() + 0x04, pos, 12);
+    std::memcpy(m.data() + 0x4C, pos, 12);
+    for (size_t at : {size_t{0x58}, size_t{0x10}}) {
+        if (sane_quat(riding, at)) {
+            std::memcpy(m.data() + 0x10, riding.data() + at, 16);
+            std::memcpy(m.data() + 0x58, riding.data() + at, 16);
+            break;
+        }
+    }
+    const float one[3] = {1.0f, 1.0f, 1.0f};
+    std::memcpy(m.data() + 0x68, one, sizeof one);
+    std::memset(m.data() + off::kMoveParent, 0xFF, 8);
+    std::memset(m.data() + off::kMoveWorld, 0, off::kMoveWorldLen);
+    std::memcpy(m.data() + off::kMoveTs, riding.data() + off::kMoveTs, 8);
+    if (g_ride_moves_rebuilt++ == 0) {
+        log::info("Puppet: the other player rides 0x{:08X} and there is no horse copy: their Moves go to the copy "
+                  "as their last walking Move at their real position ({:.1f}, {:.1f}, {:.1f})",
+                  u32_at(riding, off::kMoveParent), pos[0], pos[1], pos[2]);
+    }
+    riding = std::move(m);
+}
 
 void fill_gap_before(const Bytes& next, uint64_t delay) {
     if (g_gap_ref_stale.exchange(false)) return;  // reloaded since that Move (5 Oct: 1-7 m jumps)
@@ -1946,24 +1988,38 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
     uint16_t ack_op = 0;
     std::optional<Bytes> ack;
     switch (ev.kind) {
-        case proto::EventKind::Move:
+        case proto::EventKind::Move: {
             if (payload.size() != off::kMoveReqSize) return;
+            // The parent as the sender sent it: riding / carried decisions below
+            // and in StartAction use it, whatever the copy gets.
+            const uint32_t raw_parent = u32_at(payload, off::kMoveParent);
+            if (raw_parent == 0xFFFFFFFFu) {
+                g_last_free_move = payload;
+            } else if (!(raw_parent == kPuppetHorse && g_horse_enabled && horse_copy_present())) {
+                // Riding (or carried) with no horse copy here: flattened riding Moves
+                // still froze the copy (TS+0x3DC 1) at the map origin after every
+                // reload (nasooor141 + 67uli 12-04, 0.5.15: frozen again 20 s after
+                // each reload with only Moves going in). The rest of a riding Move
+                // (method, speed, the bytes after Path.local) is riding state. So the
+                // copy gets their last walking Move moved to where they are now.
+                rebuild_riding_move(payload);
+            }
             fill_gap_before(payload, move_hold);
             g_last_move = payload;
             g_last_move_ms = now;
             std::memcpy(&g_last_move_ts, payload.data() + off::kMoveTs, 8);
             std::memcpy(g_last_move_pos, payload.data() + 0x04, sizeof g_last_move_pos);
-            g_move_parent = u32_at(payload, off::kMoveParent);
+            g_move_parent = raw_parent;
             g_move_parent_ms = now;
             ack_op = off::kOpMoveActorAck;
             ack = move_ack(payload);
-            if (u32_at(payload, off::kMoveParent) == kPuppetHorse) ride_horse(payload, now, move_hold);
+            if (raw_parent == kPuppetHorse) ride_horse(payload, now, move_hold);
             {
                 // Dismounted (parent back to none for a few Moves): unless our
                 // copy really rides our copy of the horse, reload it. Only the
                 // sender's horse counts: other parents (a pulled tree, a carried
                 // animal, a boat) caused reload loops in live test 4.
-                const uint32_t parent = u32_at(payload, off::kMoveParent);
+                const uint32_t parent = raw_parent;
                 const uint32_t horse = g_sender_horse;
                 const bool riding = horse && (parent == kPuppetHorse || parent == horse);
                 if (riding) {
@@ -1988,6 +2044,7 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 }
             }
             break;
+        }
 
         case proto::EventKind::StartAction:
             // Mounting, riding and dismounting are actions relative to the sender's
@@ -2007,11 +2064,18 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 const bool riding = parent == kPuppetHorse || (horse && parent == horse);
                 const bool carried = parent != 0xFFFFFFFFu && parent != 0 && parent == g_move_parent &&
                                      now - g_move_parent_ms < kMoveParentFreshMs;
-                if (!ours && (riding || carried)) {
+                // Mounting and dismounting are not parented: they TARGET the horse
+                // (0.5.15 logs: lower 0x9019B16F / 0x00D286FD, target 0xB0100002,
+                // parent none) and froze the copy the moment the sender mounted.
+                const uint32_t target = u32_at(payload, off::kActionTarget);
+                const bool horse_copy = g_horse_enabled && horse_copy_present();
+                const bool on_horse = (target == kPuppetHorse && !horse_copy) || (horse && target == horse && !horse_copy);
+                if ((!ours && (riding || carried)) || on_horse) {
                     if (g_ride_actions_dropped++ == 0) {
-                        log::info("Puppet: the other player rides or is carried (0x{:08X}); their actions on it are "
-                                  "left out (it is not here), their character moves at their real position",
-                                  parent);
+                        log::info("Puppet: the other player rides or is carried (parent 0x{:08X}, target 0x{:08X}); "
+                                  "their actions on it are left out (it is not here), their character moves at "
+                                  "their real position",
+                                  parent, target);
                     }
                     return;
                 }
