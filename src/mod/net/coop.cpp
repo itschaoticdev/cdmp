@@ -525,9 +525,13 @@ void CoopLink::on_event(const proto::GameEvent& ev, uint32_t now_ms) {
     }
     if (ev.kind == proto::EventKind::EnemyAct || ev.kind == proto::EventKind::EnemyPos) {
         // The other player's enemies: their timestamps are on the same clock
-        // as the other player's own events.
+        // as the other player's own events, but sampled by the mod rather than
+        // stamped ahead by the game: with the same shift they reached the copy
+        // only 50-100 ms before it drew them (the other player's 230-300 ms) and
+        // 12-38% came too late, a snap instead of a glide (karna 12-03 23:51).
+        constexpr int64_t kEnemyLeadMs = 150;
         if (const auto offset = clock_.offset()) {
-            enemy_on_event(ev, *offset + static_cast<int64_t>(delay_ms_), delay_ms_);
+            enemy_on_event(ev, *offset + static_cast<int64_t>(delay_ms_) + kEnemyLeadMs, delay_ms_);
         }
         return;
     }
