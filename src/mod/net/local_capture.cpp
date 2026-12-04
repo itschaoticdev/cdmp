@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -151,6 +152,15 @@ int g_user_loads_logged = 0;           // g_mutex
 
 uint32_t own_key_locked() { return g_player_key ? g_player_key : g_fallback_key.load(); }
 uint32_t g_own_horse = 0;           // copy of g_horse_key for the writer thread
+// Every horse of ours (each kind-5 user load): Rvine 12-04 had four and rode
+// 0xB0100006 while the spawn announced only one, so the other player's 0.5.19
+// filter missed the mount action (target = that horse) and the first riding
+// action (parent = it), which froze the copy at the map origin. Our messages
+// name any of them as the mod's horse key, which every receiver treats as
+// "the sender's horse" (dropped there while it has no horse copy).
+std::vector<uint32_t> g_own_horses;   // g_mutex
+std::vector<uint32_t> g_own_horses_w; // writer-thread copy
+uint64_t g_horse_rewrites = 0;
 // Horse movement: it sends its own Moves only ~1/s, so while nobody rides it
 // we send moves built from its transform in memory (as for the player).
 Bytes g_horse_last_move;            // its last own MoveActorReq (template)
@@ -722,6 +732,10 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
     std::lock_guard lock(g_mutex);
     if (keys::is_class(key, keys::kClassUser) && payload[0x0D] == off::kLoadKindMount) {
         g_horse_key = u32_at(payload, 0x0E);
+        if (std::find(g_own_horses.begin(), g_own_horses.end(), g_horse_key) == g_own_horses.end() &&
+            g_own_horses.size() < 16) {
+            g_own_horses.push_back(g_horse_key);
+        }
         g_horse = std::move(payload);
         log::info("Capture: horse template (horse 0x{:08X}, user 0x{:08X}, {} bytes; we control 0x{:08X})", g_horse_key,
                   key, g_horse.size(), g_controlled_key.load());
@@ -844,6 +858,7 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
         std::lock_guard lock(g_mutex);
         g_own_key = own_key_locked();
         g_own_horse = g_horse_key;
+        g_own_horses_w = g_own_horses;
     }
     const uint32_t key = u32_at(payload, 0);
     if (kind == proto::EventKind::Move && keys::is_class(key, keys::kClassWorld) && key != kPuppetBody &&
@@ -870,6 +885,25 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
     uint64_t ts = 0;
     std::memcpy(&ts, payload.data() + ts_off, 8);
     note_clock(ts, kind == proto::EventKind::Move);
+    {
+        auto horse_field = [&](size_t at) {
+            if (at + 4 > payload.size()) return;
+            const uint32_t v = u32_at(payload, at);
+            if (!v || v == 0xFFFFFFFFu) return;
+            if (std::find(g_own_horses_w.begin(), g_own_horses_w.end(), v) == g_own_horses_w.end()) return;
+            std::memcpy(payload.data() + at, &kPuppetHorse, 4);
+            if (g_horse_rewrites++ == 0) {
+                log::info("Capture: our horse 0x{:08X} is named as the mod's horse in what we send (we have {} horses)",
+                          v, g_own_horses_w.size());
+            }
+        };
+        if (kind == proto::EventKind::Move) horse_field(off::kMoveParent);
+        else if (kind == proto::EventKind::Rotate) horse_field(0x54);
+        else if (kind == proto::EventKind::StartAction) {
+            horse_field(off::kActionParent);
+            horse_field(off::kActionTarget);
+        }
+    }
     if (kind == proto::EventKind::Move) {
         // Layout check for testers' logs: the timestamp must track the game
         // clock, and the u64 fields around it show where it went if not.

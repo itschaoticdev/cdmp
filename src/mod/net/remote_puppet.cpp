@@ -814,6 +814,37 @@ RecentGap g_recent_gap{};
 
 // The other player's latest Move (< kMoveParentFreshMs old) hangs on a parent
 // we show no copy of (a horse with no horse copy, a carrier...).
+// What the sender's Moves have hung on (their mounts, carriers), with when:
+// a later mount of the same one is then left out from its first action,
+// before any parented Move says they ride (chey_ 12-04: Rvine's mount action
+// targeted 0xB0100006, not the announced horse, and froze the copy).
+// The last Moves that went to the copy, for the stuck report: 4 freezes on
+// 0.5.22-0.5.26 came with only rebuilt riding Moves going in (chey_/Rvine
+// 12-04), once at the first one, once 18 s later.
+struct MoveNote { uint64_t at; uint64_t ts; float p[3]; bool rebuilt; };
+std::deque<MoveNote> g_recent_moves;  // under g_recent_actions_mutex
+
+struct SeenMount { uint32_t key; uint64_t ms; };
+std::vector<SeenMount> g_sender_mounts;
+constexpr uint64_t kSeenMountMs = 30 * 60 * 1000;
+
+void note_sender_mount(uint32_t key, uint64_t now) {
+    if (key == 0 || key == 0xFFFFFFFFu || key == kPuppetHorse) return;
+    for (auto& m : g_sender_mounts) {
+        if (m.key == key) { m.ms = now; return; }
+    }
+    if (g_sender_mounts.size() >= 32) g_sender_mounts.erase(g_sender_mounts.begin());
+    g_sender_mounts.push_back({key, now});
+}
+
+bool is_sender_mount(uint32_t key, uint64_t now) {
+    if (key == 0 || key == 0xFFFFFFFFu) return false;
+    for (const auto& m : g_sender_mounts) {
+        if (m.key == key) return now - m.ms < kSeenMountMs;
+    }
+    return false;
+}
+
 bool sender_rides_unshown(uint64_t now) {
     const uint32_t p = g_move_parent;
     if (p == 0xFFFFFFFFu || p == 0 || now - g_move_parent_ms >= kMoveParentFreshMs) return false;
@@ -2053,12 +2084,14 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
     switch (ev.kind) {
         case proto::EventKind::Move: {
             if (payload.size() != off::kMoveReqSize) return;
+            bool rebuilt_move = false;
             // The parent as the sender sent it: riding / carried decisions below
             // and in StartAction use it, whatever the copy gets.
             const uint32_t raw_parent = u32_at(payload, off::kMoveParent);
             if (raw_parent == 0xFFFFFFFFu) {
                 g_last_free_move = payload;
             } else if (!(raw_parent == kPuppetHorse && g_horse_enabled && horse_copy_present())) {
+                rebuilt_move = true;
                 // Riding (or carried) with no horse copy here: flattened riding Moves
                 // still froze the copy (TS+0x3DC 1) at the map origin after every
                 // reload (nasooor141 + 67uli 12-04, 0.5.15: frozen again 20 s after
@@ -2072,8 +2105,16 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
             g_last_move_ms = now;
             std::memcpy(&g_last_move_ts, payload.data() + off::kMoveTs, 8);
             std::memcpy(g_last_move_pos, payload.data() + 0x04, sizeof g_last_move_pos);
+            {
+                MoveNote mn{now, g_last_move_ts, {g_last_move_pos[0], g_last_move_pos[1], g_last_move_pos[2]},
+                            rebuilt_move && u32_at(payload, off::kMoveParent) == 0xFFFFFFFFu};
+                std::lock_guard lock(g_recent_actions_mutex);
+                g_recent_moves.push_back(mn);
+                if (g_recent_moves.size() > 6) g_recent_moves.pop_front();
+            }
             g_move_parent = raw_parent;
             g_move_parent_ms = now;
+            note_sender_mount(raw_parent, now);
             ack_op = off::kOpMoveActorAck;
             ack = move_ack(payload);
             if (raw_parent == kPuppetHorse) ride_horse(payload, now, move_hold);
@@ -2124,7 +2165,7 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 const uint32_t parent = u32_at(payload, off::kActionParent);
                 const uint32_t horse = g_sender_horse;
                 const bool ours = parent == kPuppetHorse && g_horse_enabled && horse_copy_present();
-                const bool riding = parent == kPuppetHorse || (horse && parent == horse);
+                const bool riding = parent == kPuppetHorse || (horse && parent == horse) || is_sender_mount(parent, now);
                 const bool carried = parent != 0xFFFFFFFFu && parent != 0 && parent == g_move_parent &&
                                      now - g_move_parent_ms < kMoveParentFreshMs;
                 // Mounting and dismounting are not parented: they TARGET the horse
@@ -2132,7 +2173,8 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 // parent none) and froze the copy the moment the sender mounted.
                 const uint32_t target = u32_at(payload, off::kActionTarget);
                 const bool horse_copy = g_horse_enabled && horse_copy_present();
-                const bool on_horse = (target == kPuppetHorse && !horse_copy) || (horse && target == horse && !horse_copy);
+                const bool on_horse = (target == kPuppetHorse && !horse_copy) || (horse && target == horse && !horse_copy) ||
+                                      is_sender_mount(target, now);
                 // 0.5.17 (sungwoo 12-04 02:41): still frozen at the origin 4 s after
                 // mounting with the riding Moves rebuilt, the mount action dropped and
                 // no parented Rotate: the rider's own actions have NO parent (riding
@@ -2191,6 +2233,7 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
             if (payload.size() == 176) {
                 const uint32_t rp = u32_at(payload, 0x54);
                 if (rp != 0xFFFFFFFFu && rp != 0 && !(rp == kPuppetHorse && g_horse_enabled && horse_copy_present())) {
+                    note_sender_mount(rp, now);
                     if (g_ride_rotates_dropped++ == 0) {
                         float v[3];
                         std::memcpy(v, payload.data() + 0x14, sizeof v);
@@ -2390,6 +2433,21 @@ void watch_stuck() {
         log::info("Puppet: off its path since {} ms ago (ms clock now {}); their last other events (kind 3 Rotate, "
                   "5 Equip, 6 Docking, 7 Relay): {}",
                   now - off_since, now % 100000, events.empty() ? std::string("none") : events);
+        std::string moves;
+        const MoveNote* prev = nullptr;
+        for (const auto& m : g_recent_moves) {
+            moves += std::format("{}{}: ({:.1f}, {:.1f}, {:.1f}){}", moves.empty() ? "" : " | ", m.at % 100000, m.p[0],
+                                 m.p[1], m.p[2], m.rebuilt ? " rebuilt" : "");
+            if (prev && m.ts > prev->ts) {
+                const float dx = m.p[0] - prev->p[0], dz = m.p[2] - prev->p[2];
+                moves += std::format(" {:.1f} m/s dy {:+.2f}", std::sqrt(dx * dx + dz * dz) * 1000.0f /
+                                                                 static_cast<float>(m.ts - prev->ts),
+                                     m.p[1] - prev->p[1]);
+            }
+            prev = &m;
+        }
+        log::info("Puppet: the last Moves that went to it (ms clock: position, speed from their timestamps): {}",
+                  moves.empty() ? std::string("none") : moves);
     }
     g_reload_request = true;
     last_reload = now;
@@ -3157,13 +3215,20 @@ bool puppet_install_layer_guards() {
                                                             copy_layer_read);
                     if (read) g_layer_read_hook = std::move(*read);
                 }
-                uint8_t s5[sizeof off::kLayerRecordSiteHead];
-                if (game::safe_read(base + off::kLayerRecordSite, s5, sizeof s5) &&
-                    std::memcmp(s5, off::kLayerRecordSiteHead, sizeof s5) == 0) {
+                uint8_t s5[sizeof off::kLayerRecordSiteHead] = {};
+                std::string record_why;  // why it is not guarded (chey_, trist 12-04: 2 of 70 sessions)
+                if (!game::safe_read(base + off::kLayerRecordSite, s5, sizeof s5)) {
+                    record_why = "unreadable";
+                } else if (std::memcmp(s5, off::kLayerRecordSiteHead, sizeof s5) != 0) {
+                    record_why = "other bytes there (another mod or overlay?):";
+                    for (uint8_t c : s5) record_why += std::format(" {:02X}", c);
+                } else {
                     g_layer_record_resume = base + off::kLayerRecordSite + off::kLayerRecordResume;
                     auto rec = safetyhook::MidHook::create(
                         reinterpret_cast<void*>(base + off::kLayerRecordSite + off::kLayerRecordHookAt), layer_record_read);
                     if (rec) g_layer_record_hook = std::move(*rec);
+                    else record_why = std::format("bytes match, hook failed (safetyhook error {})",
+                                                  static_cast<int>(rec.error().type));
                 }
                 uint8_t s6[sizeof off::kLayerPlaySiteHead];
                 if (game::safe_read(base + off::kLayerPlaySite, s6, sizeof s6) &&
@@ -3178,8 +3243,8 @@ bool puppet_install_layer_guards() {
                               off::kLayerPlaySite + off::kLayerPlayHookAt);
                 }
                 if (!g_layer_record_hook) {
-                    log::warn("Puppet: layer record read (exe+0x{:X}) not recognised: not guarded",
-                              off::kLayerRecordSite + off::kLayerRecordHookAt);
+                    log::warn("Puppet: layer record read (exe+0x{:X}) not recognised: not guarded ({})",
+                              off::kLayerRecordSite + off::kLayerRecordHookAt, record_why);
                 }
                 if (!g_layer_read_hook && !g_layer_read_fixed) {
                     log::warn("Puppet: layer read (exe+0x{:X}) not recognised: not guarded", off::kLayerActionRead);
