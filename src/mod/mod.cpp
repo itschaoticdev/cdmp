@@ -741,6 +741,32 @@ void mirror_hotkey_loop(uint32_t delay_ms) {
     net::capture_set_sink({});
 }
 
+// With NVIDIA Streamline (DLSS / frame generation) in the game, the overlay's
+// probe device + swap chain went in at the title screen and Streamline faulted
+// at once on the game's render thread (sl.interposer.dll+0x29D8D reading 0,
+// machiats 12-04 21:56, 86 ms after; the run before installed fine: a race
+// with its start-up). There it waits until the player has been in the world
+// for a few seconds, when Streamline is settled.
+void install_overlay_when_in_world() {
+    constexpr uint64_t kSettledMs = 8000;
+    game::PlayerReader reader;
+    if (reader.init()) {
+        uint64_t since = 0;
+        while (!stop_requested(500)) {
+            const uint64_t now = GetTickCount64();
+            if (!reader.read()) {
+                since = 0;
+                continue;
+            }
+            if (!since) since = now;
+            if (now - since >= kSettledMs) break;
+        }
+        if (stop_requested()) return;
+    }
+    log::info("Overlay: in the world for {} s, installing it now", kSettledMs / 1000);
+    render::install(render::hud_draw);
+}
+
 // Hooks are installed only once the game is fully up: installing the overlay
 // at process start (creating our probe D3D12 device while the game and
 // Streamline initialise theirs) left the game stuck on a black window.
@@ -776,7 +802,17 @@ DWORD WINAPI late_init(LPVOID param) {
         });
         game::game_errors_install();  // drained by the sniffer's writer thread
     }
-    if (init->overlay) render::install(render::hud_draw);
+    if (init->overlay) {
+        if (init->in_game && GetModuleHandleW(L"sl.interposer.dll")) {
+            log::info("Overlay: NVIDIA Streamline (DLSS) is in the game; the overlay goes in once you are in "
+                      "the world (at the title screen it could crash Streamline)");
+            CloseHandle(CreateThread(
+                nullptr, 0, [](LPVOID) -> DWORD { install_overlay_when_in_world(); return 0; }, nullptr, 0,
+                nullptr));
+        } else {
+            render::install(render::hud_draw);
+        }
+    }
     if (init->combat_tests && sniffer_ok) {
         CloseHandle(CreateThread(
             nullptr, 0, [](LPVOID) -> DWORD { combat_test_loop(); return 0; }, nullptr, 0, nullptr));
