@@ -12,6 +12,7 @@
 
 #include "mod/game/offsets.h"
 #include "mod/game/safe_memory.h"
+#include "mod/last_exit.h"
 #include "mod/log.h"
 
 namespace cdmp::game {
@@ -167,6 +168,15 @@ void game_errors_drain() {
         if (sink) {
             const unsigned long long values[4] = {e.value, e.extra[0], e.extra[1], e.extra[2]};
             sink(e.text, values);
+        }
+        // "Terminate 시작." = the game is quitting: it then ends its process
+        // without DLL_PROCESS_DETACH, so the clean exit was never written and
+        // every normal quit read as a crash at the next start (56 of 69 of 12-04).
+        static bool quit_marked = false;
+        if (!quit_marked && std::strncmp(e.text, "Terminate", 9) == 0) {
+            quit_marked = true;
+            last_exit::mark_clean();
+            log::info("Exit: the game is quitting; marked as a clean exit");
         }
         const uintptr_t rva = e.caller >= g_base ? e.caller - g_base : e.caller;
         const std::string id = std::to_string(rva) + "|" + e.text;
