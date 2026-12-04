@@ -79,6 +79,11 @@ void puppet_map_pin_style(uint8_t shape, uint8_t colour);
 // clock offset + delay.
 void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t delay_ms);
 
+// Session thread, on every state of the other player: where they are in the
+// world (their own player reader), the copy's position when a Move's is only
+// relative to something we cannot use (their horse on game 3850).
+void puppet_note_remote_position(const proto::Vec3& pos);
+
 // Event thread, regularly: logs.
 void puppet_tick();
 

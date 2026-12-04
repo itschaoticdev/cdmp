@@ -582,6 +582,7 @@ struct LateInit {
     bool coop;
     float coop_offset_m;
     bool coop_horse;
+    bool coop_horse_wanted;
     bool coop_equip;
     bool coop_damage;
     bool combat_tests;
@@ -834,6 +835,10 @@ DWORD WINAPI late_init(LPVOID param) {
             new std::wstring(init->dir), 0, nullptr));
         // The co-op link sets the puppet offset (it depends on who is connected).
         net::puppet_set_horse_enabled(init->coop_horse);
+        if (init->coop_horse_wanted && !init->coop_horse) {
+            log::info("Co-op: the other player's horse is off on game 3850 (not ported yet; their character "
+                      "rides at their real position). [coop] horse_3850=1 turns it on for testing");
+        }
         net::puppet_set_equip_enabled(init->coop_equip);
         // The mirrored damage and the other player's hits on our enemies'
         // copies would both hurt the same enemy: hits win.
@@ -1014,7 +1019,7 @@ DWORD WINAPI worker(LPVOID) {
                                                       in_game && cfg.dev_clone_hotkeys,
                                                       cfg.dev_mirror_delay_ms, cfg.dev_mirror_offset_m,
                                                       in_game && cfg.coop_enabled, cfg.coop_offset_m,
-                                                      cfg.coop_horse, cfg.coop_equip, cfg.coop_damage,
+                                                      cfg.coop_horse, cfg.coop_horse_wanted, cfg.coop_equip, cfg.coop_damage,
                                                       in_game && cfg.dev_combat_tests, cfg.sniffer_record,
                                                       dir, cfg.coop_minimap_icon, cfg.dev_minimap_cycle,
                                                       in_game && cfg.dev_aggro_test,

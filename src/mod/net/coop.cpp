@@ -234,6 +234,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     if (session_.stats().remote_states != last_remote_states_) {
         last_remote_states_ = session_.stats().remote_states;
         last_remote_ms_ = now_ms;
+        if (const auto& rs = session_.remote_state()) puppet_note_remote_position(rs->pos);
         if (const auto& rs = session_.remote_state();
             rs && delay_.observe_position(rs->pos.x, rs->pos.y, rs->pos.z) && delay_.teleports() <= 50) {
             log::info("Co-op: the other player teleported; playout delay snaps to {} ms", delay_.target());

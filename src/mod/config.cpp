@@ -216,7 +216,12 @@ Config load_config(const std::wstring& ini_path) {
         std::min(read_uint(ini_path, L"coop", L"delay_floor_ms", c.coop_delay_floor_ms), c.coop_delay_ms);
     c.coop_save_backup = read_uint(ini_path, L"coop", L"save_backup", 1) != 0;
     c.coop_offset_m = read_metres(ini_path, L"coop", L"offset_m", c.coop_offset_m);
-    c.coop_horse = read_uint(ini_path, L"coop", L"horse", 0) != 0;
+    // Game 3850: the rider's Moves no longer carry the horse's world transform
+    // where the horse copy reads it, so the horse copy never moved and the
+    // rider stayed on it (or at the map origin) - machiats/laurence 12-04.
+    // Off on this build unless horse_3850=1 (testing); horse=1 alone is ignored.
+    c.coop_horse_wanted = read_uint(ini_path, L"coop", L"horse", 0) != 0;
+    c.coop_horse = c.coop_horse_wanted && read_uint(ini_path, L"coop", L"horse_3850", 0) != 0;
     c.coop_equip = read_uint(ini_path, L"coop", L"equip", 1) != 0;
     c.coop_damage = read_uint(ini_path, L"coop", L"damage", 0) != 0;
     c.coop_map_pin = read_uint(ini_path, L"coop", L"map_pin", 1) != 0;

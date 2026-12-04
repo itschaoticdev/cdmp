@@ -362,6 +362,10 @@ void clear_parent(Bytes& ack, size_t off) {
 // Each copy's last world position that was a real one (unshifted), for
 // move_parent::flatten / fix_origin. Session thread only.
 std::map<uint32_t, std::array<float, 3>> g_last_world;
+// The other player's own latest world position (their state messages, ~20 Hz).
+std::array<float, 3> g_remote_world{};
+uint64_t g_remote_world_ms = 0;
+constexpr uint64_t kRemoteWorldFreshMs = 1500;
 std::atomic<uint64_t> g_parents_flattened{0};
 std::atomic<uint64_t> g_origin_fixed{0};
 uint64_t g_parents_flattened_logged = 0, g_origin_fixed_logged = 0;  // puppet_tick only
@@ -375,6 +379,12 @@ void settle_parent(Bytes& ack, size_t base) {
     std::memcpy(&key, ack.data(), 4);
     auto last = g_last_world.find(key);
     const float* last_good = last != g_last_world.end() ? last->second.data() : nullptr;
+    // The other player's copy: where they really are beats where they last were
+    // (riding, their Moves' position is relative to the horse the whole ride).
+    if ((key == kPuppetPlayer || key == kPuppetBody) && g_remote_world_ms &&
+        GetTickCount64() - g_remote_world_ms < kRemoteWorldFreshMs) {
+        last_good = g_remote_world.data();
+    }
     if (move_parent::has_parent(ack, base)) {
         if (keep_parent(ack, base + move_parent::kParent)) return;
         move_parent::flatten(ack, base, last_good);
@@ -386,6 +396,21 @@ void settle_parent(Bytes& ack, size_t base) {
         if (g_last_world.size() > 4096) g_last_world.clear();
         g_last_world[key] = *p;
     }
+}
+
+void log_parented_move(const Bytes& req) {
+    static uint64_t last = 0;
+    const uint64_t now = GetTickCount64();
+    if (req.size() < move_parent::kEnd || !move_parent::has_parent(req, 0) || now - last < 30000) return;
+    last = now;
+    float w[3], l[3], pw[3];
+    std::memcpy(w, req.data() + move_parent::kWorldPos, 12);
+    std::memcpy(l, req.data() + move_parent::kLocalPos, 12);
+    std::memcpy(pw, req.data() + move_parent::kPathWorld, 12);
+    log::info("Puppet: a parented Move (layout check): parent 0x{:08X} | +04 ({:.2f}, {:.2f}, {:.2f}) | Path.local "
+              "({:.2f}, {:.2f}, {:.2f}) | Path.world ({:.2f}, {:.2f}, {:.2f}) | they are at ({:.1f}, {:.1f}, {:.1f})",
+              u32_at(req, move_parent::kParent), w[0], w[1], w[2], l[0], l[1], l[2], pw[0], pw[1], pw[2],
+              g_remote_world[0], g_remote_world[1], g_remote_world[2]);
 }
 
 // A field that may name another actor (mirror-ack-formats.md): an actor of the
@@ -482,6 +507,7 @@ std::optional<Bytes> move_ack(const Bytes& req) {
     Bytes ack = slice(req, 0, off::kMoveAckSplit);
     ack.push_back(0);
     append(ack, slice(req, off::kMoveAckSplit, off::kMoveHead));
+    log_parented_move(ack);
     settle_parent(ack, 0);  // before the shift: g_last_world is unshifted
     shift_x(ack, 0x04);
     shift_x(ack, 0x4C);
@@ -2192,6 +2218,13 @@ std::string rope_slot_text(uint32_t key) {
 }
 
 }  // namespace
+
+void puppet_note_remote_position(const proto::Vec3& pos) {
+    const float p[3] = {pos.x, pos.y, pos.z};
+    if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) || move_parent::near_origin(p)) return;
+    g_remote_world = {p[0], p[1], p[2]};
+    g_remote_world_ms = GetTickCount64();
+}
 
 void puppet_tick() {
     horse_diag_tick();

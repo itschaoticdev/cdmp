@@ -88,6 +88,7 @@ struct Config {
     // Experimental, off by default: the copy's horse is not created by the
     // client (owned load) or crashes the game (ownerless load); live tests 1-2.
     bool coop_horse = false;       // the other player's horse + mount/dismount fixes
+    bool coop_horse_wanted = false;  // horse=1 in cdmp.ini (off on game 3850 without horse_3850=1)
     // Works since the copy got its own character number (live test 3).
     bool coop_equip = true;        // relay equipment changes
     // Mirrored damage: each world keeps its enemies; hits by the other player
