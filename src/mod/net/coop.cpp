@@ -529,7 +529,7 @@ void CoopLink::on_event(const proto::GameEvent& ev, uint32_t now_ms) {
         // stamped ahead by the game: with the same shift they reached the copy
         // only 50-100 ms before it drew them (the other player's 230-300 ms) and
         // 12-38% came too late, a snap instead of a glide (karna 12-03 23:51).
-        constexpr int64_t kEnemyLeadMs = 150;
+        constexpr int64_t kEnemyLeadMs = 200;  // p5 was -197..-255 ms late; the player copy runs ~250 ahead
         if (const auto offset = clock_.offset()) {
             enemy_on_event(ev, *offset + static_cast<int64_t>(delay_ms_) + kEnemyLeadMs, delay_ms_);
         }

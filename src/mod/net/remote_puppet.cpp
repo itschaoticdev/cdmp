@@ -999,7 +999,9 @@ bool g_layer_read_fixed = false;  // the blank stand-in is in (install_layer_rea
 
 // 0 = leave it to the game; otherwise the key of one of OUR copies the function would
 // fault on (any link of its chain missing, or that layer with no current action).
-uint32_t copy_layer_read_would_fault(uintptr_t x) {
+// chain_only: only a missing link BEFORE the layer (the blank stand-in covers a
+// missing layer or current action, install_layer_read_fix).
+uint32_t copy_layer_read_would_fault(uintptr_t x, bool chain_only = false) {
     __try {
         const auto holder = x ? *reinterpret_cast<const uintptr_t*>(x + 0x60) : 0;
         const auto actor = holder ? *reinterpret_cast<const uintptr_t*>(holder + 0x08) : 0;
@@ -1010,6 +1012,7 @@ uint32_t copy_layer_read_would_fault(uintptr_t x) {
         const auto cc = comps ? *reinterpret_cast<const uintptr_t*>(comps + 0x40) : 0;
         const auto info = cc ? *reinterpret_cast<const uintptr_t*>(cc + 0x30) : 0;
         if (!info) return key;
+        if (chain_only) return 0;
         const uint8_t layer_index = *reinterpret_cast<const uint8_t*>(info + 0x1B);
         const auto layer = *reinterpret_cast<const uintptr_t*>(cc + off::kControl_Layer0 + 8 * layer_index);
         if (!layer || *reinterpret_cast<const uintptr_t*>(layer + off::kLayer_Current) == 0) return key;
@@ -1037,8 +1040,9 @@ void layer_record_read(safetyhook::Context& ctx) {
     ctx.rip = g_layer_record_resume;
 }
 
+bool g_layer_read_fixed_early = false;  // set before the hooks go in
 void copy_layer_read(safetyhook::Context& ctx) {
-    const uint32_t key = copy_layer_read_would_fault(ctx.rcx);
+    const uint32_t key = copy_layer_read_would_fault(ctx.rcx, g_layer_read_fixed_early);
     if (!key) return;
     g_layer_read_skipped_key.store(key, std::memory_order_relaxed);
     g_layer_read_skipped.fetch_add(1, std::memory_order_relaxed);
@@ -2853,13 +2857,12 @@ bool puppet_install_layer_guards() {
                     std::memcmp(s4, off::kLayerActionReadSiteHead, sizeof s4) == 0) {
                     // 0.5.7: a blank stand-in at its two reads; the old whole-function
                     // skip only if those are not where they should be.
-                    if (install_layer_read_fix(base)) {
-                        g_layer_read_fixed = true;
-                    } else {
-                        auto read = safetyhook::MidHook::create(
-                            reinterpret_cast<void*>(base + off::kLayerActionRead), copy_layer_read);
-                        if (read) g_layer_read_hook = std::move(*read);
-                    }
+                    // The entry check stays for a copy with no layer info at all (the
+                    // stand-in starts one link later); with the stand-in in, only then.
+                    g_layer_read_fixed = g_layer_read_fixed_early = install_layer_read_fix(base);
+                    auto read = safetyhook::MidHook::create(reinterpret_cast<void*>(base + off::kLayerActionRead),
+                                                            copy_layer_read);
+                    if (read) g_layer_read_hook = std::move(*read);
                 }
                 uint8_t s5[sizeof off::kLayerRecordSiteHead];
                 if (game::safe_read(base + off::kLayerRecordSite, s5, sizeof s5) &&
@@ -2886,11 +2889,13 @@ bool puppet_install_layer_guards() {
             g_layer_fix1_hook = {};
             g_layer_fix2_hook = {};
             g_layer_read_fixed = false;
+            g_layer_read_fixed_early = false;
             g_layer_record_hook = {};
             return false;
         }
         log::info("Puppet: action-layer crash guard installed (layer read guard {}, record guard {})",
-                  g_layer_read_fixed ? "on, blank stand-in" : g_layer_read_hook ? "on, skip" : "OFF",
+                  g_layer_read_fixed ? (g_layer_read_hook ? "on, blank stand-in + entry check" : "on, blank stand-in")
+                  : g_layer_read_hook ? "on, skip" : "OFF",
                   g_layer_record_hook ? "on" : "OFF");
     }
     return true;
