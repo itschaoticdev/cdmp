@@ -70,7 +70,11 @@ namespace off = game::build_3850;
 enum class Dir : uint8_t { ClientToServer = 1, ServerToClient = 2 };
 
 constexpr size_t kRingBytes = 64ull * 1024 * 1024;
-constexpr uint16_t kMaxCopy = 32768;  // the game's packet buffers are 0x8000 bytes
+// Every packet whole (the size is a u16). It was 32768 ("the game's packet
+// buffers are 0x8000 bytes"), but a packet cut there never reached the capture:
+// a long-played character's load is bigger, so no template, no own moves and no
+// clock (trist report 0009, L all of 12-04: positions updated in neither game).
+constexpr uint16_t kMaxCopy = 0xFFFF;
 constexpr size_t kPreviewBytes = 48;
 
 // One record in the byte ring, followed by `copied` packet bytes. Records are
@@ -439,6 +443,8 @@ struct Writer {
     std::map<uint16_t, uint64_t> window_c2s, window_s2c, total_c2s, total_s2c;
     uint64_t reported_dropped = 0;
     uint64_t packets = 0;
+    int big_logged = 0;
+    uint64_t logged_dropped = 0;  // in cdmp.log, recording or not
 
     void write(const RecordHeader& h, const uint8_t* data) {
         if (!t0_us) t0_us = h.t_us;
@@ -449,6 +455,11 @@ struct Writer {
         const bool c2s = h.dir == Dir::ClientToServer;
         (c2s ? window_c2s : window_s2c)[op]++;
         (c2s ? total_c2s : total_s2c)[op]++;
+        if (h.size > 32768 && big_logged < 12) {
+            ++big_logged;
+            log::info("Sniffer: large packet {} {} ({} bytes){}", c2s ? "C>S" : "S>C", name_for(op), h.size,
+                      h.copied == h.size ? "" : ", CUT (please report)");
+        }
         if (!text) {  // not recording: only feed co-op
             if (h.copied == h.size) {
                 if (c2s) capture_observe_c2s(data, h.copied);
@@ -589,6 +600,11 @@ DWORD WINAPI writer_thread(LPVOID p) {
         if (GetTickCount64() - last_stats >= 10000) {
             last_stats = GetTickCount64();
             w.stats(dropped, truncated);
+            // Lost packets skip the capture too (a lost character load = no template).
+            if (dropped != w.logged_dropped) {
+                log::warn("Sniffer: {} packets lost so far (the copy buffer was full); truncated {}", dropped, truncated);
+                w.logged_dropped = dropped;
+            }
         }
         if (WaitForSingleObject(args->stop, 10) == WAIT_OBJECT_0) break;
     }
