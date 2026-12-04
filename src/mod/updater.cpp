@@ -131,7 +131,14 @@ uint32_t game_pe_timestamp() {
     }
 }
 
-// true once a new version is in place (nothing more to do this game session).
+// A version installed earlier this session: cdmp.asi is then that file, not
+// the one loaded (that one is cdmp.asi.old), so a newer one can replace it
+// in place. Checking stopped after the first install, and a player on through
+// several releases (three on 12-04 within 40 minutes) got the newest one only
+// a restart later.
+std::optional<update::Version> g_installed;
+
+// true when checking again could not change anything this game session.
 bool run(bool first) {
     const std::wstring asi = g_settings.asi_path, old_asi = asi + L".old", new_asi = asi + L".new";
     // Last start's swap: the old file is no longer loaded by anyone.
@@ -139,7 +146,7 @@ bool run(bool first) {
         log::info("Update: the previous version's file (cdmp.asi.old) removed");
     }
     DeleteFileW(new_asi.c_str());
-    const auto current = update::parse_version(g_settings.version);
+    const auto current = g_installed ? g_installed : update::parse_version(g_settings.version);
     const uint32_t pe = game_pe_timestamp();
     if (!current || !pe) {
         log::warn("Update: own version or game build unknown; not checking");
@@ -206,12 +213,20 @@ bool run(bool first) {
         DeleteFileW(new_asi.c_str());
         return false;
     }
-    if (!MoveFileExW(asi.c_str(), old_asi.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    if (g_installed) {
+        // cdmp.asi is our earlier download, not loaded: replace it in place.
+        if (!MoveFileExW(new_asi.c_str(), asi.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            log::warn("Update: could not replace the downloaded {} (error {}); it runs next start",
+                      update::to_string(*g_installed), GetLastError());
+            DeleteFileW(new_asi.c_str());
+            return false;
+        }
+    } else if (!MoveFileExW(asi.c_str(), old_asi.c_str(), MOVEFILE_REPLACE_EXISTING)) {
         log::warn("Update: could not move the current cdmp.asi aside (error {}); not installed", GetLastError());
         DeleteFileW(new_asi.c_str());
         return false;
     }
-    if (!MoveFileExW(new_asi.c_str(), asi.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    if (!g_installed && !MoveFileExW(new_asi.c_str(), asi.c_str(), MOVEFILE_REPLACE_EXISTING)) {
         const DWORD err = GetLastError();
         MoveFileExW(old_asi.c_str(), asi.c_str(), MOVEFILE_REPLACE_EXISTING);  // put ours back
         DeleteFileW(new_asi.c_str());
@@ -223,7 +238,8 @@ bool run(bool first) {
               update::to_string(e->version));
     render::hud_notice(render::NoticeSlot::Update,
                        "CDMP " + update::to_string(e->version) + " is downloaded. Restart the game to use it.", false);
-    return true;
+    g_installed = e->version;
+    return false;  // keep looking: a newer one can still replace it this session
 }
 
 DWORD WINAPI thread_main(LPVOID) {
