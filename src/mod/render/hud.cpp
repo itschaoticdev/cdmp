@@ -26,6 +26,32 @@ std::mutex g_mutex;
 HudData g_data;
 HudOptions g_options;
 
+struct Notice {
+    std::string text;
+    bool warn = false;
+    ULONGLONG since = 0;  // GetTickCount64 when set
+};
+Notice g_notices[2];
+
+void text_shadowed(ImDrawList* dl, ImVec2 pos, ImU32 color, const char* text);
+
+// Banner at the top centre of the screen for each notice younger than kNoticeBannerMs.
+void draw_notice_banners(const Notice (&notices)[2], float width) {
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    const ULONGLONG now = GetTickCount64();
+    float y = 14;
+    for (const auto& n : notices) {
+        if (n.text.empty() || now - n.since > kNoticeBannerMs) continue;
+        const std::string line = "CDMP: " + n.text;
+        const ImVec2 size = ImGui::CalcTextSize(line.c_str());
+        const ImVec2 a((width - size.x) / 2 - 12, y), b((width + size.x) / 2 + 12, y + size.y + 10);
+        dl->AddRectFilled(a, b, IM_COL32(15, 15, 15, 215), 4.0f);
+        dl->AddRect(a, b, n.warn ? IM_COL32(240, 170, 60, 255) : IM_COL32(90, 200, 120, 255), 4.0f, 2.0f);
+        text_shadowed(dl, ImVec2(a.x + 12, y + 5), IM_COL32_WHITE, line.c_str());
+        y = b.y + 6;
+    }
+}
+
 void text_shadowed(ImDrawList* dl, ImVec2 pos, ImU32 color, const char* text) {
     dl->AddText(ImVec2(pos.x + 1, pos.y + 1), kShadow, text);
     dl->AddText(pos, color, text);
@@ -68,12 +94,28 @@ void hud_update(HudData data) {
     g_data = std::move(data);
 }
 
+void hud_notice(NoticeSlot slot, std::string text, bool warn) {
+    std::lock_guard lock(g_mutex);
+    auto& n = g_notices[static_cast<int>(slot)];
+    if (n.text == text && n.warn == warn) return;  // same message: keep its banner time
+    n.text = std::move(text);
+    n.warn = warn;
+    n.since = GetTickCount64();
+}
+
 void hud_draw(float width, float height) {
     static bool visible = true;
     static bool f8_was_down = false;
     static game::CameraReader camera;
     static bool camera_init = false;
     static ULONGLONG last_diag = 0;
+
+    Notice notices[2];
+    {
+        std::lock_guard lock(g_mutex);
+        for (int i = 0; i < 2; ++i) notices[i] = g_notices[i];
+    }
+    draw_notice_banners(notices, width);
 
     const bool f8_down = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
     if (f8_down && !f8_was_down) visible = !visible;
@@ -115,6 +157,10 @@ void hud_draw(float width, float height) {
     ImGui::SameLine();
     ImGui::TextDisabled("[F8]");
     const bool en = opt.english;
+    for (const auto& n : notices) {
+        if (n.text.empty()) continue;
+        ImGui::TextColored(n.warn ? ImVec4(1, 0.7f, 0.25f, 1) : ImVec4(0.45f, 0.85f, 0.55f, 1), "%s", n.text.c_str());
+    }
     if (d.connected) {
         ImGui::Text(en ? "Network: connected to '%s' (%.1f ms)" : "Red: conectado a '%s' (%.1f ms)",
                     d.peer_name.c_str(), d.rtt_ms);

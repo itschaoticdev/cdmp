@@ -898,7 +898,12 @@ std::optional<proto::SpawnInfo> capture_spawn_info(const proto::Vec3& pos, const
         const bool close_by = load_transform::read_pos(g_user, g_user_pos_from_end, tp) &&
                           std::hypot(tp[0] - pos.x, tp[2] - pos.z) < kPreWorldTemplateMaxDist;
         const bool waited = g_local_in_world.load() && since && steady_ms() - since >= kPreWorldTemplateAfterMs;
-        if (!(waited && close_by)) {
+        // Far from where it was captured is fine: the other side writes our live position and
+        // facing into the copy (remote_puppet set Transform), and the parked (0, 1000, 0)
+        // default load that crashed hosts on 11-26 never gets here (ignored at capture).
+        // 1.0.0.3850 sends no character load after the loading screen, so a guest who fast
+        // travelled to the host right after loading (elija 12-03) was never sent at all.
+        if (!waited) {
             if (g_waiting_logged_gen != g_generation.load()) {
                 g_waiting_logged_gen = g_generation.load();
                 log::info("Co-op: our character load came during the loading screen; waiting for the next one "
@@ -906,8 +911,8 @@ std::optional<proto::SpawnInfo> capture_spawn_info(const proto::Vec3& pos, const
             }
             return std::nullopt;
         }
-        log::info("Co-op: no new character load after {} s in the world; sending the earlier one",
-                  kPreWorldTemplateAfterMs / 1000);
+        log::info("Co-op: no new character load after {} s in the world; sending the earlier one ({})",
+                  kPreWorldTemplateAfterMs / 1000, close_by ? "captured near here" : "captured elsewhere");
         g_user_in_world = true;
     }
     proto::SpawnInfo info;

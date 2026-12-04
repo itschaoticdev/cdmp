@@ -12,11 +12,15 @@
 #include "common/update_key.h"
 #include "common/update_manifest.h"
 #include "mod/log.h"
+#include "mod/render/hud.h"
 
 namespace cdmp::updater {
 namespace {
 
 constexpr DWORD kStartDelayMs = 20000;
+// While the game runs, look again this often: a fix published mid-session (a game patch
+// day) used to wait for the player's next start, and nobody knew it was there.
+constexpr DWORD kRecheckMs = 30 * 60 * 1000;
 constexpr size_t kMaxManifestBytes = 64 * 1024;
 
 Settings g_settings;
@@ -127,10 +131,11 @@ uint32_t game_pe_timestamp() {
     }
 }
 
-void run() {
+// true once a new version is in place (nothing more to do this game session).
+bool run(bool first) {
     const std::wstring asi = g_settings.asi_path, old_asi = asi + L".old", new_asi = asi + L".new";
     // Last start's swap: the old file is no longer loaded by anyone.
-    if (GetFileAttributesW(old_asi.c_str()) != INVALID_FILE_ATTRIBUTES && DeleteFileW(old_asi.c_str())) {
+    if (first && GetFileAttributesW(old_asi.c_str()) != INVALID_FILE_ATTRIBUTES && DeleteFileW(old_asi.c_str())) {
         log::info("Update: the previous version's file (cdmp.asi.old) removed");
     }
     DeleteFileW(new_asi.c_str());
@@ -138,25 +143,25 @@ void run() {
     const uint32_t pe = game_pe_timestamp();
     if (!current || !pe) {
         log::warn("Update: own version or game build unknown; not checking");
-        return;
+        return true;  // nothing a later look would change
     }
     const std::string bust = "?t=" + std::to_string(static_cast<long long>(std::time(nullptr)));
     std::string manifest, sig_text;
     int status = 0;
     if (!http_get("/update/manifest.txt" + bust, kMaxManifestBytes, manifest, status) ||
         !http_get("/update/manifest.txt.sig" + bust, 4096, sig_text, status)) {
-        log::info("Update: could not check for a new version (HTTP {}); trying again next start", status);
-        return;
+        log::info("Update: could not check for a new version (HTTP {}); trying again in 30 minutes", status);
+        return false;
     }
     const auto sig = update::base64_decode(sig_text);
     if (!sig || !update::verify_signature(update::kPublicKey, manifest, *sig)) {
         log::warn("Update: the update list's signature is not valid; ignored");
-        return;
+        return false;
     }
     const auto m = update::parse_manifest(manifest);
     if (!m) {
         log::warn("Update: the update list could not be read; ignored");
-        return;
+        return false;
     }
     // The developer's notice and this build's status go to the log only: the
     // launcher shows them in its window, and a bug report then carries them.
@@ -167,11 +172,15 @@ void run() {
     if (const auto* st = update::status_for(*m, pe); st && st->off) {
         log::warn("Update: co-op is known not to work on this game build ({:08X}) yet{}{}", pe,
                   st->text.empty() ? "" : ": ", st->text);
+        render::hud_notice(render::NoticeSlot::GameBuild,
+                           "co-op is known not to work on this game version yet" +
+                               (st->text.empty() ? std::string(".") : ": " + st->text),
+                           true);
     }
     const auto e = update::newer_mod(*m, pe, *current);
     if (!e) {
-        log::info("Update: {} is the newest version for game build {:08X}", g_settings.version, pe);
-        return;
+        if (first) log::info("Update: {} is the newest version for game build {:08X}", g_settings.version, pe);
+        return false;
     }
     log::info("Update: version {} is out for this game build; downloading ({} KB)", update::to_string(e->version),
               e->size / 1024);
@@ -179,15 +188,15 @@ void run() {
     if (!http_get(path_of(e->url), static_cast<size_t>(e->size), file, status) || file.size() != e->size) {
         log::warn("Update: download of {} failed (HTTP {}, {} of {} bytes); trying again next start",
                   update::to_string(e->version), status, file.size(), e->size);
-        return;
+        return false;
     }
     if (update::sha256_hex(file.data(), file.size()) != e->sha256) {
         log::warn("Update: the downloaded file does not match the update list (SHA-256); not installed");
-        return;
+        return false;
     }
     if (!write_file(new_asi, file)) {
         log::warn("Update: could not write {} (error {}); not installed", narrow(new_asi), GetLastError());
-        return;
+        return false;
     }
     // The file must say it is the version the list promised: a mislabelled
     // one would be downloaded again at every start (as the launcher checks).
@@ -195,31 +204,37 @@ void run() {
         log::warn("Update: the downloaded file is version {}, not {} as listed; not installed",
                   fv ? update::to_string(*fv) : std::string("unknown"), update::to_string(e->version));
         DeleteFileW(new_asi.c_str());
-        return;
+        return false;
     }
     if (!MoveFileExW(asi.c_str(), old_asi.c_str(), MOVEFILE_REPLACE_EXISTING)) {
         log::warn("Update: could not move the current cdmp.asi aside (error {}); not installed", GetLastError());
         DeleteFileW(new_asi.c_str());
-        return;
+        return false;
     }
     if (!MoveFileExW(new_asi.c_str(), asi.c_str(), MOVEFILE_REPLACE_EXISTING)) {
         const DWORD err = GetLastError();
         MoveFileExW(old_asi.c_str(), asi.c_str(), MOVEFILE_REPLACE_EXISTING);  // put ours back
         DeleteFileW(new_asi.c_str());
         log::warn("Update: could not put the new cdmp.asi in place (error {}); kept {}", err, g_settings.version);
-        return;
+        return false;
     }
     log::info("Update: version {} installed; it runs the next time you start the game "
               "([update] auto=0 in cdmp.ini turns updates off)",
               update::to_string(e->version));
+    render::hud_notice(render::NoticeSlot::Update,
+                       "CDMP " + update::to_string(e->version) + " is downloaded. Restart the game to use it.", false);
+    return true;
 }
 
 DWORD WINAPI thread_main(LPVOID) {
     Sleep(kStartDelayMs);
-    try {
-        run();
-    } catch (...) {
-        log::warn("Update: check failed unexpectedly; trying again next start");
+    for (bool first = true;; first = false) {
+        try {
+            if (run(first)) break;
+        } catch (...) {
+            log::warn("Update: check failed unexpectedly; trying again in 30 minutes");
+        }
+        Sleep(kRecheckMs);
     }
     return 0;
 }

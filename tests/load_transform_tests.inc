@@ -16,6 +16,14 @@ void test_load_transform() {
         const auto f = lt::find(b);
         CHECK(f && f->pos_from_end == 154 && f->known);
     }
+    {   // 1.0.0.3850: 3 bytes more after it (157), a known offset too.
+        std::vector<uint8_t> b(2000, 0x55);
+        put_load_transform(b, b.size() - 157, -11621.6f, 784.2f, 120.0f);
+        const auto f = lt::find(b);
+        CHECK(f && f->pos_from_end == 157 && f->known);
+        float p[3];
+        CHECK(lt::read_pos(b, f->pos_from_end, p) && p[0] == -11621.6f && p[2] == 120.0f);
+    }
     {   // A patch added 20 bytes after it: found by shape.
         std::vector<uint8_t> b(2000, 0x55);
         put_load_transform(b, b.size() - 174, -10644.7f, 618.3f, -3825.0f);

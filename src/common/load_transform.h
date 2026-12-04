@@ -20,7 +20,10 @@
 
 namespace cdmp::load_transform {
 
-inline constexpr size_t kKnownPosFromEnd = 154;  // 1.0.0.2976 .. 3460
+// 1.0.0.3850 added 3 bytes after the player's Transform (karna, Freelance, Joseph and elija
+// all logged 157 on 12-03); 154 held from 2976 to 3840 and is still accepted.
+inline constexpr size_t kKnownPosFromEnd = 157;
+inline constexpr size_t kOlderPosFromEnd = 154;
 inline constexpr size_t kRotFromPos = 12;
 inline constexpr size_t kScaleFromPos = 28;
 inline constexpr size_t kParentFromPos = 40;
@@ -75,8 +78,8 @@ struct Found {
 // else the last Transform in the tail of the payload (one with no parent
 // preferred: the player's own Transform has none unless riding).
 inline std::optional<Found> find(const std::vector<uint8_t>& v) {
-    if (v.size() >= kKnownPosFromEnd && looks_like_transform(v, v.size() - kKnownPosFromEnd)) {
-        return Found{kKnownPosFromEnd, true};
+    for (const size_t known : {kKnownPosFromEnd, kOlderPosFromEnd}) {
+        if (v.size() >= known && looks_like_transform(v, v.size() - known)) return Found{known, true};
     }
     if (v.size() < kTransformSize) return std::nullopt;
     const size_t lo = v.size() > kSearchWindow ? v.size() - kSearchWindow : 0;

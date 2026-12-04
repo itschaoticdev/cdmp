@@ -35,4 +35,12 @@ void hud_configure(const HudOptions& options);
 void hud_update(HudData data);
 void hud_draw(float width, float height);
 
+// Things the player must know that are not network state: the game version is not
+// supported yet (co-op off), or a mod update was downloaded (restart to use it). Shown in
+// colour at the top of the panel, and for the first kNoticeBannerMs as a banner at the top
+// of the screen even while the panel is hidden with F8. Any thread; "" clears the slot.
+enum class NoticeSlot { GameBuild = 0, Update = 1 };
+inline constexpr unsigned kNoticeBannerMs = 120000;
+void hud_notice(NoticeSlot slot, std::string text, bool warn);
+
 }  // namespace cdmp::render

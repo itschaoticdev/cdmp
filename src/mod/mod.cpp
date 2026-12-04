@@ -150,6 +150,15 @@ public:
         } else {
             log::warn("Game reader DISABLED: {}. Only networking will run.",
                       reader_.last_failure());
+            // Before this, an unsupported game patch only showed as a grey "You: ..." line:
+            // players connected and saw nothing, with no idea why.
+            const std::string why = reader_.last_failure();
+            render::hud_notice(render::NoticeSlot::GameBuild,
+                               why.find("unsupported") != std::string::npos
+                                   ? "this game version is not supported by CDMP " CDMP_VERSION
+                                     " yet, so co-op is off. The CDMP update for it installs itself."
+                                   : "CDMP could not read the game (" + why + "), so co-op is off.",
+                               true);
         }
     }
 
