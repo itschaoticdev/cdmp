@@ -753,16 +753,20 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
         g_body.clear();  // a body seen before this user packet belongs to an older load
         log::info("Capture: user template (user 0x{:08X}, player 0x{:08X}, {} bytes, {})", key, actor,
                   g_user.size(), g_user_in_world ? "in the world" : "while loading");
-        if (g_user.size() >= character_no::kFirstAt + character_no::kGap + 8) {
+        if (g_user.size() >= character_no::kFirstAt + 8) {
             // What the other player's copy has to replace (remote_puppet.cpp
             // set_character_no): logged so one sender log shows its layout.
             static uint64_t logged_no = 0;
             const uint64_t a = character_no::rd64(g_user, character_no::kFirstAt);
-            const uint64_t b = character_no::rd64(g_user, character_no::kFirstAt + character_no::kGap);
+            const size_t second = character_no::second_copy(g_user, character_no::kFirstAt, a);
             if (a != logged_no) {
                 logged_no = a;
-                log::info("Capture: character number +0x17=0x{:016X} +0x43=0x{:016X}{}", a, b,
-                          a == character_no::kClassic && b == a ? "" : " (not the usual value, please report this line)");
+                if (second == std::string::npos) {
+                    log::info("Capture: character number +0x17=0x{:016X}, second copy not found (please report this line)", a);
+                } else {
+                    log::info("Capture: character number +0x17=0x{:016X}, second copy at +0x{:X}{}", a, second,
+                              a == character_no::kClassic ? "" : " (not the usual value, please report this line)");
+                }
             }
         }
     } else if (keys::is_class(key, keys::kClassWorld) && g_player_key && g_body.empty() &&

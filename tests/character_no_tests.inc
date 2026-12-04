@@ -1,14 +1,26 @@
 // character_no.h: giving the other player's copy its own character number.
 // Included from tests.cpp inside its anonymous namespace.
 
-// A user record whose number sits at `at` and at+0x2C, and a body that embeds it at 300.
-std::pair<std::vector<uint8_t>, std::vector<uint8_t>> make_char_packets(size_t at, uint64_t no) {
+// A user record whose number sits at `at` and after a name of `name_len`
+// letters (length u32 at at+0x14, second copy at at+0x22+2n), and a body that
+// embeds it at 300. name_len 5 = the old fixed +0x2C.
+std::pair<std::vector<uint8_t>, std::vector<uint8_t>> make_char_packets(size_t at, uint64_t no, uint32_t name_len = 5) {
     std::vector<uint8_t> user(600), body(9000, 0x33);
     for (size_t i = 0; i < user.size(); ++i) user[i] = static_cast<uint8_t>(i * 7 + 1);
     std::memcpy(user.data() + at, &no, 8);
-    std::memcpy(user.data() + at + 0x2C, &no, 8);
+    std::memcpy(user.data() + at + 0x14, &name_len, 4);
+    std::memcpy(user.data() + at + 0x22 + 2 * name_len, &no, 8);
     std::memcpy(body.data() + 300, user.data(), user.size());
     return {user, body};
+}
+
+std::vector<uint8_t> from_hex(const char* h) {
+    std::vector<uint8_t> v;
+    for (size_t i = 0; h[i] && h[i + 1]; i += 2) {
+        auto nib = [](char c) { return static_cast<uint8_t>(c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10); };
+        v.push_back(static_cast<uint8_t>(nib(h[i]) << 4 | nib(h[i + 1])));
+    }
+    return v;
 }
 
 uint64_t at64(const std::vector<uint8_t>& v, size_t at) {
@@ -64,5 +76,36 @@ void test_character_no() {
     {   // Already a copy's number (our own puppet echoed back): refused.
         auto [u, b] = make_char_packets(0x17, cn::kPuppet);
         CHECK(!cn::patch(u, b));
+    }
+    for (uint32_t n : {1u, 3u, 4u, 5u, 12u, 30u}) {   // the second copy follows the name (12-04)
+        auto [u, b] = make_char_packets(0x17, cn::kClassic, n);
+        cn::Found f;
+        const size_t second = 0x17 + 0x22 + 2 * n;
+        CHECK(cn::patch(u, b, &f) && f.user_at == 0x17 && f.second_at == second && f.body_base == 300);
+        CHECK(at64(u, 0x17) == cn::kPuppet && at64(u, second) == cn::kPuppet);
+        CHECK(at64(b, 300 + 0x17) == cn::kPuppet && at64(b, 300 + second) == cn::kPuppet);
+    }
+    {   // The real user record that failed on 0.5.14 (4-letter Arabic name, nasooor141 + 67uli),
+        // with a body that embeds it after other data.
+        std::vector<uint8_t> u = from_hex(
+            "09000001F0109000000000042B0101F010A001F0109000FFFFFFFFFFFFFF7F01F010900100000040420F00"
+            "04000000430644064A06410600000000000000000013FFFFFFFFFFFFFF7F01");
+        u.resize(200, 0x5A);
+        std::vector<uint8_t> b(4000, 0x11);
+        std::memcpy(b.data() + 777, u.data(), u.size());
+        const std::string d = cn::describe(u, b);
+        CHECK(d.find("name length 4, second copy at +0x41") != std::string::npos);
+        cn::Found f;
+        CHECK(cn::patch(u, b, &f) && f.user_at == 0x17 && f.second_at == 0x41 && f.body_base == 777);
+        CHECK(at64(u, 0x41) == cn::kPuppet && at64(b, 777 + 0x41) == cn::kPuppet);
+        CHECK(at64(u, 0x43) != cn::kPuppet);   // the old fixed place is name/padding here: untouched
+    }
+    {   // A wrong name length: falls back to the next place the number occurs.
+        auto [u, b] = make_char_packets(0x17, cn::kClassic, 4);
+        const uint32_t bogus = 0x1000;
+        std::memcpy(u.data() + 0x17 + 0x14, &bogus, 4);
+        std::memcpy(b.data() + 300 + 0x17 + 0x14, &bogus, 4);
+        cn::Found f;
+        CHECK(cn::patch(u, b, &f) && f.second_at == 0x41);
     }
 }

@@ -125,8 +125,11 @@ bool set_character_no(Bytes& user, Bytes& body) {
         return false;
     }
     if (f.user_at != character_no::kFirstAt || f.value != character_no::kClassic) {
-        log::warn("Puppet: character number 0x{:016X} at user +0x{:X} (was 0x7FFFFFFFFFFFFFFF at +0x17). "
-                  "Please report this line.", f.value, f.user_at);
+        log::warn("Puppet: character number 0x{:016X} at user +0x{:X} and +0x{:X} (was 0x7FFFFFFFFFFFFFFF at +0x17). "
+                  "Please report this line.", f.value, f.user_at, f.second_at);
+    } else {
+        static std::atomic<int> told{0};
+        if (told++ < 1) log::info("Puppet: character number at user +0x{:X} and +0x{:X}", f.user_at, f.second_at);
     }
     return true;
 }
