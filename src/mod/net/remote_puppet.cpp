@@ -193,6 +193,11 @@ std::atomic<uint32_t> g_src_player_key{0};  // the sender's own player key
 std::atomic<uint32_t> g_src_horse_key{0};   // the sender's horse key (0 = no horse)
 std::atomic<uint32_t> g_src_user_key{0};    // the sender's user key
 uint64_t g_ride_actions_dropped = 0;  // session thread only
+// What the other player's Moves are attached to right now (their parent, after
+// key rewriting; 0xFFFFFFFF none) and when that was last seen. Session thread.
+uint32_t g_move_parent = 0xFFFFFFFFu;
+uint64_t g_move_parent_ms = 0;
+constexpr uint64_t kMoveParentFreshMs = 3000;
 // The other player's last StartActions as they went to our copy (for the
 // "copy is stuck" line: which action froze it). Session thread writes,
 // puppet_tick reads.
@@ -1945,6 +1950,8 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
             g_last_move_ms = now;
             std::memcpy(&g_last_move_ts, payload.data() + off::kMoveTs, 8);
             std::memcpy(g_last_move_pos, payload.data() + 0x04, sizeof g_last_move_pos);
+            g_move_parent = u32_at(payload, off::kMoveParent);
+            g_move_parent_ms = now;
             ack_op = off::kOpMoveActorAck;
             ack = move_ack(payload);
             if (u32_at(payload, off::kMoveParent) == kPuppetHorse) ride_horse(payload, now, move_hold);
@@ -1986,14 +1993,22 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
             // reloaded every 20 s for the whole ride (machiats 12-04 23:53, 0.5.10,
             // the moment laurence mounted). Left out, the copy follows their real
             // position (flattened Moves) in its last pose.
+            // 0.5.13 logs: laurence has two horses (0xB0100003, 0xB0100005) and rode
+            // the second one, and other mounts/carriers (0xB0100F10, 0xB0101D79)
+            // froze the copy the same way. So: any action attached to what their
+            // Moves are attached to right now, unless it is our horse copy.
             if (payload.size() == off::kActionSize) {
                 const uint32_t parent = u32_at(payload, off::kActionParent);
                 const uint32_t horse = g_sender_horse;
-                if ((parent == kPuppetHorse || (horse && parent == horse)) &&
-                    !(g_horse_enabled && horse_copy_present())) {
+                const bool ours = parent == kPuppetHorse && g_horse_enabled && horse_copy_present();
+                const bool riding = parent == kPuppetHorse || (horse && parent == horse);
+                const bool carried = parent != 0xFFFFFFFFu && parent != 0 && parent == g_move_parent &&
+                                     now - g_move_parent_ms < kMoveParentFreshMs;
+                if (!ours && (riding || carried)) {
                     if (g_ride_actions_dropped++ == 0) {
-                        log::info("Puppet: the other player rides; their riding actions are left out (no horse copy "
-                                  "here), their character moves at their real position");
+                        log::info("Puppet: the other player rides or is carried (0x{:08X}); their actions on it are "
+                                  "left out (it is not here), their character moves at their real position",
+                                  parent);
                     }
                     return;
                 }
