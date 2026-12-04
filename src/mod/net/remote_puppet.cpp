@@ -206,6 +206,9 @@ constexpr uint64_t kMoveParentFreshMs = 3000;
 // puppet_tick reads.
 std::mutex g_recent_actions_mutex;
 std::deque<std::string> g_recent_actions;
+// The other player's last events other than Move/StartAction (Rotate, Relay,
+// Docking, Equip, WallUp) as they went to the copy: printed with "copy is stuck".
+std::deque<std::string> g_recent_events;  // under g_recent_actions_mutex
 constexpr size_t kRecentActions = 8;
 std::atomic<uint32_t> g_sender_horse{0};    // the sender's horse key, even when not loaded here
 bool g_horse_spawned = false;   // a horse copy belongs to this puppet (pending or loaded)
@@ -2034,6 +2037,17 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
         return;
     }
 
+    if (ev.kind != proto::EventKind::Move && ev.kind != proto::EventKind::StartAction) {
+        std::string one = std::format("{}: kind {} {} B", now % 100000, static_cast<int>(ev.kind), payload.size());
+        if (ev.kind == proto::EventKind::Relay && payload.size() >= 2) {
+            one += std::format(" op {}", static_cast<int>(payload[0] | (payload[1] << 8)));
+        } else if (ev.kind == proto::EventKind::Rotate && payload.size() == 176) {
+            one += std::format(" parent 0x{:08X}", u32_at(payload, 0x54));
+        }
+        std::lock_guard lock(g_recent_actions_mutex);
+        g_recent_events.push_back(std::move(one));
+        if (g_recent_events.size() > 12) g_recent_events.pop_front();
+    }
     uint16_t ack_op = 0;
     std::optional<Bytes> ack;
     switch (ev.kind) {
@@ -2371,6 +2385,11 @@ void watch_stuck() {
         for (const auto& one : g_recent_actions) recent += (recent.empty() ? "" : " | ") + one;
         log::info("Puppet: their last actions before it stuck (ms clock: upper old>new, lower, parent, key, "
                   "target): {}", recent.empty() ? std::string("none") : recent);
+        std::string events;
+        for (const auto& one : g_recent_events) events += (events.empty() ? "" : " | ") + one;
+        log::info("Puppet: off its path since {} ms ago (ms clock now {}); their last other events (kind 3 Rotate, "
+                  "5 Equip, 6 Docking, 7 Relay): {}",
+                  now - off_since, now % 100000, events.empty() ? std::string("none") : events);
     }
     g_reload_request = true;
     last_reload = now;

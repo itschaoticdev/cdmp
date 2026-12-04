@@ -90,9 +90,16 @@ std::string transform_sync_diag(uint32_t key) {
     const auto pending = read<uint8_t>(*ts + 0x5B8);
     const auto tick = read<uint64_t>(*ts + 0x18);
     const auto prev = read<uint64_t>(*ts + 0x5C0);
-    return std::format("TS field +28 0x{:04X} frozen +3DC {} pending +5B8 {} tick +18 {} prev-pos ts +5C0 {}",
+    // Other reasons a Move is ignored (broadcast-servidor-movimiento.md §2, TS::CanMove,
+    // server offsets): docked to something (Docking comps+0x170, +0x18) or held
+    // (Catch comps+0x70, +0x28). -1 = component missing.
+    int64_t docked = -1, caught = -1;
+    if (auto dock = read_ptr(*components + 0x170)) docked = static_cast<int64_t>(read<uint64_t>(*dock + 0x18).value_or(0xEE));
+    if (auto c = read_ptr(*components + 0x70)) caught = static_cast<int64_t>(read<uint8_t>(*c + 0x28).value_or(0xEE));
+    return std::format("TS field +28 0x{:04X} frozen +3DC {} pending +5B8 {} tick +18 {} prev-pos ts +5C0 {} | "
+                       "docking+18 0x{:X} catch+28 {}",
                        field.value_or(0xEEEE), frozen.value_or(0xEE), pending.value_or(0xEE),
-                       tick ? static_cast<int64_t>(*tick) : -1, prev ? static_cast<int64_t>(*prev) : -1);
+                       tick ? static_cast<int64_t>(*tick) : -1, prev ? static_cast<int64_t>(*prev) : -1, docked, caught);
 }
 
 std::string interp_diag(uint32_t key) {
