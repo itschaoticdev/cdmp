@@ -148,15 +148,16 @@ Mod.Remove(bin);
 Check(File.ReadAllText(Path.Combine(bin, "winmm.dll")) == "another mod", "foreign loader left alone on remove");
 Directory.Delete(dir, true);
 
-// The embedded asi is the signed one.
+// Code signing is optional (AV/SmartScreen reputation only): updates are trusted through the
+// ECDSA-signed update list, never the certificate. Say whether the embedded asi is signed; don't fail.
 var payloadPath = Path.Combine(Path.GetTempPath(), "cdmp_payload_check.asi");
 File.WriteAllBytes(payloadPath, Mod.Payload("payload.cdmp.asi"));
-// Dev builds are unsigned (signing happens on the hosting box): set CDMP_UNSIGNED=1 to skip.
-if (Environment.GetEnvironmentVariable("CDMP_UNSIGNED") != "1")
+try
 {
     var signed = System.Security.Cryptography.X509Certificates.X509Certificate.CreateFromSignedFile(payloadPath);
-    Check(signed.Subject.Contains("Kodian Anderson"), "payload asi carries the signature");
+    Console.WriteLine($"note: embedded asi is code-signed ({signed.Subject})");
 }
+catch (System.Security.Cryptography.CryptographicException) { Console.WriteLine("note: embedded asi is NOT code-signed (allowed)"); }
 File.Delete(payloadPath);
 
 // Game build check: reads the PE TimeDateStamp of CrimsonDesert.exe.
