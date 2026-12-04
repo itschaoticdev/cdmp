@@ -233,6 +233,7 @@ std::optional<proto::Vec3> report(uint32_t copy) {
                                   (p->z - me->z) * (p->z - me->z))
                       : NAN,
               f.state, f.login, f.s390, f.s394, f.s340, f.ts3dc, game::transform_sync_diag(copy));
+    log::info("Enemy relay: copy 0x{:08X} {}", copy, sniffer_enemy_delivery(copy));
     // Its position buffer, and once in a while the other player's copy's (which
     // moves right) beside it to tell the layout is read right on this build.
     const auto clock = game::client_game_clock_ms();

@@ -27,5 +27,9 @@ bool sniffer_inject_c2s(std::vector<uint8_t> packet);
 // The world is loading (GameLoadingStartReq until 1.5 s after
 // LoadingCompleteAck): nothing of ours goes in either way. Any thread.
 bool sniffer_world_loading();
+// What was delivered to the game for one enemy copy (log fragment): its Move
+// and StartAction Acks, how many while the game knew the actor, and their
+// timestamps against the client's game clock at delivery (first and last).
+std::string sniffer_enemy_delivery(uint32_t key);
 
 }  // namespace cdmp::net

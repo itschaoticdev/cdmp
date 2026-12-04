@@ -13,11 +13,13 @@
 #include <format>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "common/byte_ring.h"
 #include "mod/game/actor_lookup.h"
+#include "mod/game/game_clock.h"
 #include "mod/game/offsets.h"
 #include "mod/game/rtti.h"
 #include "mod/game/safe_memory.h"
@@ -28,6 +30,38 @@
 #include "mod/net/loot_twin.h"
 #include "mod/net/native_suppress.h"
 #include "mod/net/remote_puppet.h"
+
+
+namespace {
+// Enemy copies: what reached the game (sniffer_enemy_delivery).
+struct EnemyDelivery {
+    uint32_t moves = 0, moves_known = 0, actions = 0, actions_known = 0;
+    int64_t first_move_dt = 0, last_move_dt = 0, first_action_dt = 0;  // ts - game clock at delivery
+};
+std::mutex g_enemy_delivery_mutex;
+std::map<uint32_t, EnemyDelivery> g_enemy_delivery;
+
+void note_enemy_delivery(uint32_t key, bool move, const uint8_t* payload, size_t size) {
+    const size_t ts_at = move ? cdmp::game::build_3850::kMoveTs : cdmp::game::build_3850::kActionTs + 1;
+    if (ts_at + 8 > size) return;
+    uint64_t ts;
+    std::memcpy(&ts, payload + ts_at, 8);
+    const auto clock = cdmp::game::client_game_clock_ms();
+    const int64_t dt = clock ? static_cast<int64_t>(ts) - static_cast<int64_t>(*clock) : INT64_MIN;
+    const bool known = cdmp::game::find_actor(key).has_value();
+    std::lock_guard lock(g_enemy_delivery_mutex);
+    if (g_enemy_delivery.size() > 4096) g_enemy_delivery.clear();
+    EnemyDelivery& d = g_enemy_delivery[key];
+    if (move) {
+        if (d.moves++ == 0) d.first_move_dt = dt;
+        d.last_move_dt = dt;
+        if (known) ++d.moves_known;
+    } else {
+        if (d.actions++ == 0) d.first_action_dt = dt;
+        if (known) ++d.actions_known;
+    }
+}
+}  // namespace
 
 namespace cdmp::net {
 namespace {
@@ -293,6 +327,11 @@ void on_recv_packet(safetyhook::Context& ctx) {
         const uint16_t op = static_cast<uint16_t>(pkt[0] | (pkt[1] << 8));
         if (ok) {
             // Movement goes in at ~40 Hz; log only loads and removals.
+            if (op == off::kOpMoveActorAck && pkt.size() >= 9) {
+                uint32_t key = 0;
+                std::memcpy(&key, pkt.data() + 5, 4);
+                if (is_enemy_copy_key(key)) note_enemy_delivery(key, true, pkt.data() + 5, pkt.size() - 5);
+            }
             if (op == off::kOpActorLoadDataAck || op == off::kOpRemoveActorAck) {
                 log::info("Inject: delivered opcode {} ({} bytes) to ClientNet::OnRecvPacket", op,
                           pkt.size());
@@ -306,6 +345,7 @@ void on_recv_packet(safetyhook::Context& ctx) {
                 }
                 // An enemy copy's first actions (do they go in before or after
                 // the game makes it? enemy_relay ActionWatch).
+                if (is_enemy_copy_key(key)) note_enemy_delivery(key, false, pkt.data() + 5, pkt.size() - 5);
                 static int enemy_actions = 0;
                 if (is_enemy_copy_key(key) && enemy_actions < 60) {
                     ++enemy_actions;
@@ -570,6 +610,17 @@ bool head_matches(uintptr_t addr, const uint8_t* expected, size_t n) {
 }  // namespace
 
 bool sniffer_world_loading() { return world_loading(); }
+
+std::string sniffer_enemy_delivery(uint32_t key) {
+    std::lock_guard lock(g_enemy_delivery_mutex);
+    const auto it = g_enemy_delivery.find(key);
+    if (it == g_enemy_delivery.end()) return "delivered: nothing";
+    const EnemyDelivery& d = it->second;
+    return std::format("delivered: moves {} (game knew it {}), ts-clock first {} last {} ms | actions {} (knew {}), "
+                       "first ts-clock {} ms",
+                       d.moves, d.moves_known, d.first_move_dt, d.last_move_dt, d.actions, d.actions_known,
+                       d.first_action_dt);
+}
 
 bool sniffer_inject_c2s(std::vector<uint8_t> packet) {
     // While the world loads it would only wait and expire: the caller is told.
