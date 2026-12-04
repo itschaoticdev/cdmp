@@ -809,6 +809,14 @@ struct RecentGap {
 };
 RecentGap g_recent_gap{};
 
+// The other player's latest Move (< kMoveParentFreshMs old) hangs on a parent
+// we show no copy of (a horse with no horse copy, a carrier...).
+bool sender_rides_unshown(uint64_t now) {
+    const uint32_t p = g_move_parent;
+    if (p == 0xFFFFFFFFu || p == 0 || now - g_move_parent_ms >= kMoveParentFreshMs) return false;
+    return !(p == kPuppetHorse && g_horse_enabled && horse_copy_present());
+}
+
 // A riding (parented) Move of the other player becomes their last walking Move
 // placed where they are: position and facing from Path.local (the world
 // transform in a parented 3850 Move, layout check 12-04), else their state
@@ -2077,7 +2085,13 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 const uint32_t target = u32_at(payload, off::kActionTarget);
                 const bool horse_copy = g_horse_enabled && horse_copy_present();
                 const bool on_horse = (target == kPuppetHorse && !horse_copy) || (horse && target == horse && !horse_copy);
-                if ((!ours && (riding || carried)) || on_horse) {
+                // 0.5.17 (sungwoo 12-04 02:41): still frozen at the origin 4 s after
+                // mounting with the riding Moves rebuilt, the mount action dropped and
+                // no parented Rotate: the rider's own actions have NO parent (riding
+                // animations), and played on a copy with no horse they freeze it too.
+                // While their Moves hang on something we have no copy of, none go in.
+                const bool moves_on_other = sender_rides_unshown(now);
+                if ((!ours && (riding || carried || moves_on_other)) || on_horse) {
                     if (g_ride_actions_dropped++ == 0) {
                         log::info("Puppet: the other player rides or is carried (parent 0x{:08X}, target 0x{:08X}); "
                                   "their actions on it are left out (it is not here), their character moves at "
@@ -2234,6 +2248,7 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
             // Resolved against the action the puppet is playing, which was
             // queued before with the same delay.
             if (payload.size() != off::kDockingAckSize) return;
+            if (sender_rides_unshown(now)) return;  // their actions are held back too
             enqueue_at(make_packet(off::kOpChangeDockingSocketByFrameEventAck, payload),
                        action_due(now + g_action_hold), /*movement=*/true);
             return;
