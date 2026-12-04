@@ -740,8 +740,9 @@ uint64_t g_last_move_ms = 0;    // steady_ms when it was processed
 uint64_t g_last_move_ts = 0;    // its timestamp (sender clock)
 float g_last_move_pos[3] = {NAN, NAN, NAN};
 Bytes g_last_free_move;         // last Move with no parent (walking): the template for riding ones
-uint64_t g_ride_moves_rebuilt = 0;
-uint64_t g_ride_rotates_dropped = 0;  // their RotateActors while riding with no horse copy  // riding Moves sent as walking ones (no horse copy here)
+uint64_t g_ride_moves_rebuilt = 0;    // riding Moves sent as walking ones (no horse copy here)
+uint64_t g_ride_rotates_dropped = 0;  // their RotateActors while riding with no horse copy
+bool g_enemy_placing_move = false;    // puppet_spawn_enemy's placing Move (sent enemies to the origin)
 constexpr uint64_t kMoveSilenceMs = 150;  // real MoveActorReqs come every ~25 ms
 
 // When things go in. Timestamps are moved by the playout delay D (coop
@@ -1629,8 +1630,13 @@ bool puppet_spawn_enemy(uint32_t copy_key, std::vector<uint8_t> load, std::vecto
     // A network-driven actor is placed (and drawn) from its movement samples:
     // without one the first copies loaded but never showed (live test). One
     // still sample where it stands, built on the other player's last Move.
+    // 12-04 (administrator-94, every live log 0.5.2..0.5.15): copies placed by
+    // this Move went to the map origin 224 times (42 placed); the 13 queued with
+    // NO move all placed (their position samples from enemy_relay place them).
+    // It is the other player's Move with its own timestamp and the rest of its
+    // state; puppet_enemy_move sets the enemy's. Off (g_enemy_placing_move).
     bool with_move = false;
-    if (g_last_move.size() == off::kMoveReqSize && std::isfinite(orig[0])) {
+    if (g_enemy_placing_move && g_last_move.size() == off::kMoveReqSize && std::isfinite(orig[0])) {
         Bytes m = g_last_move;
         std::memcpy(m.data() + 0x00, &copy_key, 4);
         std::memcpy(m.data() + 0x04, orig, 12);
