@@ -964,6 +964,24 @@ uint32_t copy_layer_read_would_fault(uintptr_t x) {
     }
 }
 
+// off::kLayerRecordSite: skip the unchecked read of a null action record (any actor:
+// the game would fault there anyway).
+SafetyHookMid g_layer_record_hook;
+std::atomic<uint64_t> g_layer_record_skipped{0};
+uint64_t g_layer_record_skipped_logged = 0;
+uintptr_t g_layer_record_resume = 0;
+
+void layer_record_read(safetyhook::Context& ctx) {
+    __try {
+        if (*reinterpret_cast<const uintptr_t*>(ctx.rsp + 0x48) != 0) return;
+        *reinterpret_cast<uint16_t*>(ctx.r14 + 0x38) = 0;  // what the skipped code would have stored
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+    g_layer_record_skipped.fetch_add(1, std::memory_order_relaxed);
+    ctx.rip = g_layer_record_resume;
+}
+
 void copy_layer_read(safetyhook::Context& ctx) {
     const uint32_t key = copy_layer_read_would_fault(ctx.rcx);
     if (!key) return;
@@ -2177,6 +2195,16 @@ void puppet_tick() {
             g_motion_skipped_logged = motion;
         }
     }
+    if (const uint64_t recs = g_layer_record_skipped.load(std::memory_order_relaxed); recs != g_layer_record_skipped_logged) {
+        static uint64_t last_log = 0;
+        const uint64_t now = steady_ms();
+        if (g_layer_record_skipped_logged == 0 || now - last_log >= 5000) {
+            log::info("Puppet: a layer update met an empty action record; the read that crashed (exe+0x{:X}) was "
+                      "skipped {} times", off::kLayerRecordSite + off::kLayerRecordHookAt + 5, recs);
+            last_log = now;
+            g_layer_record_skipped_logged = recs;
+        }
+    }
     if (const uint64_t reads = g_layer_read_skipped.load(std::memory_order_relaxed); reads != g_layer_read_skipped_logged) {
         static uint64_t last_log = 0;
         const uint64_t now = steady_ms();
@@ -2709,6 +2737,18 @@ bool puppet_install_layer_guards() {
                                                             copy_layer_read);
                     if (read) g_layer_read_hook = std::move(*read);
                 }
+                uint8_t s5[sizeof off::kLayerRecordSiteHead];
+                if (game::safe_read(base + off::kLayerRecordSite, s5, sizeof s5) &&
+                    std::memcmp(s5, off::kLayerRecordSiteHead, sizeof s5) == 0) {
+                    g_layer_record_resume = base + off::kLayerRecordSite + off::kLayerRecordResume;
+                    auto rec = safetyhook::MidHook::create(
+                        reinterpret_cast<void*>(base + off::kLayerRecordSite + off::kLayerRecordHookAt), layer_record_read);
+                    if (rec) g_layer_record_hook = std::move(*rec);
+                }
+                if (!g_layer_record_hook) {
+                    log::warn("Puppet: layer record read (exe+0x{:X}) not recognised: not guarded",
+                              off::kLayerRecordSite + off::kLayerRecordHookAt);
+                }
                 if (!g_layer_read_hook) {
                     log::warn("Puppet: layer read (exe+0x{:X}) not recognised: not guarded", off::kLayerActionRead);
                 }
@@ -2719,9 +2759,11 @@ bool puppet_install_layer_guards() {
             g_layers_skip_hook = {};
             g_motion_skip_hook = {};
             g_layer_read_hook = {};
+            g_layer_record_hook = {};
             return false;
         }
-        log::info("Puppet: action-layer crash guard installed (layer read guard {})", g_layer_read_hook ? "on" : "OFF");
+        log::info("Puppet: action-layer crash guard installed (layer read guard {}, record guard {})",
+                  g_layer_read_hook ? "on" : "OFF", g_layer_record_hook ? "on" : "OFF");
     }
     return true;
 }
