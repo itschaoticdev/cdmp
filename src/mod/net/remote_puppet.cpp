@@ -192,6 +192,7 @@ bool g_spawned = false;
 std::atomic<uint32_t> g_src_player_key{0};  // the sender's own player key
 std::atomic<uint32_t> g_src_horse_key{0};   // the sender's horse key (0 = no horse)
 std::atomic<uint32_t> g_src_user_key{0};    // the sender's user key
+uint64_t g_ride_actions_dropped = 0;  // session thread only
 std::atomic<uint32_t> g_sender_horse{0};    // the sender's horse key, even when not loaded here
 bool g_horse_spawned = false;   // a horse copy belongs to this puppet (pending or loaded)
 // The horse's load waits for the sender horse's first StartAction: a copy
@@ -1954,6 +1955,9 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                     g_unmounted_moves = 0;
                 } else if (g_sender_riding && ++g_unmounted_moves >= 5) {
                     g_sender_riding = false;
+                    // No horse copy: its riding actions were left out, the copy
+                    // never mounted and has nothing to undo.
+                    if (!g_horse_enabled) break;
                     // Our horse copy may have been queued but not created by the
                     // game (live tests): look it up before trusting it.
                     bool keep = false;
@@ -1970,6 +1974,24 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
             break;
 
         case proto::EventKind::StartAction:
+            // Mounting, riding and dismounting are actions relative to the sender's
+            // horse. With no horse copy here they put our copy in the ride method
+            // on a horse that does not exist: frozen (TS+0x3DC 1) at the map origin,
+            // reloaded every 20 s for the whole ride (machiats 12-04 23:53, 0.5.10,
+            // the moment laurence mounted). Left out, the copy follows their real
+            // position (flattened Moves) in its last pose.
+            if (payload.size() == off::kActionSize) {
+                const uint32_t parent = u32_at(payload, off::kActionParent);
+                const uint32_t horse = g_sender_horse;
+                if ((parent == kPuppetHorse || (horse && parent == horse)) &&
+                    !(g_horse_enabled && horse_copy_present())) {
+                    if (g_ride_actions_dropped++ == 0) {
+                        log::info("Puppet: the other player rides; their riding actions are left out (no horse copy "
+                                  "here), their character moves at their real position");
+                    }
+                    return;
+                }
+            }
             // A StartAction right after a filled climb-up that still carries the
             // frozen start position: move it to where the sender ended up.
             if (payload.size() == off::kActionSize && g_recent_gap.valid) {
