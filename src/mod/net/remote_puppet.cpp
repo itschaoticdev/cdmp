@@ -193,6 +193,12 @@ std::atomic<uint32_t> g_src_player_key{0};  // the sender's own player key
 std::atomic<uint32_t> g_src_horse_key{0};   // the sender's horse key (0 = no horse)
 std::atomic<uint32_t> g_src_user_key{0};    // the sender's user key
 uint64_t g_ride_actions_dropped = 0;  // session thread only
+// The other player's last StartActions as they went to our copy (for the
+// "copy is stuck" line: which action froze it). Session thread writes,
+// puppet_tick reads.
+std::mutex g_recent_actions_mutex;
+std::deque<std::string> g_recent_actions;
+constexpr size_t kRecentActions = 8;
 std::atomic<uint32_t> g_sender_horse{0};    // the sender's horse key, even when not loaded here
 bool g_horse_spawned = false;   // a horse copy belongs to this puppet (pending or loaded)
 // The horse's load waits for the sender horse's first StartAction: a copy
@@ -2011,6 +2017,17 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
             }
             ack_op = off::kOpStartActionAck;
             ack = start_action_ack(payload);
+            if (payload.size() == off::kActionSize) {
+                std::string one = std::format("{}: 0x{:08X}>0x{:08X} lower 0x{:08X} parent 0x{:08X} key 0x{:08X} "
+                                              "target 0x{:08X}{}",
+                                              now % 100000, u32_at(payload, 0x04), u32_at(payload, 0x08),
+                                              u32_at(payload, off::kActionLowerNew), u32_at(payload, off::kActionParent),
+                                              u32_at(payload, off::kActionKey), u32_at(payload, off::kActionTarget),
+                                              ack ? "" : " (dropped)");
+                std::lock_guard lock(g_recent_actions_mutex);
+                g_recent_actions.push_back(std::move(one));
+                if (g_recent_actions.size() > kRecentActions) g_recent_actions.pop_front();
+            }
             break;
 
         case proto::EventKind::Rotate:
@@ -2191,6 +2208,13 @@ void watch_stuck() {
               std::sqrt((at->x - told[0]) * (at->x - told[0]) + (at->z - told[2]) * (at->z - told[2])), at->x, at->y,
               at->z, game::transform_sync_diag(kPuppetPlayer), g_told_ts.load(std::memory_order_relaxed),
               clock ? static_cast<int64_t>(*clock) : -1, game::client_clock_correction_ms());
+    {
+        std::string recent;
+        std::lock_guard lock(g_recent_actions_mutex);
+        for (const auto& one : g_recent_actions) recent += (recent.empty() ? "" : " | ") + one;
+        log::info("Puppet: their last actions before it stuck (ms clock: upper old>new, lower, parent, key, "
+                  "target): {}", recent.empty() ? std::string("none") : recent);
+    }
     g_reload_request = true;
     last_reload = now;
     off_since = 0;
