@@ -70,6 +70,15 @@ std::optional<uintptr_t> PlayerReader::character_control() {
     return control;
 }
 
+std::optional<uint32_t> PlayerReader::controlled_key() {
+    if (!enabled_) return std::nullopt;
+    auto actor = resolve_actor();
+    if (!actor) return std::nullopt;
+    auto key = game::read<uint32_t>(*actor + off::kActor_Key);
+    if (!key || *key == 0) return std::nullopt;
+    return key;
+}
+
 std::optional<PlayerSnapshot> PlayerReader::read() {
     if (!enabled_) return fail("unsupported game build");
 

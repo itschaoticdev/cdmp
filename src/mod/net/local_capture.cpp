@@ -138,6 +138,18 @@ constexpr uint16_t kOpChangedEquipByQuickSlotAck = 2823;  // 6 B: u32 player | u
 game::PlayerReader g_reader;
 bool g_reader_ready = false;
 uint32_t g_own_key = 0;             // copy of g_player_key for the writer thread
+// The actor the game says we control. Some saves never send a character load
+// the template filter accepts (trist/L/67uli 12-04: only the parked default
+// and horse loads came), which left g_player_key 0: none of our own Moves were
+// read, our game clock stayed unknown and every event of the other player was
+// dropped (report 0009 "positions did not update either way"). Then our own
+// messages are taken from this key instead.
+std::atomic<uint32_t> g_controlled_key{0};
+std::atomic<uint32_t> g_fallback_key{0};
+uint64_t g_controlled_checked_ms = 0;  // capture_tick only
+int g_user_loads_logged = 0;           // g_mutex
+
+uint32_t own_key_locked() { return g_player_key ? g_player_key : g_fallback_key.load(); }
 uint32_t g_own_horse = 0;           // copy of g_horse_key for the writer thread
 // Horse movement: it sends its own Moves only ~1/s, so while nobody rides it
 // we send moves built from its transform in memory (as for the player).
@@ -711,12 +723,20 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
     if (keys::is_class(key, keys::kClassUser) && payload[0x0D] == off::kLoadKindMount) {
         g_horse_key = u32_at(payload, 0x0E);
         g_horse = std::move(payload);
-        log::info("Capture: horse template (horse 0x{:08X}, {} bytes)", g_horse_key, g_horse.size());
+        log::info("Capture: horse template (horse 0x{:08X}, user 0x{:08X}, {} bytes; we control 0x{:08X})", g_horse_key,
+                  key, g_horse.size(), g_controlled_key.load());
         return;
     }
     if (keys::is_class(key, keys::kClassUser)) {
         const uint32_t actor = u32_at(payload, 0x0E);
-        if (!keys::is_class(actor, keys::kClassPlayer)) return;  // horse, mercenaries: also user-owned
+        if (!keys::is_class(actor, keys::kClassPlayer)) {  // horse, mercenaries: also user-owned
+            if (g_user_loads_logged++ < 8) {
+                log::info("Capture: user-owned load not used as our character (user 0x{:08X}, actor 0x{:08X}, "
+                          "kind {}, {} bytes; we control 0x{:08X})",
+                          key, actor, payload[0x0D], payload.size(), g_controlled_key.load());
+            }
+            return;
+        }
         // The first load of a session is a default character parked at
         // (0, 1000, 0) (apariencia-estado-coop.md §3): not the player's look.
         const auto tf = load_transform::find(payload);
@@ -751,8 +771,9 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
         g_player_key = actor;
         g_equip_key = actor;
         g_body.clear();  // a body seen before this user packet belongs to an older load
-        log::info("Capture: user template (user 0x{:08X}, player 0x{:08X}, {} bytes, {})", key, actor,
-                  g_user.size(), g_user_in_world ? "in the world" : "while loading");
+        log::info("Capture: user template (user 0x{:08X}, player 0x{:08X}, kind {}, {} bytes, {})", key, actor,
+                  g_user[0x0D], g_user.size(), g_user_in_world ? "in the world" : "while loading");
+        if (g_fallback_key.exchange(0)) log::info("Capture: our character load came; the fallback key is off");
         if (g_user.size() >= character_no::kFirstAt + 8) {
             // What the other player's copy has to replace (remote_puppet.cpp
             // set_character_no): logged so one sender log shows its layout.
@@ -821,7 +842,7 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
     Bytes payload(packet + 5, packet + size);
     {
         std::lock_guard lock(g_mutex);
-        g_own_key = g_player_key;
+        g_own_key = own_key_locked();
         g_own_horse = g_horse_key;
     }
     const uint32_t key = u32_at(payload, 0);
@@ -889,12 +910,34 @@ void capture_tick() {
     {
         std::lock_guard lock(g_mutex);
         if (!g_sink) return;
-        g_own_key = g_player_key;
     }
-    if (!g_own_key) return;
     if (!g_reader_ready) g_reader_ready = g_reader.init();
     if (!g_reader_ready) return;
     const uint64_t now = steady_ms();
+    if (now - g_controlled_checked_ms >= 1000) {
+        g_controlled_checked_ms = now;
+        const uint32_t ck = g_reader.controlled_key().value_or(0);
+        if (ck && ck != g_controlled_key.exchange(ck)) {
+            std::lock_guard lock(g_mutex);
+            log::info("Capture: we control actor 0x{:08X} (character load gave player 0x{:08X})", ck, g_player_key);
+        }
+        const uint64_t since = g_in_world_since_ms.load();
+        constexpr uint64_t kFallbackAfterMs = 8000;
+        std::lock_guard lock(g_mutex);
+        if (!g_player_key && ck && g_local_in_world.load() && since && now - since >= kFallbackAfterMs &&
+            g_fallback_key.load() != ck) {
+            g_fallback_key = ck;
+            log::warn("Capture: no character load of ours was seen ({} s in the world); reading our own moves from "
+                      "the controlled actor 0x{:08X}, so the other player's moves can show. The other player can't "
+                      "see us until one comes (a fast travel may send one). Please report this line.",
+                      (now - since) / 1000, ck);
+        }
+    }
+    {
+        std::lock_guard lock(g_mutex);
+        g_own_key = own_key_locked();
+    }
+    if (!g_own_key) return;
     drain_equip();
     capture_wallup(now);
     capture_synth(now);

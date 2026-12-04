@@ -37,6 +37,9 @@ public:
     // The player's ClientCharacterControlActorComponent (vtable-checked).
     std::optional<uintptr_t> character_control();
 
+    // Key of the actor the game says we control (actor +0x60).
+    std::optional<uint32_t> controlled_key();
+
     // Why the last read() returned nullopt, for logging.
     const std::string& last_failure() const { return last_failure_; }
 
