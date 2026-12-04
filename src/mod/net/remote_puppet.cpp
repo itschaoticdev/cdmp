@@ -740,7 +740,8 @@ uint64_t g_last_move_ms = 0;    // steady_ms when it was processed
 uint64_t g_last_move_ts = 0;    // its timestamp (sender clock)
 float g_last_move_pos[3] = {NAN, NAN, NAN};
 Bytes g_last_free_move;         // last Move with no parent (walking): the template for riding ones
-uint64_t g_ride_moves_rebuilt = 0;  // riding Moves sent as walking ones (no horse copy here)
+uint64_t g_ride_moves_rebuilt = 0;
+uint64_t g_ride_rotates_dropped = 0;  // their RotateActors while riding with no horse copy  // riding Moves sent as walking ones (no horse copy here)
 constexpr uint64_t kMoveSilenceMs = 150;  // real MoveActorReqs come every ~25 ms
 
 // When things go in. Timestamps are moved by the playout delay D (coop
@@ -2113,6 +2114,25 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
             break;
 
         case proto::EventKind::Rotate:
+            // Riding (or carried) with no horse copy here: a RotateActor's +0x14 is
+            // then RELATIVE to the parent (+0x54), so with the parent cleared it put
+            // the copy at about (0, 1.7, 0.5), the map origin, where the game froze
+            // it (TS+0x3DC 1): Player + gaeChunsick 12-04 on 0.5.16, frozen 20 s
+            // after mounting although the riding Moves were rebuilt and the riding
+            // actions dropped. The rebuilt Moves carry their position and facing.
+            if (payload.size() == 176) {
+                const uint32_t rp = u32_at(payload, 0x54);
+                if (rp != 0xFFFFFFFFu && rp != 0 && !(rp == kPuppetHorse && g_horse_enabled && horse_copy_present())) {
+                    if (g_ride_rotates_dropped++ == 0) {
+                        float v[3];
+                        std::memcpy(v, payload.data() + 0x14, sizeof v);
+                        log::info("Puppet: the other player rides or is carried (0x{:08X}): their rotations are left "
+                                  "out (position in them is relative: ({:.2f}, {:.2f}, {:.2f}))",
+                                  rp, v[0], v[1], v[2]);
+                    }
+                    return;
+                }
+            }
             // During a Move gap (climbing...), RotateActorReq keeps sending the
             // frozen grab position at +0x14; applied to the puppet it would drag
             // it back to the wall's base between synthesised moves. Use the
