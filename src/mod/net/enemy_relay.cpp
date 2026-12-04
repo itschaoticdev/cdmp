@@ -226,12 +226,12 @@ std::optional<proto::Vec3> report(uint32_t copy) {
     Seen f;
     read_seen(*a, f);
     log::info("Enemy relay: copy 0x{:08X} exists: at ({:.1f}, {:.1f}, {:.1f}), {:.1f} m from you | state +5E 0x{:X} "
-              "login +CF {} | Status +390 0x{:X} +394 0x{:X} +340 {} | TS+3DC {}",
+              "login +CF {} | Status +390 0x{:X} +394 0x{:X} +340 {} | TS+3DC {} | {}",
               copy, p ? p->x : NAN, p ? p->y : NAN, p ? p->z : NAN,
               p && me ? std::sqrt((p->x - me->x) * (p->x - me->x) + (p->y - me->y) * (p->y - me->y) +
                                   (p->z - me->z) * (p->z - me->z))
                       : NAN,
-              f.state, f.login, f.s390, f.s394, f.s340, f.ts3dc);
+              f.state, f.login, f.s390, f.s394, f.s340, f.ts3dc, game::transform_sync_diag(copy));
     return p;
 }
 

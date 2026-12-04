@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <set>
@@ -344,12 +345,56 @@ void emit(proto::EventKind kind, Bytes payload) {
     if (sink) sink(proto::GameEvent{kind, std::move(payload)});
 }
 
-void note_clock(uint64_t ts) {
+// After the read was found to agree with our Reqs, keep comparing: every remote sample we
+// inject is stamped with it, and one far from the client's own "now" leaves a copy at the
+// map origin creeping towards it (enemigos-faltan-invitado-7oct.md section 4). On 3850 the
+// copies made after a loading screen behaved like that (12-03), and the one-time check at
+// start could not see it. kClockOffMs off for kClockOffReqs Reqs in a row: correct the read
+// by what our Reqs say. Logged once a minute while we send, so testers' logs show it.
+constexpr int64_t kClockOffMs = 250;
+constexpr int kClockOffReqs = 30;
+int g_clock_off_run = 0;
+int64_t g_clock_off_last = 0;
+uint64_t g_clock_logged_ms = 0;
+int g_clock_corrections = 0;
+
+void watch_clock(uint64_t ts) {
+    const auto raw = game::client_game_clock_raw_ms();
+    if (!raw) return;
+    const int64_t corr = game::client_clock_correction_ms();
+    // Our corrected "now" minus the client's stamp on our own Req (read just after it).
+    const int64_t err = static_cast<int64_t>(*raw) + corr - static_cast<int64_t>(ts);
+    const uint64_t now = steady_ms();
+    if (now - g_clock_logged_ms >= 60000) {
+        g_clock_logged_ms = now;
+        log::info("Capture: clock check: game clock read {:+} ms from our own Reqs (correction {:+} ms)", err, corr);
+    }
+    if (err >= -kClockOffMs && err <= kClockOffMs) {
+        g_clock_off_run = 0;
+        return;
+    }
+    // The same error each time (a step, not a jitter): within 100 ms of the last one.
+    g_clock_off_run = (g_clock_off_run > 0 && std::llabs(err - g_clock_off_last) <= 100) ? g_clock_off_run + 1 : 1;
+    g_clock_off_last = err;
+    if (g_clock_off_run < kClockOffReqs) return;
+    g_clock_off_run = 0;
+    game::set_client_clock_correction_ms(corr - err);
+    if (g_clock_corrections++ < 50) {
+        log::warn("Capture: the game clock read is {:+} ms from the client's stamps on our own Reqs ({} in a row); "
+                  "correcting it by {:+} ms (was {:+})", err, kClockOffReqs, corr - err, corr);
+    }
+}
+
+void note_clock(uint64_t ts, bool move) {
     if (ts == 0) return;
     g_clock_ts.store(ts, std::memory_order_relaxed);
     g_clock_at.store(steady_ms(), std::memory_order_relaxed);
+    if (g_clock_reader.load(std::memory_order_relaxed) == 1) {
+        if (move) watch_clock(ts);  // Moves are stamped "now", ~30 a second
+        return;
+    }
     if (g_clock_reader.load(std::memory_order_relaxed) != 0) return;
-    const auto read = game::client_game_clock_ms();
+    const auto read = game::client_game_clock_raw_ms();
     if (!read) return;
     // Read a little after the Req was stamped (this runs on the capture writer).
     const int64_t diff = static_cast<int64_t>(*read) - static_cast<int64_t>(ts);
@@ -799,7 +844,7 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
 
     uint64_t ts = 0;
     std::memcpy(&ts, payload.data() + ts_off, 8);
-    note_clock(ts);
+    note_clock(ts, kind == proto::EventKind::Move);
     if (kind == proto::EventKind::Move) {
         // Layout check for testers' logs: the timestamp must track the game
         // clock, and the u64 fields around it show where it went if not.

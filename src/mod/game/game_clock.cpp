@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstring>
 
 #include "mod/game/offsets.h"
@@ -10,7 +11,21 @@
 namespace cdmp::game {
 namespace off = build_3850;
 
+namespace {
+std::atomic<int64_t> g_correction{0};
+}
+
+void set_client_clock_correction_ms(int64_t ms) { g_correction.store(ms, std::memory_order_relaxed); }
+int64_t client_clock_correction_ms() { return g_correction.load(std::memory_order_relaxed); }
+
 std::optional<uint64_t> client_game_clock_ms() {
+    const auto raw = client_game_clock_raw_ms();
+    if (!raw) return std::nullopt;
+    const int64_t v = static_cast<int64_t>(*raw) + g_correction.load(std::memory_order_relaxed);
+    return v < 1 ? 1 : static_cast<uint64_t>(v);
+}
+
+std::optional<uint64_t> client_game_clock_raw_ms() {
     static const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     // The function must be the one we read: then its globals are too.
     static const bool known = [] {

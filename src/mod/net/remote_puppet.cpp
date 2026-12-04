@@ -255,6 +255,7 @@ Timing g_timing[2];  // 0 the other player (and horse), 1 enemy copies
 float g_told_pos[3] = {};
 std::atomic<float> g_told_x{NAN}, g_told_z{NAN};  // the same, for the tree bend on actor-update threads
 uint64_t g_told_ms = 0;
+std::atomic<uint64_t> g_told_ts{0};  // timestamp of that Move as it went in
 // Movement timestamps checked against the client's clock at delivery, and
 // whether this game is paused in a menu (then no movement goes in: it would
 // sit in the copy's buffer and spoil it; pausa-copia-congelada.md F1).
@@ -932,6 +933,44 @@ void copy_motion_step(safetyhook::Context& ctx) {
     g_motion_skipped_key.store(key, std::memory_order_relaxed);
     g_motion_skipped.fetch_add(1, std::memory_order_relaxed);
     ctx.rip = reinterpret_cast<uintptr_t>(g_ret_stub);  // return at once (value unused)
+}
+
+// off::kLayerActionRead: rcx = X, actor = [[X+0x60]+8]; it reads the current action of
+// the layer [[CC+0x30]+0x1B] with no null check.
+SafetyHookMid g_layer_read_hook;
+std::atomic<uint64_t> g_layer_read_skipped{0};
+std::atomic<uint32_t> g_layer_read_skipped_key{0};
+uint64_t g_layer_read_skipped_logged = 0;
+
+// 0 = leave it to the game; otherwise the key of one of OUR copies the function would
+// fault on (any link of its chain missing, or that layer with no current action).
+uint32_t copy_layer_read_would_fault(uintptr_t x) {
+    __try {
+        const auto holder = x ? *reinterpret_cast<const uintptr_t*>(x + 0x60) : 0;
+        const auto actor = holder ? *reinterpret_cast<const uintptr_t*>(holder + 0x08) : 0;
+        if (!actor) return 0;
+        const uint32_t key = *reinterpret_cast<const uint32_t*>(actor + off::kActor_Key);
+        if (!is_puppet_key(key) && !is_enemy_copy_key(key)) return 0;
+        const auto comps = *reinterpret_cast<const uintptr_t*>(actor + off::kActor_ComponentTable);
+        const auto cc = comps ? *reinterpret_cast<const uintptr_t*>(comps + 0x40) : 0;
+        const auto info = cc ? *reinterpret_cast<const uintptr_t*>(cc + 0x30) : 0;
+        if (!info) return key;
+        const uint8_t layer_index = *reinterpret_cast<const uint8_t*>(info + 0x1B);
+        const auto layer = *reinterpret_cast<const uintptr_t*>(cc + off::kControl_Layer0 + 8 * layer_index);
+        if (!layer || *reinterpret_cast<const uintptr_t*>(layer + off::kLayer_Current) == 0) return key;
+        return 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+void copy_layer_read(safetyhook::Context& ctx) {
+    const uint32_t key = copy_layer_read_would_fault(ctx.rcx);
+    if (!key) return;
+    g_layer_read_skipped_key.store(key, std::memory_order_relaxed);
+    g_layer_read_skipped.fetch_add(1, std::memory_order_relaxed);
+    ctx.rax = 0;                                        // its own "return false"
+    ctx.rip = reinterpret_cast<uintptr_t>(g_ret_stub);  // at the entry: rsp = return address
 }
 
 SafetyHookInline g_ride_on_hook;
@@ -1947,8 +1986,12 @@ void watch_stuck() {
     }
     if (!off_since) off_since = now;
     if (now - off_since < 4000 || now - last_reload < 20000) return;
-    log::warn("Puppet: the copy is stuck ({:.1f} m from where its moves put it for 4 s); reloading it",
-              std::sqrt((at->x - told[0]) * (at->x - told[0]) + (at->z - told[2]) * (at->z - told[2])));
+    const auto clock = game::client_game_clock_ms();
+    log::warn("Puppet: the copy is stuck ({:.1f} m from where its moves put it for 4 s); reloading it | copy at "
+              "({:.1f}, {:.1f}, {:.1f}) | {} | last Move ts {} vs game clock {} (correction {:+} ms)",
+              std::sqrt((at->x - told[0]) * (at->x - told[0]) + (at->z - told[2]) * (at->z - told[2])), at->x, at->y,
+              at->z, game::transform_sync_diag(kPuppetPlayer), g_told_ts.load(std::memory_order_relaxed),
+              clock ? static_cast<int64_t>(*clock) : -1, game::client_clock_correction_ms());
     g_reload_request = true;
     last_reload = now;
     off_since = 0;
@@ -2132,6 +2175,16 @@ void puppet_tick() {
                       g_motion_skipped_key.load(std::memory_order_relaxed), motion);
             last_log = now;
             g_motion_skipped_logged = motion;
+        }
+    }
+    if (const uint64_t reads = g_layer_read_skipped.load(std::memory_order_relaxed); reads != g_layer_read_skipped_logged) {
+        static uint64_t last_log = 0;
+        const uint64_t now = steady_ms();
+        if (g_layer_read_skipped_logged == 0 || now - last_log >= 5000) {
+            log::info("Puppet: copy 0x{:08X} has no current action; its layer read (exe+0x{:X}) was skipped {} times",
+                      g_layer_read_skipped_key.load(std::memory_order_relaxed), off::kLayerActionRead, reads);
+            last_log = now;
+            g_layer_read_skipped_logged = reads;
         }
     }
     const uint64_t guard = g_layer_guard_fired.load(std::memory_order_relaxed);
@@ -2599,6 +2652,9 @@ bool puppet_take_injection(std::vector<uint8_t>& out) {
             std::memcpy(&key, out.data() + 5, 4);
             if (key == kPuppetPlayer || key == kPuppetBody) {
                 std::memcpy(g_told_pos, out.data() + 9, sizeof g_told_pos);
+                uint64_t told_ts = 0;
+                std::memcpy(&told_ts, out.data() + 5 + off::kMoveTs, 8);
+                g_told_ts.store(told_ts, std::memory_order_relaxed);
                 g_told_x.store(g_told_pos[0], std::memory_order_relaxed);
                 g_told_z.store(g_told_pos[2], std::memory_order_relaxed);
                 g_told_ms = now;
@@ -2643,15 +2699,29 @@ bool puppet_install_layer_guards() {
                 } else {
                     log::warn("Puppet: movement step (exe+0x{:X}) not recognised", off::kCopyMotionStep);
                 }
+                // Optional: without it the guard still stands, as on 0.5.3 and before.
+                uint8_t h4[sizeof off::kLayerActionReadHead], s4[sizeof off::kLayerActionReadSiteHead];
+                if (game::safe_read(base + off::kLayerActionRead, h4, sizeof h4) &&
+                    std::memcmp(h4, off::kLayerActionReadHead, sizeof h4) == 0 &&
+                    game::safe_read(base + off::kLayerActionReadSite, s4, sizeof s4) &&
+                    std::memcmp(s4, off::kLayerActionReadSiteHead, sizeof s4) == 0) {
+                    auto read = safetyhook::MidHook::create(reinterpret_cast<void*>(base + off::kLayerActionRead),
+                                                            copy_layer_read);
+                    if (read) g_layer_read_hook = std::move(*read);
+                }
+                if (!g_layer_read_hook) {
+                    log::warn("Puppet: layer read (exe+0x{:X}) not recognised: not guarded", off::kLayerActionRead);
+                }
             }
         }
         if (!g_layer_guard_hook || !g_layers_skip_hook || !g_motion_skip_hook) {
             g_layer_guard_hook = {};
             g_layers_skip_hook = {};
             g_motion_skip_hook = {};
+            g_layer_read_hook = {};
             return false;
         }
-        log::info("Puppet: action-layer crash guard installed");
+        log::info("Puppet: action-layer crash guard installed (layer read guard {})", g_layer_read_hook ? "on" : "OFF");
     }
     return true;
 }

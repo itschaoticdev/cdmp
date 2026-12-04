@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 
 #include "common/protocol.h"
 
@@ -19,5 +20,11 @@ std::optional<proto::Vec3> actor_world_position(uint32_t key);
 std::optional<proto::Quat> actor_world_rotation(uint32_t key);
 // Both with one actor lookup (the host samples up to 48 enemies twice a second).
 bool actor_world_transform(uint32_t key, proto::Vec3& pos, proto::Quat& rot);
+// The fields of its TransformSync that decide whether movement samples move it, as one
+// log fragment (broadcast-servidor-movimiento.md section 3, offsets of the server's
+// component, which the client shares for the position): field +0x28 (0xFFFF = none: no
+// Move applies), frozen +0x3DC, pending corrections +0x5B8, last tick +0x18 and the
+// time of the previous position +0x5C0. "no actor" / "no TransformSync" when missing.
+std::string transform_sync_diag(uint32_t key);
 
 }  // namespace cdmp::game

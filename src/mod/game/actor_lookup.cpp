@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <cmath>
+#include <format>
 
 #include "mod/game/offsets.h"
 #include "mod/game/safe_memory.h"
@@ -77,6 +78,22 @@ std::optional<proto::Vec3> actor_world_position(uint32_t key) {
     return proto::Vec3{p[0] + sector[0] * kSectorSize, p[1], p[2] + sector[1] * kSectorSize};
 }
 
+
+std::string transform_sync_diag(uint32_t key) {
+    auto actor = find_actor(key);
+    if (!actor) return "no actor";
+    auto components = read_ptr(*actor + off::kActor_ComponentTable);
+    auto ts = components ? read_ptr(*components + kComponents_TransformSync) : std::nullopt;
+    if (!ts) return "no TransformSync";
+    const auto field = read<uint16_t>(*ts + 0x28);
+    const auto frozen = read<uint8_t>(*ts + 0x3DC);
+    const auto pending = read<uint8_t>(*ts + 0x5B8);
+    const auto tick = read<uint64_t>(*ts + 0x18);
+    const auto prev = read<uint64_t>(*ts + 0x5C0);
+    return std::format("TS field +28 0x{:04X} frozen +3DC {} pending +5B8 {} tick +18 {} prev-pos ts +5C0 {}",
+                       field.value_or(0xEEEE), frozen.value_or(0xEE), pending.value_or(0xEE),
+                       tick ? static_cast<int64_t>(*tick) : -1, prev ? static_cast<int64_t>(*prev) : -1);
+}
 
 std::optional<proto::Quat> actor_world_rotation(uint32_t key) {
     auto actor = find_actor(key);

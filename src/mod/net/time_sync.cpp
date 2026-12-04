@@ -83,7 +83,7 @@ std::optional<std::pair<FieldTime, uint64_t>> own_time() {
         problem("this place has a fixed time of day; not synchronised here");
         return std::nullopt;
     }
-    const auto now = game::client_game_clock_ms();
+    const auto now = game::client_game_clock_raw_ms();
     if (!now) return std::nullopt;
     problem("");
     return std::make_pair(*ft, ft->raw_at(*now));
@@ -93,7 +93,7 @@ std::optional<std::pair<FieldTime, uint64_t>> own_time() {
 // With flag 0 the server only sets the time (as when waking up), saves it
 // with the field and tells its client with SetFieldTimeAck.
 bool set_time(FieldTime ft, uint64_t raw) {
-    const auto now = game::client_game_clock_ms();
+    const auto now = game::client_game_clock_raw_ms();
     if (!now) return false;
     ft.set_raw(raw);
     ft.anchor = *now;  // the server carries it forward from here, on its own clock
