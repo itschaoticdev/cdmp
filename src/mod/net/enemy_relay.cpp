@@ -17,6 +17,7 @@
 #include "common/enemy_load.h"
 #include "common/keys.h"
 #include "mod/game/actor_lookup.h"
+#include "mod/game/game_clock.h"
 #include "mod/game/offsets.h"
 #include "mod/log.h"
 #include "mod/net/local_capture.h"
@@ -232,6 +233,17 @@ std::optional<proto::Vec3> report(uint32_t copy) {
                                   (p->z - me->z) * (p->z - me->z))
                       : NAN,
               f.state, f.login, f.s390, f.s394, f.s340, f.ts3dc, game::transform_sync_diag(copy));
+    // Its position buffer, and once in a while the other player's copy's (which
+    // moves right) beside it to tell the layout is read right on this build.
+    const auto clock = game::client_game_clock_ms();
+    log::info("Enemy relay: copy 0x{:08X} {} | game clock {}", copy, game::interp_diag(copy),
+              clock ? static_cast<int64_t>(*clock) : -1);
+    static uint64_t player_logged = 0;
+    if (const uint64_t t = GetTickCount64(); t - player_logged >= 30000 && game::find_actor(kPuppetPlayer)) {
+        player_logged = t;
+        log::info("Enemy relay: player copy {} | game clock {}", game::interp_diag(kPuppetPlayer),
+                  clock ? static_cast<int64_t>(*clock) : -1);
+    }
     return p;
 }
 

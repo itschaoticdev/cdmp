@@ -95,6 +95,57 @@ std::string transform_sync_diag(uint32_t key) {
                        tick ? static_cast<int64_t>(*tick) : -1, prev ? static_cast<int64_t>(*prev) : -1);
 }
 
+std::string interp_diag(uint32_t key) {
+    constexpr uint32_t kComponents_Control = 0x40;  // ClientCharacterControlActorComponent
+    constexpr uint32_t kControl_Flags = 0x60;       // [CC+0x60]+0x10: bit 0 ignore net, 1 mode 3, 2 local
+    constexpr uint32_t kControl_Move = 0xC8;        // mc
+    constexpr uint32_t kMc_Method = 0xF0;
+    constexpr uint32_t kMc_PosBuffer = 0x3D0;
+    constexpr uint32_t kBuf_Done = 0x00, kBuf_Array = 0x08, kBuf_Count = 0x10, kBuf_Cap = 0x14, kBuf_Last = 0x18;
+    constexpr uint32_t kSampleSize = 0xA0, kSample_Ts = 0x98;
+    constexpr uint32_t kTransformSync_NetPos = 0x534;
+    auto actor = find_actor(key);
+    if (!actor) return "buf: no actor";
+    auto components = read_ptr(*actor + off::kActor_ComponentTable);
+    if (!components) return "buf: no components";
+    const auto owner = read<uint32_t>(*actor + 0x90);
+    auto cc = read_ptr(*components + kComponents_Control);
+    if (!cc) return "buf: no CC";
+    uint8_t flags = 0xEE;
+    if (auto f = read_ptr(*cc + kControl_Flags)) flags = read<uint8_t>(*f + 0x10).value_or(0xEE);
+    auto mc = read_ptr(*cc + kControl_Move);
+    if (!mc) return std::format("buf: no mc | flags 0x{:X} owner 0x{:08X}", flags, owner.value_or(0));
+    const uintptr_t b = *mc + kMc_PosBuffer;
+    const auto method = read<uint8_t>(*mc + kMc_Method);
+    const auto done = read<uint8_t>(b + kBuf_Done);
+    const auto count = read<uint32_t>(b + kBuf_Count);
+    const auto cap = read<uint32_t>(b + kBuf_Cap);
+    float last[3] = {NAN, NAN, NAN};
+    safe_read(b + kBuf_Last, last, sizeof last);
+    const auto last_ts = read<uint64_t>(b + kBuf_Last + kSample_Ts);
+    std::string samples;
+    if (count && *count > 0 && *count <= 64) {
+        if (auto arr = read_ptr(b + kBuf_Array)) {
+            for (uint32_t i : {0u, *count - 1}) {
+                float p[3] = {NAN, NAN, NAN};
+                safe_read(*arr + i * kSampleSize, p, sizeof p);
+                const auto ts = read<uint64_t>(*arr + i * kSampleSize + kSample_Ts);
+                samples += std::format(" s{}=({:.1f}, {:.1f}, {:.1f})@{}", i, p[0], p[1], p[2],
+                                       ts ? static_cast<int64_t>(*ts) : -1);
+                if (*count == 1) break;
+            }
+        }
+    }
+    float net[3] = {NAN, NAN, NAN};
+    if (auto ts = read_ptr(*components + kComponents_TransformSync)) safe_read(*ts + kTransformSync_NetPos, net, sizeof net);
+    return std::format("buf: flags 0x{:X} owner 0x{:08X} method {} | done {} n {} cap {} last=({:.1f}, {:.1f}, {:.1f})@{}{} | "
+                       "net+534 ({:.1f}, {:.1f}, {:.1f})",
+                       flags, owner.value_or(0), method.value_or(0xEE), done.value_or(0xEE),
+                       count ? static_cast<int64_t>(*count) : -1, cap ? static_cast<int64_t>(*cap) : -1, last[0],
+                       last[1], last[2], last_ts ? static_cast<int64_t>(*last_ts) : -1, samples, net[0], net[1],
+                       net[2]);
+}
+
 std::optional<proto::Quat> actor_world_rotation(uint32_t key) {
     auto actor = find_actor(key);
     if (!actor) return std::nullopt;

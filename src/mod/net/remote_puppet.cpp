@@ -1066,6 +1066,24 @@ void layer_record_read(safetyhook::Context& ctx) {
     ctx.rip = g_layer_record_resume;
 }
 
+// off::kLayerPlaySite: the current layer's playing action read with no check (any
+// actor: the game would fault there anyway).
+SafetyHookMid g_layer_play_hook;
+std::atomic<uint64_t> g_layer_play_skipped{0};
+uint64_t g_layer_play_skipped_logged = 0;
+uintptr_t g_layer_play_resume = 0;
+
+void layer_play_read(safetyhook::Context& ctx) {
+    __try {
+        if (ctx.rcx != 0 && *reinterpret_cast<const uintptr_t*>(ctx.rcx + 0x28) != 0) return;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        // unreadable: skip it as well
+    }
+    ctx.rdi = 0;  // movzx edi: the flag reads "no"
+    g_layer_play_skipped.fetch_add(1, std::memory_order_relaxed);
+    ctx.rip = g_layer_play_resume;
+}
+
 bool g_layer_read_fixed_early = false;  // set before the hooks go in
 void copy_layer_read(safetyhook::Context& ctx) {
     const uint32_t key = copy_layer_read_would_fault(ctx.rcx, g_layer_read_fixed_early);
@@ -1536,6 +1554,15 @@ bool puppet_spawn_enemy(uint32_t copy_key, std::vector<uint8_t> load, std::vecto
         break;
     }
     const uint64_t now = steady_ms();
+    // Its place is its last real position before anything moves it: an action
+    // or a Move that reads at the map origin then puts the copy there instead
+    // (settle_parent), from its very first sample.
+    if (std::isfinite(orig[0]) && std::isfinite(orig[1]) && std::isfinite(orig[2]) &&
+        !move_parent::near_origin(orig)) {
+        g_last_world[copy_key] = {orig[0], orig[1], orig[2]};
+    } else {
+        g_last_world.erase(copy_key);
+    }
     enqueue_at(make_packet(off::kOpActorLoadDataAck, load), now, /*movement=*/false);
     // Its recent actions, oldest first, right behind the load (one per action
     // layer at least; see enemy_relay.cpp). These may reach the game before
@@ -1630,6 +1657,7 @@ void puppet_enemy_action(uint16_t req_op, const std::vector<uint8_t>& req, int64
 
 void puppet_remove_actor(uint32_t key) {
     g_enemy_pos.erase(key);
+    g_last_world.erase(key);  // a later copy may get the same key
     Bytes payload = {0x04, 0x00, 0x00, 0x00, 0x00, 0x15, 0, 0, 0, 0};
     std::memcpy(payload.data() + 6, &key, 4);
     enqueue_at(make_packet(off::kOpRemoveActorAck, payload), steady_ms(), /*movement=*/false);
@@ -2349,6 +2377,16 @@ void puppet_tick() {
             g_origin_fixed_logged = fixed;
         }
     }
+    if (const uint64_t plays = g_layer_play_skipped.load(std::memory_order_relaxed); plays != g_layer_play_skipped_logged) {
+        static uint64_t last_log = 0;
+        const uint64_t now = steady_ms();
+        if (g_layer_play_skipped_logged == 0 || now - last_log >= 5000) {
+            log::info("Puppet: a layer update met a layer playing nothing; the read that crashed (exe+0x{:X}) was "
+                      "skipped {} times", off::kLayerPlaySite + off::kLayerPlayHookAt, plays);
+            last_log = now;
+            g_layer_play_skipped_logged = plays;
+        }
+    }
     if (const uint64_t recs = g_layer_record_skipped.load(std::memory_order_relaxed); recs != g_layer_record_skipped_logged) {
         static uint64_t last_log = 0;
         const uint64_t now = steady_ms();
@@ -2905,6 +2943,18 @@ bool puppet_install_layer_guards() {
                         reinterpret_cast<void*>(base + off::kLayerRecordSite + off::kLayerRecordHookAt), layer_record_read);
                     if (rec) g_layer_record_hook = std::move(*rec);
                 }
+                uint8_t s6[sizeof off::kLayerPlaySiteHead];
+                if (game::safe_read(base + off::kLayerPlaySite, s6, sizeof s6) &&
+                    std::memcmp(s6, off::kLayerPlaySiteHead, sizeof s6) == 0) {
+                    g_layer_play_resume = base + off::kLayerPlaySite + off::kLayerPlayResume;
+                    auto play = safetyhook::MidHook::create(
+                        reinterpret_cast<void*>(base + off::kLayerPlaySite + off::kLayerPlayHookAt), layer_play_read);
+                    if (play) g_layer_play_hook = std::move(*play);
+                }
+                if (!g_layer_play_hook) {
+                    log::warn("Puppet: layer play read (exe+0x{:X}) not recognised: not guarded",
+                              off::kLayerPlaySite + off::kLayerPlayHookAt);
+                }
                 if (!g_layer_record_hook) {
                     log::warn("Puppet: layer record read (exe+0x{:X}) not recognised: not guarded",
                               off::kLayerRecordSite + off::kLayerRecordHookAt);
@@ -2924,12 +2974,13 @@ bool puppet_install_layer_guards() {
             g_layer_read_fixed = false;
             g_layer_read_fixed_early = false;
             g_layer_record_hook = {};
+            g_layer_play_hook = {};
             return false;
         }
-        log::info("Puppet: action-layer crash guard installed (layer read guard {}, record guard {})",
+        log::info("Puppet: action-layer crash guard installed (layer read guard {}, record guard {}, play guard {})",
                   g_layer_read_fixed ? (g_layer_read_hook ? "on, blank stand-in + entry check" : "on, blank stand-in")
                   : g_layer_read_hook ? "on, skip" : "OFF",
-                  g_layer_record_hook ? "on" : "OFF");
+                  g_layer_record_hook ? "on" : "OFF", g_layer_play_hook ? "on" : "OFF");
     }
     return true;
 }
