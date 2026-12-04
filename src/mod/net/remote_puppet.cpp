@@ -23,6 +23,7 @@
 #include "common/equip_state.h"
 #include "common/inject_clock.h"
 #include "common/load_transform.h"
+#include "common/move_parent.h"
 #include "mod/game/actor_lookup.h"
 #include "mod/game/game_clock.h"
 #include "mod/game/offsets.h"
@@ -316,6 +317,13 @@ void purge_movement() {
 
 // StartActionReq offsets >= 0x8E are one byte later in the Ack (start_action_ack).
 constexpr size_t kAck = 1;
+// StartActionReq's MoveData (move_parent.h): world position at Req 0x8E.
+constexpr size_t kActionMoveData = 0x8E - move_parent::kWorldPos;
+static_assert(kActionMoveData + move_parent::kParent == off::kActionParent, "StartAction parent in its MoveData");
+static_assert(kActionMoveData + kAck + move_parent::kEnd <= off::kActionTs + kAck, "MoveData before the action ts");
+static_assert(move_parent::kParent == off::kMoveParent && move_parent::kPathWorld == off::kMoveWorld &&
+                  move_parent::kPathWorldLen == off::kMoveWorldLen,
+              "Move layout = move_parent.h");
 
 Bytes slice(const Bytes& v, size_t from, size_t to) {
     return Bytes(v.begin() + static_cast<ptrdiff_t>(from), v.begin() + static_cast<ptrdiff_t>(to));
@@ -326,12 +334,58 @@ void append(Bytes& out, const Bytes& part) { out.insert(out.end(), part.begin(),
 // which the puppet must not try to mount. All-FF = no parent.
 // Riding the sender's horse is kept: its key was translated to our copy of
 // the horse, which exists here.
-void clear_parent(Bytes& ack, size_t off) {
-    if (off + 8 > ack.size()) return;
+// The horse copy really is in the game (not just asked for: its load can
+// fail, "loginCharacter failed" on elija 12-03). Looked up at most every 250 ms.
+bool horse_copy_present() {
+    static uint64_t checked_ms = 0;
+    static bool present = false;
+    const uint64_t now = GetTickCount64();
+    if (now - checked_ms >= 250) {
+        checked_ms = now;
+        present = g_horse_spawned && game::find_actor(kPuppetHorse).has_value();
+    }
+    return present;
+}
+
+bool keep_parent(const Bytes& ack, size_t off) {
+    if (off + 8 > ack.size()) return true;
     uint32_t parent = 0;
     std::memcpy(&parent, ack.data() + off, 4);
-    if (parent == kPuppetHorse && g_horse_enabled) return;
+    return parent == kPuppetHorse && g_horse_enabled && horse_copy_present();
+}
+
+void clear_parent(Bytes& ack, size_t off) {
+    if (off + 8 > ack.size() || keep_parent(ack, off)) return;
     std::memset(ack.data() + off, 0xFF, 8);
+}
+
+// Each copy's last world position that was a real one (unshifted), for
+// move_parent::flatten / fix_origin. Session thread only.
+std::map<uint32_t, std::array<float, 3>> g_last_world;
+std::atomic<uint64_t> g_parents_flattened{0};
+std::atomic<uint64_t> g_origin_fixed{0};
+uint64_t g_parents_flattened_logged = 0, g_origin_fixed_logged = 0;  // puppet_tick only
+
+// A MoveData (move_parent.h) at `base` of an Ack whose key is at 0: its parent
+// goes unless it is our horse copy that exists, and with it the relative
+// position; a position at the map origin becomes the copy's last real one.
+void settle_parent(Bytes& ack, size_t base) {
+    if (ack.size() < 4 || base + move_parent::kEnd > ack.size()) return;
+    uint32_t key;
+    std::memcpy(&key, ack.data(), 4);
+    auto last = g_last_world.find(key);
+    const float* last_good = last != g_last_world.end() ? last->second.data() : nullptr;
+    if (move_parent::has_parent(ack, base)) {
+        if (keep_parent(ack, base + move_parent::kParent)) return;
+        move_parent::flatten(ack, base, last_good);
+        g_parents_flattened.fetch_add(1, std::memory_order_relaxed);
+    } else if (move_parent::fix_origin(ack, base, last_good)) {
+        g_origin_fixed.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (const auto p = move_parent::world_pos(ack, base); p && !move_parent::near_origin(p->data())) {
+        if (g_last_world.size() > 4096) g_last_world.clear();
+        g_last_world[key] = *p;
+    }
 }
 
 // A field that may name another actor (mirror-ack-formats.md): an actor of the
@@ -428,9 +482,9 @@ std::optional<Bytes> move_ack(const Bytes& req) {
     Bytes ack = slice(req, 0, off::kMoveAckSplit);
     ack.push_back(0);
     append(ack, slice(req, off::kMoveAckSplit, off::kMoveHead));
+    settle_parent(ack, 0);  // before the shift: g_last_world is unshifted
     shift_x(ack, 0x04);
     shift_x(ack, 0x4C);
-    clear_parent(ack, off::kMoveParent);
     rebase_timestamp(ack, off::kMoveTs);  // advances 25 ms per packet in captura-2
     return ack;
 }
@@ -443,7 +497,7 @@ std::optional<Bytes> start_action_ack(const Bytes& req) {
     Bytes ack = slice(req, 0, 0x8E);
     ack.push_back(req[off::kActionForce]);
     append(ack, slice(req, 0x8E, off::kActionForce));
-    clear_parent(ack, off::kActionParent + kAck);
+    settle_parent(ack, kActionMoveData + kAck);
     scrub_key(ack, off::kActionKey + kAck);
     // Action target: 0 almost always; when it names another actor (an enemy,
     // a grabbed animal) it is one of the SENDER's world, which here may be a
@@ -2193,6 +2247,22 @@ void puppet_tick() {
                       g_motion_skipped_key.load(std::memory_order_relaxed), motion);
             last_log = now;
             g_motion_skipped_logged = motion;
+        }
+    }
+    {
+        static uint64_t last_log = 0;
+        const uint64_t now = steady_ms();
+        const uint64_t flat = g_parents_flattened.load(std::memory_order_relaxed);
+        const uint64_t fixed = g_origin_fixed.load(std::memory_order_relaxed);
+        if ((flat != g_parents_flattened_logged || fixed != g_origin_fixed_logged) &&
+            (g_parents_flattened_logged + g_origin_fixed_logged == 0 || now - last_log >= 10000)) {
+            log::info("Puppet: {} moves/actions had a parent we cannot use (horse not here, the sender's own "
+                      "actors): put in world position instead of relative; {} positions at the map origin "
+                      "replaced by the copy's last real one",
+                      flat, fixed);
+            last_log = now;
+            g_parents_flattened_logged = flat;
+            g_origin_fixed_logged = fixed;
         }
     }
     if (const uint64_t recs = g_layer_record_skipped.load(std::memory_order_relaxed); recs != g_layer_record_skipped_logged) {
