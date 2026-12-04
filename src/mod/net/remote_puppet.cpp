@@ -1582,11 +1582,45 @@ int puppet_enemy_start_actions(const std::vector<uint8_t>& action_req, uint64_t 
         if (const uint64_t est = capture_game_clock_ms()) game_now = est;  // the estimate (clock read off)
     }
     int with_action = 0;
+    static int described = 0;
     for (size_t at = 0; at + off::kActionSize <= action_req.size(); at += off::kActionSize) {
         const Bytes one(action_req.begin() + at, action_req.begin() + at + off::kActionSize);
+        // Where the copy is (seeded with its place at spawn), read before the Ack
+        // is built: settle_parent overwrites it with the action's own position.
+        const uint32_t key = u32_at(one, 0);
+        std::optional<std::array<float, 3>> place;
+        if (auto it = g_last_world.find(key); it != g_last_world.end() && !move_parent::near_origin(it->second.data())) {
+            place = it->second;
+        }
         if (auto ack = start_action_ack(one)) {
             constexpr size_t ts_at = off::kActionTs + kAck;
             if (game_now && ack->size() >= ts_at + 8) std::memcpy(ack->data() + ts_at, &*game_now, 8);
+            // 12-04 (administrator-94, sungwoo 0.5.18): with no placing Move, 11 of
+            // 12 copies whose first action landed read (0,0,0) 1.0-1.5 s later;
+            // all 9 whose action never landed were placed. These actions are the
+            // sender's record (seconds to minutes old): their MoveData position
+            // may be stale or relative. They are the copy's pose: put them where
+            // the copy is.
+            if (place) {
+                const size_t base = kActionMoveData + kAck;
+                if (described < 12) {
+                    ++described;
+                    float w[3], l[3];
+                    std::memcpy(w, one.data() + kActionMoveData + move_parent::kWorldPos, 12);
+                    std::memcpy(l, one.data() + kActionMoveData + move_parent::kLocalPos, 12);
+                    log::info("Enemy relay: copy 0x{:08X} start action: pos ({:.1f}, {:.1f}, {:.1f}) parent 0x{:08X} "
+                              "local ({:.1f}, {:.1f}, {:.1f}) target 0x{:08X} lower 0x{:08X} -> placed at "
+                              "({:.1f}, {:.1f}, {:.1f})",
+                              key, w[0], w[1], w[2], u32_at(one, kActionMoveData + move_parent::kParent), l[0], l[1],
+                              l[2], u32_at(one, off::kActionTarget), u32_at(one, off::kActionLowerNew), (*place)[0],
+                              (*place)[1], (*place)[2]);
+                }
+                if (base + move_parent::kEnd <= ack->size()) {
+                    std::memcpy(ack->data() + base + move_parent::kWorldPos, place->data(), 12);
+                    move_parent::flatten(*ack, base, place->data());
+                }
+                g_last_world[key] = *place;
+            }
             enqueue_at(make_packet(off::kOpStartActionAck, *ack), due_ms ? due_ms : steady_ms(), /*movement=*/false);
             ++with_action;
         }
