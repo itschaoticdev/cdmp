@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <map>
 #include <set>
 #include <mutex>
@@ -160,6 +161,11 @@ uint32_t g_own_horse = 0;           // copy of g_horse_key for the writer thread
 // name any of them as the mod's horse key, which every receiver treats as
 // "the sender's horse" (dropped there while it has no horse copy).
 std::vector<uint32_t> g_own_horses;   // g_mutex
+// Player numbers this session gave us before the current one (g_mutex): a
+// later load can still name them, and on the other side one of them may be
+// that player's own (refused there before 0.5.30).
+std::vector<uint32_t> g_old_player_keys;
+uint32_t g_old_keys_logged_gen = 0xFFFFFFFF;  // g_mutex
 std::vector<uint32_t> g_own_horses_w; // writer-thread copy
 uint64_t g_horse_rewrites = 0;
 // Horse movement: it sends its own Moves only ~1/s, so while nobody rides it
@@ -760,6 +766,10 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
         if (tf && std::fabs(p[0]) < off::kLoadingParkRadius &&
             std::fabs(p[1] - off::kLoadingParkHeight) < off::kLoadingParkRadius &&
             std::fabs(p[2]) < off::kLoadingParkRadius) {
+            if (std::find(g_old_player_keys.begin(), g_old_player_keys.end(), actor) == g_old_player_keys.end() &&
+                g_old_player_keys.size() < 16) {
+                g_old_player_keys.push_back(actor);
+            }
             log::info("Capture: ignoring the default character load at (0, 1000, 0)");
             return;
         }
@@ -783,6 +793,11 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
         g_user_pos_from_end = from_end;
         g_user = std::move(payload);
         g_user_key = key;
+        if (g_player_key && g_player_key != actor &&
+            std::find(g_old_player_keys.begin(), g_old_player_keys.end(), g_player_key) == g_old_player_keys.end() &&
+            g_old_player_keys.size() < 16) {
+            g_old_player_keys.push_back(g_player_key);
+        }
         g_player_key = actor;
         g_equip_key = actor;
         g_body.clear();  // a body seen before this user packet belongs to an older load
@@ -1061,6 +1076,32 @@ std::optional<proto::SpawnInfo> capture_spawn_info(const proto::Vec3& pos, const
     info.rot = rot;
     info.user = g_user;
     info.body = g_body;
+    // Earlier player numbers of ours left in the load: name the current one
+    // instead, so a receiver whose own player has that number (on any version)
+    // does not refuse the character.
+    {
+        int n = 0;
+        std::string which;
+        for (uint32_t old : g_old_player_keys) {
+            if (!old || old == g_player_key || old == kPuppetPlayer) continue;
+            int here = 0;
+            for (auto* v : {&info.user, &info.body}) {
+                for (size_t i = 0; i + 4 <= v->size(); ++i) {
+                    if (std::memcmp(v->data() + i, &old, 4) != 0) continue;
+                    std::memcpy(v->data() + i, &g_player_key, 4);
+                    ++here;
+                    i += 3;
+                }
+            }
+            if (here) which += std::format("{}0x{:08X} x{}", which.empty() ? "" : ", ", old, here);
+            n += here;
+        }
+        if (n && g_old_keys_logged_gen != g_generation.load()) {
+            g_old_keys_logged_gen = g_generation.load();
+            log::info("Co-op: our character named earlier player numbers of ours ({}); sent as 0x{:08X}", which,
+                      g_player_key);
+        }
+    }
     if (!g_horse.empty()) {
         info.horse_key = g_horse_key;
         info.horse = g_horse;

@@ -1367,6 +1367,8 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
         log::warn("Puppet: the other player's character names impossible keys; not loaded");
         return false;
     }
+    // Our own player key, read before g_mutex (capture has its own lock).
+    const uint32_t own_player = capture_own_player_key();
     {
         std::lock_guard lock(g_mutex);
         if (g_spawned) {
@@ -1379,6 +1381,28 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
             const int c = replace_u32(*v, info.body_key, kPuppetBody);
             log::info("Puppet: rewrote keys in {} packet: user x{}, player x{}, body x{}",
                       v == &user ? "user" : "body", a, b, c);
+            // A sender who loaded again in the same session gets a new player
+            // number (0xA0100001 -> 0xA010000F), but its load still names the
+            // old one in places. When that old number is OUR player's, the
+            // check below refused the whole character (Joseph/elija and
+            // laurence/machiats 12-04). It was the sender's own player, so it
+            // means the copy.
+            if (own_player && own_player != info.player_key) {
+                std::string at;
+                int n = 0;
+                for (size_t i = 0; i + 4 <= v->size(); ++i) {
+                    if (std::memcmp(v->data() + i, &own_player, 4) != 0) continue;
+                    if (n < 6) at += std::format("{}+0x{:X}", n ? ", " : "", i);
+                    std::memcpy(v->data() + i, &kPuppetPlayer, 4);
+                    ++n;
+                    i += 3;
+                }
+                if (n) {
+                    log::info("Puppet: the other player's {} packet still named an earlier player number of "
+                              "theirs, 0x{:08X} (ours too), x{} at {}; it now names the copy",
+                              v == &user ? "user" : "body", own_player, n, at);
+                }
+            }
         }
         g_spawned = true;
         g_sender_riding = false;
@@ -1474,16 +1498,26 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
     {
         const auto u = record_chain(user);
         const auto b = record_chain(body);
-        const bool ok = u && b && u->size() == 2 && b->size() == 1 && (*u)[0].type == 0 &&
-                        (*u)[0].key == kPuppetUser && head_is((*u)[1], 1, kPuppetPlayer, kPuppetUser, 0) &&
-                        head_is((*b)[0], 7, kPuppetBody, 0, 0xFF) && !names_our_player(user) &&
-                        !names_our_player(body);
-        if (!ok) {
+        const char* why = nullptr;
+        if (!u || !b || u->size() != 2 || b->size() != 1) why = "record count";
+        else if ((*u)[0].type != 0 || (*u)[0].key != kPuppetUser) why = "user record head";
+        else if (!head_is((*u)[1], 1, kPuppetPlayer, kPuppetUser, 0)) why = "player record head";
+        else if (!head_is((*b)[0], 7, kPuppetBody, 0, 0xFF)) why = "body record head";
+        else if (names_our_player(user) || names_our_player(body)) why = "names our own player";
+        if (why) {
+            std::string heads;
+            for (const auto* c : {&u, &b}) {
+                if (!*c) continue;
+                for (const auto& h : **c) {
+                    heads += std::format(" [type {} key 0x{:08X} owner 0x{:08X} index {}]", h.type, h.key, h.owner,
+                                         h.index);
+                }
+            }
             std::lock_guard lock(g_mutex);
             g_spawned = false;
-            log::warn("Puppet: the other player's character is not a plain player load (records {}/{}); "
+            log::warn("Puppet: the other player's character is not a plain player load (records {}/{}, {}:{}); "
                       "not loaded",
-                      u ? static_cast<int>(u->size()) : -1, b ? static_cast<int>(b->size()) : -1);
+                      u ? static_cast<int>(u->size()) : -1, b ? static_cast<int>(b->size()) : -1, why, heads);
             return false;
         }
     }
