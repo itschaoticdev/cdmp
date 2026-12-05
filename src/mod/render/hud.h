@@ -39,7 +39,8 @@ void hud_draw(float width, float height);
 // supported yet (co-op off), or a mod update was downloaded (restart to use it). Shown in
 // colour at the top of the panel, and for the first kNoticeBannerMs as a banner at the top
 // of the screen even while the panel is hidden with F8. Any thread; "" clears the slot.
-enum class NoticeSlot { GameBuild = 0, Update = 1 };
+enum class NoticeSlot { GameBuild = 0, Update = 1, Character = 2 };
+inline constexpr int kNoticeSlots = 3;
 inline constexpr unsigned kNoticeBannerMs = 120000;
 void hud_notice(NoticeSlot slot, std::string text, bool warn);
 

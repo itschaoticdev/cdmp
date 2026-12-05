@@ -18,6 +18,7 @@
 #include "common/character_no.h"
 #include "common/equip_state.h"
 #include "common/load_transform.h"
+#include "mod/render/hud.h"
 #include "mod/game/actor_lookup.h"
 #include "mod/game/game_clock.h"
 #include "mod/game/offsets.h"
@@ -787,7 +788,11 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
         g_body.clear();  // a body seen before this user packet belongs to an older load
         log::info("Capture: user template (user 0x{:08X}, player 0x{:08X}, kind {}, {} bytes, {})", key, actor,
                   g_user[0x0D], g_user.size(), g_user_in_world ? "in the world" : "while loading");
-        if (g_fallback_key.exchange(0)) log::info("Capture: our character load came; the fallback key is off");
+        if (g_fallback_key.exchange(0)) {
+            log::info("Capture: our character load came; the fallback key is off");
+            render::hud_notice(render::NoticeSlot::Character, "your character is ready: the other player can see you now",
+                               false);
+        }
         if (g_user.size() >= character_no::kFirstAt + 8) {
             // What the other player's copy has to replace (remote_puppet.cpp
             // set_character_no): logged so one sender log shows its layout.
@@ -965,6 +970,12 @@ void capture_tick() {
                       "the controlled actor 0x{:08X}, so the other player's moves can show. The other player can't "
                       "see us until one comes (a fast travel may send one). Please report this line.",
                       (now - since) / 1000, ck);
+            // Some saves never send one at all (wario 12-04, 0.5.28: only the parked
+            // default load, no cut or lost packet). A save loaded again from the menu
+            // does send it (67uli 12-04 21:57): say so on screen.
+            render::hud_notice(render::NoticeSlot::Character,
+                               "the other player can't see you yet - try loading your save again (menu > Load)",
+                               true);
         }
     }
     {

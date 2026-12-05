@@ -31,12 +31,12 @@ struct Notice {
     bool warn = false;
     ULONGLONG since = 0;  // GetTickCount64 when set
 };
-Notice g_notices[2];
+Notice g_notices[kNoticeSlots];
 
 void text_shadowed(ImDrawList* dl, ImVec2 pos, ImU32 color, const char* text);
 
 // Banner at the top centre of the screen for each notice younger than kNoticeBannerMs.
-void draw_notice_banners(const Notice (&notices)[2], float width) {
+void draw_notice_banners(const Notice (&notices)[kNoticeSlots], float width) {
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     const ULONGLONG now = GetTickCount64();
     float y = 14;
@@ -110,10 +110,10 @@ void hud_draw(float width, float height) {
     static bool camera_init = false;
     static ULONGLONG last_diag = 0;
 
-    Notice notices[2];
+    Notice notices[kNoticeSlots];
     {
         std::lock_guard lock(g_mutex);
-        for (int i = 0; i < 2; ++i) notices[i] = g_notices[i];
+        for (int i = 0; i < kNoticeSlots; ++i) notices[i] = g_notices[i];
     }
     draw_notice_banners(notices, width);
 
