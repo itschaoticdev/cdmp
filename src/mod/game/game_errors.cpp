@@ -172,8 +172,14 @@ void game_errors_drain() {
         // "Terminate 시작." = the game is quitting: it then ends its process
         // without DLL_PROCESS_DETACH, so the clean exit was never written and
         // every normal quit read as a crash at the next start (56 of 69 of 12-04).
+        // "종료 이벤트 발생" (quit event) is the other way out, e.g. quitting from
+        // the title screen: in all 19 logs that have it the game ended within
+        // 13 s, and only 2 of them also had "Terminate" (Azero273 12-04).
+        static constexpr char kQuitEvent[] =
+            "\xEC\xA2\x85\xEB\xA3\x8C \xEC\x9D\xB4\xEB\xB2\xA4\xED\x8A\xB8 \xEB\xB0\x9C\xEC\x83\x9D";
         static bool quit_marked = false;
-        if (!quit_marked && std::strncmp(e.text, "Terminate", 9) == 0) {
+        if (!quit_marked && (std::strncmp(e.text, "Terminate", 9) == 0 ||
+                             std::strncmp(e.text, kQuitEvent, sizeof kQuitEvent - 1) == 0)) {
             quit_marked = true;
             last_exit::mark_clean();
             log::info("Exit: the game is quitting; marked as a clean exit");
