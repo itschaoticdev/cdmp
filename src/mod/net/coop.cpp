@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <format>
 #include <vector>
@@ -256,12 +257,21 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
 
     // The sender dismounted: the copy would stay stuck; reload it where they are.
     if (puppet_take_reload_request() && puppet_spawned() && last_spawn_ && !remote_spawn_) {
-        remove_puppet(now_ms);
-        remote_spawn_ = last_spawn_;
-        if (const auto at = puppet_take_reload_at()) {
-            remote_spawn_->pos = *at;
-        } else if (const auto& rs = session_.remote_state()) {
-            remote_spawn_->pos = rs->pos;
+        // Never at the map origin (0.5.34 did it from a relative Move: Ash 12-05 22:00:04,
+        // their game ended 20 s later): the jump target, else their state position, else
+        // no reload at all.
+        auto at_origin = [](const proto::Vec3& p) { return std::fabs(p.x) < 100.0f && std::fabs(p.z) < 100.0f; };
+        std::optional<proto::Vec3> to = puppet_take_reload_at();
+        if (!to || at_origin(*to)) {
+            to.reset();
+            if (const auto& rs = session_.remote_state(); rs && !at_origin(rs->pos)) to = rs->pos;
+        }
+        if (to) {
+            remove_puppet(now_ms);
+            remote_spawn_ = last_spawn_;
+            remote_spawn_->pos = *to;
+        } else {
+            log::info("Co-op: reload skipped: their position reads as the map origin");
         }
     }
 

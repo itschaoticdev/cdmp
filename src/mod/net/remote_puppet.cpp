@@ -855,6 +855,7 @@ bool is_ride_action(uint32_t id) {
     return std::find(std::begin(kRideActions), std::end(kRideActions), id) != std::end(kRideActions);
 }
 uint32_t g_ride_id_drops = 0;
+uint32_t g_origin_moves_dropped = 0;
 
 // Where the last "their Move jumps" reload should put the copy: their new place
 // from that Move. Their state position can still be the old place for a while
@@ -1678,7 +1679,8 @@ bool puppet_take_reload_request() { return g_reload_request.exchange(false); }
 std::optional<proto::Vec3> puppet_take_reload_at() {
     AcquireSRWLockExclusive(&g_reload_at_lock);
     std::optional<proto::Vec3> at;
-    if (g_reload_at_ms && GetTickCount64() - g_reload_at_ms < 3000) at = g_reload_at;
+    const float p[3] = {g_reload_at.x, g_reload_at.y, g_reload_at.z};
+    if (g_reload_at_ms && GetTickCount64() - g_reload_at_ms < 3000 && !move_parent::near_origin(p)) at = g_reload_at;
     g_reload_at_ms = 0;
     ReleaseSRWLockExclusive(&g_reload_at_lock);
     return at;
@@ -2177,6 +2179,23 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 // (method, speed, the bytes after Path.local) is riding state. So the
                 // copy gets their last walking Move moved to where they are now.
                 rebuild_riding_move(payload);
+            }
+            // An unparented Move at the map origin is a horse-relative position with the
+            // parent already cleared (it comes once as they mount: KeksSkywalker + Ash
+            // 12-05 21:59:01 / 22:00:03, (1.76, 4.83, 1.19) = their Rotate's relative
+            // position). 0.5.34 took it as a "jump" target and spawned the copy at the
+            // origin; Ash's game ended 20 s later. Never a real place: dropped.
+            if (u32_at(payload, off::kMoveParent) == 0xFFFFFFFFu) {
+                float p0[3];
+                std::memcpy(p0, payload.data() + 0x04, sizeof p0);
+                if (move_parent::near_origin(p0)) {
+                    if (g_origin_moves_dropped++ < 10) {
+                        log::info("Puppet: their Move at the map origin ({:.2f}, {:.2f}, {:.2f}) left out (a relative "
+                                  "position without its parent)",
+                                  p0[0], p0[1], p0[2]);
+                    }
+                    return;
+                }
             }
             fill_gap_before(payload, move_hold);
             // A Move that puts the copy far away faster than anything moves (mounting a
