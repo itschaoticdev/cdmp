@@ -743,6 +743,7 @@ uint64_t g_last_move_ms = 0;    // steady_ms when it was processed
 uint64_t g_last_move_ts = 0;    // its timestamp (sender clock)
 float g_last_move_pos[3] = {NAN, NAN, NAN};
 Bytes g_last_free_move;         // last Move with no parent (walking): the template for riding ones
+uint64_t g_ride_template_own = 0;  // riding Moves rebuilt on our own walking Move (logged once)
 uint64_t g_ride_moves_rebuilt = 0;    // riding Moves sent as walking ones (no horse copy here)
 uint64_t g_ride_rotates_dropped = 0;  // their RotateActors while riding with no horse copy
 bool g_enemy_placing_move = false;    // puppet_spawn_enemy's placing Move (sent enemies to the origin)
@@ -857,7 +858,24 @@ bool sender_rides_unshown(uint64_t now) {
 // position; key and timestamp from the riding Move. Unchanged (flattened later
 // by settle_parent) when there is no walking Move yet or no usable position.
 void rebuild_riding_move(Bytes& riding) {
-    if (g_last_free_move.size() != off::kMoveReqSize || riding.size() != off::kMoveReqSize) return;
+    if (riding.size() != off::kMoveReqSize) return;
+    const Bytes* base = &g_last_free_move;
+    Bytes own;
+    if (g_last_free_move.size() != off::kMoveReqSize) {
+        // They have ridden since their copy came (no walking Move of theirs yet): the
+        // riding Move went in as it was and froze the copy at the map origin 5 s after
+        // every load (Katastrofi 12-05 03:06, Freelance 01:14:37). Our own walking Move
+        // has the same layout; with our keys taken out it serves until theirs comes.
+        own = capture_own_walking_move();
+        if (own.size() != off::kMoveReqSize) return;
+        if (const uint32_t k = capture_own_player_key()) replace_u32(own, k, kPuppetPlayer);
+        if (const uint32_t u = capture_own_user_key()) replace_u32(own, u, kPuppetUser);
+        base = &own;
+        if (g_ride_template_own++ == 0) {
+            log::info("Puppet: the other player has ridden since their copy came (no walking Move of theirs yet): "
+                      "our own walking Move is the template for their riding Moves until one comes");
+        }
+    }
     float pos[3];
     std::memcpy(pos, riding.data() + 0x4C, 12);
     if (!sane_pos(riding, 0x4C) || move_parent::near_origin(pos)) {
@@ -867,7 +885,7 @@ void rebuild_riding_move(Bytes& riding) {
         }
         std::memcpy(pos, g_remote_world.data(), 12);
     }
-    Bytes m = g_last_free_move;
+    Bytes m = *base;
     std::memcpy(m.data(), riding.data(), 4);  // key
     std::memcpy(m.data() + 0x04, pos, 12);
     std::memcpy(m.data() + 0x4C, pos, 12);

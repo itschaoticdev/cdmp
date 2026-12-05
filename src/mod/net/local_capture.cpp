@@ -165,6 +165,7 @@ std::vector<uint32_t> g_own_horses;   // g_mutex
 // later load can still name them, and on the other side one of them may be
 // that player's own (refused there before 0.5.30).
 std::vector<uint32_t> g_old_player_keys;
+Bytes g_own_walk_move;   // g_mutex: our last walking Move (head + zeros)
 uint32_t g_old_keys_logged_gen = 0xFFFFFFFF;  // g_mutex
 std::vector<uint32_t> g_own_horses_w; // writer-thread copy
 uint64_t g_horse_rewrites = 0;
@@ -924,6 +925,15 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
             horse_field(off::kActionTarget);
         }
     }
+    if (kind == proto::EventKind::Move && u32_at(payload, off::kMoveParent) == 0xFFFFFFFFu) {
+        // Our last walking Move, as the other side would get it (head + zeros): the template
+        // for the other player's riding Moves when they have sent no walking one yet
+        // (remote_puppet rebuild_riding_move; Katastrofi + Freelance 12-05).
+        Bytes w(payload.begin(), payload.begin() + kMoveWireSize);
+        w.resize(kMoveReqSize, 0);
+        std::lock_guard lock(g_mutex);
+        g_own_walk_move = std::move(w);
+    }
     if (kind == proto::EventKind::Move) {
         // Layout check for testers' logs: the timestamp must track the game
         // clock, and the u64 fields around it show where it went if not.
@@ -1154,6 +1164,11 @@ uint32_t capture_own_user_key() {
 uint32_t capture_own_player_key() {
     std::lock_guard lock(g_mutex);
     return g_player_key;
+}
+
+std::vector<uint8_t> capture_own_walking_move() {
+    std::lock_guard lock(g_mutex);
+    return g_own_walk_move;
 }
 
 std::optional<NearbyActor> capture_nearest_actor(const proto::Vec3& from, float max_m) {

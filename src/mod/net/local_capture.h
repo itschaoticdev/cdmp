@@ -53,6 +53,8 @@ void capture_note_in_world(bool in_world);
 uint32_t capture_horse_present();
 // Our own player actor's key (0xA01...), 0 until a save was loaded.
 uint32_t capture_own_player_key();
+// Our last walking MoveActorReq (head + zeros, as the other side receives it); empty if none yet.
+std::vector<uint8_t> capture_own_walking_move();
 // Our own user key (0x901...), 0 until a save was loaded.
 uint32_t capture_own_user_key();
 // True for a world character load seen (NPCs and enemies; not our pet,
