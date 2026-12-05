@@ -2250,7 +2250,16 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 const uint32_t parent = u32_at(payload, off::kActionParent);
                 const uint32_t horse = g_sender_horse;
                 const bool ours = parent == kPuppetHorse && g_horse_enabled && horse_copy_present();
-                const bool riding = parent == kPuppetHorse || (horse && parent == horse) || is_sender_mount(parent, now);
+                // Any other actor of the sender's world as parent: we have no copy of it.
+                // A horse summoned after a fast travel is new: its first riding actions
+                // came before any Move named it, went in flattened and froze the copy
+                // (TS+0x3DC 1) at the map origin 0.4 s later (nasooor141 + 67ULI 12-05
+                // 21:29:33, parent 0xB0100298; saqri 20:21:23, 0xB010014A; 12 of 90
+                // frozen reports had such an action among the last 3).
+                const bool foreign = parent != 0xFFFFFFFFu && parent != 0 && !is_puppet_key(parent);
+                if (foreign) note_sender_mount(parent, now);
+                const bool riding = parent == kPuppetHorse || (horse && parent == horse) || is_sender_mount(parent, now) ||
+                                    foreign;
                 const bool carried = parent != 0xFFFFFFFFu && parent != 0 && parent == g_move_parent &&
                                      now - g_move_parent_ms < kMoveParentFreshMs;
                 // Mounting and dismounting are not parented: they TARGET the horse
@@ -2267,6 +2276,12 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 // While their Moves hang on something we have no copy of, none go in.
                 const bool moves_on_other = sender_rides_unshown(now);
                 if ((!ours && (riding || carried || moves_on_other)) || on_horse) {
+                    static uint32_t foreign_logged = 0;
+                    if (foreign && parent != g_move_parent && foreign_logged < 10) {
+                        ++foreign_logged;
+                        log::info("Puppet: their action hangs on 0x{:08X}, which no Move named yet (a new horse?): "
+                                  "left out", parent);
+                    }
                     if (g_ride_actions_dropped++ == 0) {
                         log::info("Puppet: the other player rides or is carried (parent 0x{:08X}, target 0x{:08X}); "
                                   "their actions on it are left out (it is not here), their character moves at "
