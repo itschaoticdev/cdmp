@@ -2110,7 +2110,7 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                             rebuilt_move && u32_at(payload, off::kMoveParent) == 0xFFFFFFFFu};
                 std::lock_guard lock(g_recent_actions_mutex);
                 g_recent_moves.push_back(mn);
-                if (g_recent_moves.size() > 6) g_recent_moves.pop_front();
+                if (g_recent_moves.size() > 120) g_recent_moves.pop_front();
             }
             g_move_parent = raw_parent;
             g_move_parent_ms = now;
@@ -2415,12 +2415,22 @@ void watch_stuck() {
         return;
     }
     if (!off_since) off_since = now;
-    if (now - off_since < 4000 || now - last_reload < 20000) return;
+    // While they ride with no horse copy here the game freezes the copy
+    // (TS+0x3DC 1) at the map origin now and then: it is gone from view until
+    // reloaded, which took 4 s plus up to 20 s between reloads (cybornFR
+    // 12-05 01:18-01:19: 16 s at the origin between two). The flag says it at
+    // once, so reload after 0.5 s, at most every 5 s.
+    const bool frozen_riding = sender_rides_unshown(now) && game::transform_sync_frozen(kPuppetPlayer).value_or(0) == 1;
+    if (frozen_riding) {
+        if (now - off_since < 500 || now - last_reload < 5000) return;
+    } else if (now - off_since < 4000 || now - last_reload < 20000) {
+        return;
+    }
     const auto clock = game::client_game_clock_ms();
-    log::warn("Puppet: the copy is stuck ({:.1f} m from where its moves put it for 4 s); reloading it | copy at "
+    log::warn("Puppet: the copy is stuck ({:.1f} m from where its moves put it for {:.1f} s); reloading it | copy at "
               "({:.1f}, {:.1f}, {:.1f}) | {} | last Move ts {} vs game clock {} (correction {:+} ms)",
-              std::sqrt((at->x - told[0]) * (at->x - told[0]) + (at->z - told[2]) * (at->z - told[2])), at->x, at->y,
-              at->z, game::transform_sync_diag(kPuppetPlayer), g_told_ts.load(std::memory_order_relaxed),
+              std::sqrt((at->x - told[0]) * (at->x - told[0]) + (at->z - told[2]) * (at->z - told[2])),
+              static_cast<double>(now - off_since) / 1000.0, at->x, at->y, at->z, game::transform_sync_diag(kPuppetPlayer), g_told_ts.load(std::memory_order_relaxed),
               clock ? static_cast<int64_t>(*clock) : -1, game::client_clock_correction_ms());
     {
         std::string recent;
@@ -2435,7 +2445,15 @@ void watch_stuck() {
                   now - off_since, now % 100000, events.empty() ? std::string("none") : events);
         std::string moves;
         const MoveNote* prev = nullptr;
+        // From 1.5 s before it left its path to 0.3 s after, every 3rd Move.
+        std::vector<MoveNote> around;
         for (const auto& m : g_recent_moves) {
+            if (m.at + 1500 >= off_since && m.at <= off_since + 300) around.push_back(m);
+        }
+        std::vector<MoveNote> picked;
+        for (size_t i = 0; i < around.size(); i += 3) picked.push_back(around[i]);
+        if (picked.empty() && !g_recent_moves.empty()) picked.push_back(g_recent_moves.back());
+        for (const auto& m : picked) {
             moves += std::format("{}{}: ({:.1f}, {:.1f}, {:.1f}){}", moves.empty() ? "" : " | ", m.at % 100000, m.p[0],
                                  m.p[1], m.p[2], m.rebuilt ? " rebuilt" : "");
             if (prev && m.ts > prev->ts) {
@@ -2446,7 +2464,9 @@ void watch_stuck() {
             }
             prev = &m;
         }
-        log::info("Puppet: the last Moves that went to it (ms clock: position, speed from their timestamps): {}",
+        log::info("Puppet: Moves around the moment it left its path (at {}; ms clock: position, speed from their "
+                  "timestamps){}: {}",
+                  off_since % 100000, frozen_riding ? ", frozen while they ride" : "",
                   moves.empty() ? std::string("none") : moves);
     }
     g_reload_request = true;

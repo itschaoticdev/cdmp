@@ -79,6 +79,15 @@ std::optional<proto::Vec3> actor_world_position(uint32_t key) {
 }
 
 
+std::optional<uint8_t> transform_sync_frozen(uint32_t key) {
+    auto actor = find_actor(key);
+    if (!actor) return std::nullopt;
+    auto components = read_ptr(*actor + off::kActor_ComponentTable);
+    auto ts = components ? read_ptr(*components + kComponents_TransformSync) : std::nullopt;
+    if (!ts) return std::nullopt;
+    return read<uint8_t>(*ts + 0x3DC);
+}
+
 std::string transform_sync_diag(uint32_t key) {
     auto actor = find_actor(key);
     if (!actor) return "no actor";

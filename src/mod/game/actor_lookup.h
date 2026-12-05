@@ -26,6 +26,8 @@ bool actor_world_transform(uint32_t key, proto::Vec3& pos, proto::Quat& rot);
 // Move applies), frozen +0x3DC, pending corrections +0x5B8, last tick +0x18 and the
 // time of the previous position +0x5C0. "no actor" / "no TransformSync" when missing.
 std::string transform_sync_diag(uint32_t key);
+// TS+0x3DC, the game's frozen flag (1 = Moves ignored); nullopt if unreadable.
+std::optional<uint8_t> transform_sync_frozen(uint32_t key);
 // The client's position buffer of a network-driven actor, as one log fragment
 // (movimiento-remoto-cliente.md section 2, offsets of build 2976, unverified on
 // 3850): control mode flags [[CC+0x60]+0x10], owner user actor+0x90, movement
