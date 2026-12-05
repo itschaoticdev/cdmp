@@ -258,7 +258,11 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     if (puppet_take_reload_request() && puppet_spawned() && last_spawn_ && !remote_spawn_) {
         remove_puppet(now_ms);
         remote_spawn_ = last_spawn_;
-        if (const auto& rs = session_.remote_state()) remote_spawn_->pos = rs->pos;
+        if (const auto at = puppet_take_reload_at()) {
+            remote_spawn_->pos = *at;
+        } else if (const auto& rs = session_.remote_state()) {
+            remote_spawn_->pos = rs->pos;
+        }
     }
 
     // Vanished copy (loading screen, area change): load it again.

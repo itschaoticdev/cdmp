@@ -848,6 +848,22 @@ bool is_sender_mount(uint32_t key, uint64_t now) {
     return false;
 }
 
+// Riding action ids (StartAction upper/lower): mounted states seen right before
+// the copy froze, and in our own horse's actions.
+constexpr uint32_t kRideActions[] = {0x26107D3Cu, 0x25DC7FB9u};
+bool is_ride_action(uint32_t id) {
+    return std::find(std::begin(kRideActions), std::end(kRideActions), id) != std::end(kRideActions);
+}
+uint32_t g_ride_id_drops = 0;
+
+// Where the last "their Move jumps" reload should put the copy: their new place
+// from that Move. Their state position can still be the old place for a while
+// after a fast travel (Kronic -> Anthony 12-05 12:01:34: reloaded 5.6 km back at
+// the old spot, frozen on the next Move, reloaded again 9 s later).
+SRWLOCK g_reload_at_lock = SRWLOCK_INIT;
+proto::Vec3 g_reload_at{};
+uint64_t g_reload_at_ms = 0;
+
 bool sender_rides_unshown(uint64_t now) {
     const uint32_t p = g_move_parent;
     if (p == 0xFFFFFFFFu || p == 0 || now - g_move_parent_ms >= kMoveParentFreshMs) return false;
@@ -1659,6 +1675,14 @@ void puppet_forget() {
 }
 
 bool puppet_take_reload_request() { return g_reload_request.exchange(false); }
+std::optional<proto::Vec3> puppet_take_reload_at() {
+    AcquireSRWLockExclusive(&g_reload_at_lock);
+    std::optional<proto::Vec3> at;
+    if (g_reload_at_ms && GetTickCount64() - g_reload_at_ms < 3000) at = g_reload_at;
+    g_reload_at_ms = 0;
+    ReleaseSRWLockExclusive(&g_reload_at_lock);
+    return at;
+}
 void puppet_request_reload() { g_reload_request = true; }
 int puppet_enemy_start_actions(const std::vector<uint8_t>& action_req, uint64_t due_ms) {
     // They are its pose, not movement: all stamped "now" on this client's game
@@ -2197,7 +2221,11 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
             g_move_parent_ms = now;
             note_sender_mount(raw_parent, now);
             if (jump_reload) {
-                g_reload_request = true;  // respawned where they are now (their state position)
+                AcquireSRWLockExclusive(&g_reload_at_lock);
+                g_reload_at = {g_last_move_pos[0], g_last_move_pos[1], g_last_move_pos[2]};
+                g_reload_at_ms = GetTickCount64();
+                ReleaseSRWLockExclusive(&g_reload_at_lock);
+                g_reload_request = true;  // respawned at that Move's place (puppet_take_reload_at)
                 return;
             }
             ack_op = off::kOpMoveActorAck;
@@ -2275,7 +2303,19 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 // animations), and played on a copy with no horse they freeze it too.
                 // While their Moves hang on something we have no copy of, none go in.
                 const bool moves_on_other = sender_rides_unshown(now);
-                if ((!ours && (riding || carried || moves_on_other)) || on_horse) {
+                // The riding actions themselves (our own horse plays 0x26107D3C too): with
+                // no horse copy they freeze the copy whatever their parent says. 71 of 97
+                // frozen reports in the live logs (to 12-05 12:02) had one of them among
+                // the last 3 actions that went in, mostly with parent none (Kronic 12:02:19
+                // mid-gallop, saqri 20:21:35); 0 of the stuck-but-not-frozen ones did.
+                const bool ride_action = !(g_horse_enabled && horse_copy_present()) &&
+                                         (is_ride_action(u32_at(payload, 0x04)) || is_ride_action(u32_at(payload, 0x08)) ||
+                                          is_ride_action(u32_at(payload, off::kActionLowerNew)));
+                if (ride_action && g_ride_id_drops++ < 10) {
+                    log::info("Puppet: their riding action ({:08X}>{:08X} lower {:08X}) left out (no horse copy here)",
+                              u32_at(payload, 0x04), u32_at(payload, 0x08), u32_at(payload, off::kActionLowerNew));
+                }
+                if ((!ours && (riding || carried || moves_on_other || ride_action)) || on_horse) {
                     static uint32_t foreign_logged = 0;
                     if (foreign && parent != g_move_parent && foreign_logged < 10) {
                         ++foreign_logged;

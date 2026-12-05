@@ -31,6 +31,9 @@ bool puppet_local_paused();
 // True once after the sender dismounted: without a real link to a horse the
 // copy stays stuck in the dismount pose (live tests), so co-op reloads it.
 bool puppet_take_reload_request();
+// Where that reload should put the copy, if a jumping Move of theirs asked for it
+// in the last 3 s (their new place; their state position may still be the old one).
+std::optional<proto::Vec3> puppet_take_reload_at();
 // Ask co-op to reload the copy where the sender is (any thread).
 void puppet_request_reload();
 // A copy of one of the sender's enemies (enemy_relay.h): its load, keys
