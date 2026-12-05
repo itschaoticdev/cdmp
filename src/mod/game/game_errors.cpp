@@ -64,9 +64,20 @@ bool copy_entry(uint64_t rsp, Entry& e) {
     }
 }
 
+// "Terminate 시작." / "종료 이벤트 발생" (quit event): the game is quitting. Marked here,
+// on the game's own thread, not in game_errors_drain: the game often ended its
+// process before the drain ran (11 clean marks vs 86 "did not exit cleanly" in the
+// live logs by 12-05; nasooor141 quit from the menu 3 times, all read as crashes).
+constexpr char kQuitEvent[] = "\xEC\xA2\x85\xEB\xA3\x8C \xEC\x9D\xB4\xEB\xB2\xA4\xED\x8A\xB8 \xEB\xB0\x9C\xEC\x83\x9D";
+bool is_quit_text(const char* text) {
+    return std::strncmp(text, "Terminate", 9) == 0 || std::strncmp(text, kQuitEvent, sizeof kQuitEvent - 1) == 0;
+}
+
 void on_error(safetyhook::Context& ctx) {
     Entry e;
     if (!copy_entry(ctx.rsp, e)) return;
+    static std::atomic<bool> quit_seen{false};
+    if (is_quit_text(e.text) && !quit_seen.exchange(true)) last_exit::on_process_exit();  // never waits
     if (!TryAcquireSRWLockExclusive(&g_lock)) {
         ++g_lost;
         return;
@@ -175,12 +186,10 @@ void game_errors_drain() {
         // "종료 이벤트 발생" (quit event) is the other way out, e.g. quitting from
         // the title screen: in all 19 logs that have it the game ended within
         // 13 s, and only 2 of them also had "Terminate" (Azero273 12-04).
-        static constexpr char kQuitEvent[] =
-            "\xEC\xA2\x85\xEB\xA3\x8C \xEC\x9D\xB4\xEB\xB2\xA4\xED\x8A\xB8 \xEB\xB0\x9C\xEC\x83\x9D";
-        static bool quit_marked = false;
-        if (!quit_marked && (std::strncmp(e.text, "Terminate", 9) == 0 ||
-                             std::strncmp(e.text, kQuitEvent, sizeof kQuitEvent - 1) == 0)) {
-            quit_marked = true;
+        // on_error already marked it; this only logs it (if the drain gets to run).
+        static bool quit_logged = false;
+        if (!quit_logged && is_quit_text(e.text)) {
+            quit_logged = true;
             last_exit::mark_clean();
             log::info("Exit: the game is quitting; marked as a clean exit");
         }
