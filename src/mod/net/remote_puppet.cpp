@@ -802,6 +802,8 @@ constexpr uint64_t kGapMinMs = 150;
 constexpr uint64_t kGapMaxMs = 3000;
 constexpr float kGapMinJump = 0.5f;   // metres
 constexpr float kGapMaxJump = 15.0f;  // beyond this it's a real teleport (fast travel)
+constexpr float kImpossibleSpeed = 40.0f;  // m/s: faster than any mount; a Move beyond it is a teleport
+uint64_t g_jump_reloads = 0;
 constexpr uint64_t kGapStepMs = 50;
 uint64_t g_gap_fills = 0;
 
@@ -2153,6 +2155,33 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 rebuild_riding_move(payload);
             }
             fill_gap_before(payload, move_hold);
+            // A Move that puts the copy far away faster than anything moves (mounting a
+            // horse 19 m off, fast travel, a relative position read as a world one) froze
+            // it (TS+0x3DC 1) at the map origin within a second (Henzel 12-05 03:07:13:
+            // 19 m in 60 ms, then frozen). Such a jump is a reload at their new place
+            // instead, like the stuck watch does after the freeze.
+            bool jump_reload = false;
+            if (g_last_move.size() == off::kMoveReqSize && u32_at(payload, off::kMoveParent) == 0xFFFFFFFFu &&
+                u32_at(g_last_move, off::kMoveParent) == 0xFFFFFFFFu) {
+                float a[3], b[3];
+                std::memcpy(a, g_last_move.data() + 0x04, sizeof a);
+                std::memcpy(b, payload.data() + 0x04, sizeof b);
+                uint64_t ts_new = 0;
+                std::memcpy(&ts_new, payload.data() + off::kMoveTs, 8);
+                const float dx = b[0] - a[0], dz = b[2] - a[2];
+                const float dist = std::sqrt(dx * dx + dz * dz);
+                const uint64_t dt = ts_new > g_last_move_ts ? ts_new - g_last_move_ts : 0;
+                static uint64_t last_jump_reload = 0;
+                if (dist > kGapMaxJump && (dt == 0 || dist * 1000.0f / static_cast<float>(dt) > kImpossibleSpeed) &&
+                    now - last_jump_reload >= 5000) {
+                    last_jump_reload = now;
+                    jump_reload = true;
+                    if (g_jump_reloads++ < 20) {
+                        log::info("Puppet: their Move jumps {:.1f} m in {} ms; the copy is loaded again at their new "
+                                  "place instead (a jump like that froze it)", dist, dt);
+                    }
+                }
+            }
             g_last_move = payload;
             g_last_move_ms = now;
             std::memcpy(&g_last_move_ts, payload.data() + off::kMoveTs, 8);
@@ -2167,6 +2196,10 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
             g_move_parent = raw_parent;
             g_move_parent_ms = now;
             note_sender_mount(raw_parent, now);
+            if (jump_reload) {
+                g_reload_request = true;  // respawned where they are now (their state position)
+                return;
+            }
             ack_op = off::kOpMoveActorAck;
             ack = move_ack(payload);
             if (raw_parent == kPuppetHorse) ride_horse(payload, now, move_hold);
