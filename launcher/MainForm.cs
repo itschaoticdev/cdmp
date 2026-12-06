@@ -8,7 +8,7 @@ public sealed class MainForm : Form
     public const string SiteUrl = "https://cdmp.breakneckhosting.com";
     // The CDMP Discord's permanent invite (server_ids.json "invite_url" from C:\cdmp_discord\setup_server.py).
     // While it is the placeholder, the footer shows no Discord link.
-    public const string DiscordUrl = "https://discord.gg/REPLACE_WITH_INVITE";
+    public const string DiscordUrl = "https://discord.gg/wv3TCdW7b4";
 
     /// <summary>The footer's text and its links: (start, length, url). Discord only once a real invite is set.</summary>
     internal static (string Text, List<(int Start, int Length, string Url)> Links) FooterLinks(string discordUrl)
