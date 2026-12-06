@@ -123,6 +123,8 @@ void puppet_want_rope_bend(bool on);
 // ([coop] horse=1; experimental, off by default). Call before
 // puppet_install_climb_fix.
 void puppet_set_horse_enabled(bool on);
+// [coop] ride_follow (default on): see watch_ride_follow in remote_puppet.cpp.
+void puppet_set_ride_follow(bool on);
 // Our own horse's StartActionReq (capture thread): its lower-layer action may
 // be the one the other player's horse copy is missing.
 void puppet_note_own_horse_action(const std::vector<uint8_t>& req);

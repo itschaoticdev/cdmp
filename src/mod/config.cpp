@@ -223,6 +223,7 @@ Config load_config(const std::wstring& ini_path) {
     c.coop_horse_wanted = read_uint(ini_path, L"coop", L"horse", 0) != 0;
     c.coop_horse = c.coop_horse_wanted && read_uint(ini_path, L"coop", L"horse_3850", 0) != 0;
     c.coop_equip = read_uint(ini_path, L"coop", L"equip", 1) != 0;
+    c.coop_ride_follow = read_uint(ini_path, L"coop", L"ride_follow", 1) != 0;
     c.coop_damage = read_uint(ini_path, L"coop", L"damage", 0) != 0;
     c.coop_map_pin = read_uint(ini_path, L"coop", L"map_pin", 1) != 0;
     c.coop_enemies_target_copy = read_uint(ini_path, L"coop", L"enemies_target_copy", 0) != 0;

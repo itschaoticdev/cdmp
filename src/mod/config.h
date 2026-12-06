@@ -91,6 +91,7 @@ struct Config {
     bool coop_horse_wanted = false;  // horse=1 in cdmp.ini (off on game 3850 without horse_3850=1)
     // Works since the copy got its own character number (live test 3).
     bool coop_equip = true;        // relay equipment changes
+    bool coop_ride_follow = true;  // rider with no horse copy: no Moves, reloaded at their place every few s
     // Mirrored damage: each world keeps its enemies; hits by the other player
     // are applied to our enemy of the same type nearest to theirs. Off by
     // default: it lets the other side hurt our world's NPCs (security review

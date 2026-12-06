@@ -865,6 +865,38 @@ SRWLOCK g_reload_at_lock = SRWLOCK_INIT;
 proto::Vec3 g_reload_at{};
 uint64_t g_reload_at_ms = 0;
 
+// Ride follow (0.5.39). Every fix since 0.5.12 took one more thing out of what reaches
+// the copy of a rider we have no horse copy for, and the game still froze it (TS+0x3DC 1)
+// at the map origin within seconds of every mount and every reload (franc + Markain
+// 12-06: 32 reloads in 10 min; DARKL, Rafa1 + visao the same day). Copies that get no
+// Moves at all stay where they were loaded (enemy copies: 13 of 13; the frozen flag is
+// 0 on all 1709 healthy copies in the logs). So while they ride unshown their copy gets
+// no Moves; it is loaded again at their real place when it is more than kFollowDist
+// behind, or frozen, at most every kFollowEveryMs, and once more where they dismount.
+constexpr float kFollowDist = 12.0f;
+constexpr uint64_t kFollowEveryMs = 4000;
+std::atomic<bool> g_ride_follow{true};
+std::atomic<bool> g_ride_following{false};
+SRWLOCK g_follow_lock = SRWLOCK_INIT;
+float g_follow_pos[3]{};
+uint64_t g_follow_ms = 0;  // steady ms of their last riding position
+uint64_t g_follow_held = 0, g_follow_reloads = 0;
+
+void note_follow_pos(const float p[3], uint64_t now) {
+    AcquireSRWLockExclusive(&g_follow_lock);
+    std::memcpy(g_follow_pos, p, sizeof g_follow_pos);
+    g_follow_ms = now;
+    ReleaseSRWLockExclusive(&g_follow_lock);
+}
+
+void request_reload_at(const float p[3]) {
+    AcquireSRWLockExclusive(&g_reload_at_lock);
+    g_reload_at = {p[0], p[1], p[2]};
+    g_reload_at_ms = GetTickCount64();
+    ReleaseSRWLockExclusive(&g_reload_at_lock);
+    g_reload_request = true;
+}
+
 bool sender_rides_unshown(uint64_t now) {
     const uint32_t p = g_move_parent;
     if (p == 0xFFFFFFFFu || p == 0 || now - g_move_parent_ms >= kMoveParentFreshMs) return false;
@@ -2194,6 +2226,41 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 // (method, speed, the bytes after Path.local) is riding state. So the
                 // copy gets their last walking Move moved to where they are now.
                 rebuild_riding_move(payload);
+                if (g_ride_follow.load(std::memory_order_relaxed)) {
+                    // Ride follow: no Move goes to the copy while they ride unshown.
+                    float p[3];
+                    bool have = false;
+                    if (u32_at(payload, off::kMoveParent) == 0xFFFFFFFFu) {
+                        std::memcpy(p, payload.data() + 0x04, sizeof p);
+                        have = !move_parent::near_origin(p);
+                    }
+                    if (!have && g_remote_world_ms && GetTickCount64() - g_remote_world_ms < kRemoteWorldFreshMs &&
+                        !move_parent::near_origin(g_remote_world.data())) {
+                        std::memcpy(p, g_remote_world.data(), sizeof p);
+                        have = true;
+                    }
+                    if (have) {
+                        note_follow_pos(p, now);
+                        // the jump check after they dismount compares with their real place
+                        g_last_move = payload;
+                        g_last_move_ms = now;
+                        std::memcpy(&g_last_move_ts, payload.data() + off::kMoveTs, 8);
+                        std::memcpy(g_last_move_pos, p, sizeof g_last_move_pos);
+                    }
+                    g_gap_ref_stale = true;
+                    g_move_parent = raw_parent;
+                    g_move_parent_ms = now;
+                    note_sender_mount(raw_parent, now);
+                    if (!g_ride_following.exchange(true)) {
+                        log::info("Puppet: ride follow: the other player rides 0x{:08X} and there is no horse copy: "
+                                  "their copy gets no Moves while they ride (they froze it at the map origin); it is "
+                                  "loaded again at their place when it falls {:.0f} m behind or freezes, at most "
+                                  "every {} s ({} riding Moves held so far)",
+                                  raw_parent, kFollowDist, kFollowEveryMs / 1000, g_follow_held);
+                    }
+                    ++g_follow_held;
+                    return;
+                }
             }
             // An unparented Move at the map origin is a horse-relative position with the
             // parent already cleared (it comes once as they mount: KeksSkywalker + Ash
@@ -2211,6 +2278,24 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                     }
                     return;
                 }
+            }
+            if (raw_parent == 0xFFFFFFFFu && g_ride_following.exchange(false)) {
+                // Off the horse (ride follow): the copy was loaded where they were up to
+                // kFollowDist ago; load it once more where they stand, then Moves go in again.
+                float p[3];
+                std::memcpy(p, payload.data() + 0x04, sizeof p);
+                g_last_move = payload;
+                g_last_move_ms = now;
+                std::memcpy(&g_last_move_ts, payload.data() + off::kMoveTs, 8);
+                std::memcpy(g_last_move_pos, p, sizeof g_last_move_pos);
+                g_move_parent = raw_parent;
+                g_move_parent_ms = now;
+                g_gap_ref_stale = true;
+                request_reload_at(p);
+                log::info("Puppet: ride follow: they are off the horse ({} riding Moves held, {} follow reloads); "
+                          "the copy is loaded at ({:.1f}, {:.1f}, {:.1f}) and gets their Moves again",
+                          g_follow_held, g_follow_reloads, p[0], p[1], p[2]);
+                return;
             }
             fill_gap_before(payload, move_hold);
             // A Move that puts the copy far away faster than anything moves (mounting a
@@ -2574,6 +2659,38 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
 
 uint64_t g_ride_forced_logged = 0;
 
+// Ride follow (see kFollowDist): the copy of a rider gets no Moves; load it again at
+// their place when it is too far behind, at the map origin or frozen.
+void watch_ride_follow() {
+    if (!g_ride_following.load(std::memory_order_relaxed) || !puppet_spawned()) return;
+    const uint64_t now = steady_ms();
+    static uint64_t last = 0;
+    if (now - last < kFollowEveryMs) return;
+    float p[3];
+    uint64_t ms;
+    AcquireSRWLockExclusive(&g_follow_lock);
+    std::memcpy(p, g_follow_pos, sizeof p);
+    ms = g_follow_ms;
+    ReleaseSRWLockExclusive(&g_follow_lock);
+    if (!ms || now - ms > 2000) return;  // nothing fresh from them (paused, loading)
+    const auto at = game::actor_world_position(kPuppetPlayer);
+    if (!at) return;  // gone from the world: coop.cpp loads it again
+    const float dx = at->x - p[0], dz = at->z - p[2];
+    const float dist = std::sqrt(dx * dx + dz * dz);
+    const float here[3] = {at->x, at->y, at->z};
+    const bool frozen = game::transform_sync_frozen(kPuppetPlayer).value_or(0) == 1;
+    const bool origin = move_parent::near_origin(here);
+    if (dist <= kFollowDist && !frozen && !origin) return;
+    last = now;
+    request_reload_at(p);
+    if (g_follow_reloads++ < 10 || g_follow_reloads % 50 == 0) {
+        log::info("Puppet: ride follow: copy loaded again at their place ({:.1f}, {:.1f}, {:.1f}), it was {:.0f} m "
+                  "away{}{} (reload {})",
+                  p[0], p[1], p[2], dist, frozen ? ", frozen" : "", origin ? ", at the map origin" : "",
+                  g_follow_reloads);
+    }
+}
+
 // A copy that stays far from where its moves put it, while they keep coming,
 // is stuck: load it again. Not while riding (the horse moves it) and at most
 // every 20 s.
@@ -2802,6 +2919,7 @@ void puppet_tick() {
             g_own_actor = own ? game::find_actor(own).value_or(0) : 0;
         }
     }
+    watch_ride_follow();
     watch_stuck();
     if (const bool paused = g_paused_now.load(std::memory_order_relaxed); paused != g_paused_logged) {
         log::info("Puppet: this game is {}", paused ? "paused (menu): copy movement held back"
@@ -3568,6 +3686,13 @@ void puppet_observe_s2c(const uint8_t* packet, size_t size) {
 }  // namespace cdmp::net
 
 namespace cdmp::net {
+void puppet_set_ride_follow(bool on) {
+    g_ride_follow = on;
+    if (!on) g_ride_following = false;
+    log::info("Puppet: ride follow {}", on ? "on (a rider with no horse copy is loaded again at their place)"
+                                           : "off ([coop] ride_follow=0)");
+}
+
 void puppet_set_horse_enabled(bool on) {
     g_horse_enabled = on;
     log::info("Puppet: horse {}", on ? "enabled (experimental)" : "disabled");

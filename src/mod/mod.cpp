@@ -1012,6 +1012,7 @@ DWORD WINAPI worker(LPVOID) {
         const bool sniffer = in_game && cfg.sniffer_enabled;
         if (in_game && !cfg.overlay_enabled) log::info("Overlay disabled in cdmp.ini");
         if (in_game && !cfg.sniffer_enabled) log::info("Sniffer disabled in cdmp.ini");
+        net::puppet_set_ride_follow(cfg.coop_ride_follow);
         if (overlay || sniffer) {
             if (overlay) render::hud_configure({cfg.overlay_self_marker, cfg.overlay_english});
             g_late_thread = CreateThread(nullptr, 0, late_init,
