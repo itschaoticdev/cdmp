@@ -1,15 +1,17 @@
 # Contributing
 
-This project is **no longer maintained** by its author: issues and pull requests may never be
-answered. The best way to continue it is to **fork it** and build your own version (keeping the
-GPL v3). These notes are what you need to know to work on it safely.
+This is the maintained fork of ByJunter's Crimson Desert Multiplayer (see README.md and
+CREDITS.md). Issues and pull requests are welcome here; questions and test reports go to the
+CDMP Discord (https://discord.gg/wv3TCdW7b4). Contributions are accepted under the GPL v3.
+These notes are what you need to know to work on it safely.
 
 ## Before you start
 
-- **Game build.** Everything (offsets, signatures, message ids, the tables in `src/common/*_2976.*`)
-  is for Crimson Desert **1.0.0.2976** (game version 2.03.02, PE timestamp `0x6AB28F00`, fixed
-  image base `0x140000000`). Write the build next to any new finding. A game update means
-  finding every address again.
+- **Game build.** Offsets, signatures and message ids are for one Crimson Desert build at a time:
+  currently **1.0.0.3850** (PE timestamp `0x6B0D18E9`, fixed image base `0x140000000`; see
+  `src/mod/game/offsets.h`). The upstream notes and the `*_2976.*` tables are for 1.0.0.2976.
+  Write the build next to any new finding. A game update means porting every address again
+  (`tools/port/`, and `tools/port/check_opcodes.py` on every port).
 - **Back up your saves** (`%LOCALAPPDATA%\Pearl Abyss\CD\save`) before any test that **writes**
   to the game's memory or injects messages.
 - **One game per PC.** Steam and the game's protection do not allow two copies on the same PC.

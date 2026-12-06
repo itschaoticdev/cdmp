@@ -9,6 +9,9 @@ public sealed class MainForm : Form
     // The CDMP Discord's permanent invite (server_ids.json "invite_url" from C:\cdmp_discord\setup_server.py).
     // While it is the placeholder, the footer shows no Discord link.
     public const string DiscordUrl = "https://discord.gg/wv3TCdW7b4";
+    // What the launcher and mod send (PRIVACY.md) and the licences of CDMP and what it bundles.
+    public const string PrivacyUrl = SiteUrl + "/privacy.html";
+    public const string LicencesUrl = SiteUrl + "/licences.html";
 
     /// <summary>The footer's text and its links: (start, length, url). Discord only once a real invite is set.</summary>
     internal static (string Text, List<(int Start, int Length, string Url)> Links) FooterLinks(string discordUrl)
@@ -16,12 +19,15 @@ public sealed class MainForm : Form
         var guide = L.T("Guide and source");
         var text = L.T("Not affiliated with Pearl Abyss. Free and open source (GPL-3.0). ") + guide;
         var links = new List<(int, int, string)> { (text.IndexOf(guide, StringComparison.Ordinal), guide.Length, SiteUrl) };
-        if (IsDiscordInvite(discordUrl))
+        void Add(string label, string url)
         {
             text += " | ";
-            links.Add((text.Length, "Discord".Length, discordUrl));
-            text += "Discord";
+            links.Add((text.Length, label.Length, url));
+            text += label;
         }
+        if (IsDiscordInvite(discordUrl)) Add("Discord", discordUrl);
+        Add("Privacy", PrivacyUrl);
+        Add("Licences", LicencesUrl);
         return (text, links);
     }
 
@@ -70,7 +76,7 @@ public sealed class MainForm : Form
     private readonly CheckBox _liveLog = new() { Text = "Share my log live with the CDMP developer while playing", AutoSize = true };
     private readonly Label _liveLogNote = new()
     {
-        Text = "Helps fix bugs. Includes your player name; room codes are removed. After a crash, the last log is sent once too.",
+        Text = "Helps fix bugs. Includes your player name and IP address; room codes are removed. After a crash, the last log is sent once too. See Privacy below.",
         AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(450, 0),
     };
     private readonly CheckBox _autoUpdate = new() { Text = "Update automatically (launcher and mod)", AutoSize = true };

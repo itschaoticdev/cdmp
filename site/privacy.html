@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy - Crimson Desert Multiplayer</title>
+<meta name="description" content="Unofficial co-op mod for Crimson Desert on PC. Play with a friend using a room code. Free and open source.">
+<style>
+:root {
+  --ground: #151517; --panel: #1f1f22; --line: #3a3a3f;
+  --ink: #e6e1d8; --muted: #9a958c; --faint: #66635e;
+  --accent: #9b1b1f; --accent-hover: #b52428;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 16px/1.55 "Segoe UI", system-ui, sans-serif; }
+a { color: var(--ink); }
+.wrap { max-width: 860px; margin: 0 auto; padding: 0 20px; }
+header { border-bottom: 1px solid var(--line); }
+header .wrap { display: flex; justify-content: space-between; align-items: baseline; padding-top: 16px; padding-bottom: 14px; gap: 16px; flex-wrap: wrap; }
+.brand { font: bold 20px Georgia, serif; text-decoration: none; }
+nav a { color: var(--muted); text-decoration: none; margin-left: 18px; font-size: 15px; }
+nav a:hover { color: var(--ink); }
+.intro { padding: 48px 0 36px; border-bottom: 1px solid var(--line); }
+h1 { font: bold 38px/1.15 Georgia, serif; margin: 0 0 12px; }
+.lead { color: var(--muted); font-size: 18px; max-width: 620px; margin: 0 0 26px; }
+.btn { display: inline-block; background: var(--accent); color: var(--ink); text-decoration: none; padding: 11px 22px; font-weight: 600; border: 1px solid var(--accent); }
+.btn:hover { background: var(--accent-hover); }
+.btn.plain { background: transparent; border-color: var(--muted); margin-left: 10px; }
+.btn.plain:hover { background: var(--line); }
+.meta { color: var(--faint); font-size: 13px; margin-top: 12px; }
+section { padding: 34px 0; border-bottom: 1px solid var(--line); }
+h2 { font: bold 22px Georgia, serif; margin: 0 0 14px; }
+ol, ul { margin: 0; padding-left: 22px; }
+li { margin: 6px 0; }
+.muted { color: var(--muted); }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
+.cols h3 { font-size: 15px; margin: 0 0 8px; color: var(--muted); font-weight: 600; }
+code { font: 14px Consolas, monospace; background: var(--panel); padding: 1px 5px; }
+table { border-collapse: collapse; width: 100%; font-size: 15px; }
+td { border-top: 1px solid var(--line); padding: 8px 10px 8px 0; vertical-align: top; }
+td:first-child { color: var(--muted); width: 34%; }
+footer { padding: 26px 0 40px; color: var(--faint); font-size: 13px; }
+footer a { color: var(--muted); }
+@media (max-width: 640px) {
+  h1 { font-size: 30px; }
+  .cols { grid-template-columns: 1fr; }
+  .btn.plain { margin: 10px 0 0; }
+  nav a { margin: 0 14px 0 0; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="./">Crimson Desert Multiplayer</a>
+    <nav><a href="/#play">How to play</a><a href="/#status">What works</a><a href="/#help">Help</a><a href="https://github.com/itschaoticdev/cdmp">Source</a><a href="https://discord.gg/wv3TCdW7b4">Discord</a></nav>
+  </div>
+</header>
+
+<main class="wrap doc">
+<h1>Privacy: what CDMP sends, and where</h1>
+<p>CDMP (the mod <code>cdmp.asi</code> and the CDMP launcher) is run by one maintainer (itschaoticdev, Discord:
+https://discord.gg/wv3TCdW7b4). It has no accounts, no ads and no analytics. This page lists
+every connection it makes. It describes the code in this repository; if the code and this
+page disagree, the code is wrong or this page is out of date. Please tell us.</p>
+<h2>1. Playing together</h2>
+<ul>
+<li><strong>Relay (room codes, the default):</strong> your game sends its co-op traffic to the CDMP relay
+  (<code>66.51.99.113</code>, UDP 37020), which passes it to the other players in your room. The relay sees
+  your IP address and port while you play, to forward packets and to limit abuse. It keeps them
+  in memory only and does not write them to disk; its log has only totals (rooms, packets).
+  The game traffic is encrypted with a key made from the room code; the relay does not have the
+  room code.</li>
+<li><strong>Steam transport (optional):</strong> traffic goes through Steam networking to the other player,
+  who then knows your Steam ID.</li>
+<li><strong>The other player</strong> sees your player name (<code>player_name</code> in <code>cdmp.ini</code>) and your character.</li>
+</ul>
+<h2>2. Public room list (off by default)</h2>
+<p>Only if the host ticks "List my game publicly" (<code>[relay] public=1</code>): the room's name, code,
+player count, game build and mod version go to <code>cdmp.breakneckhosting.com/api/rooms</code> and are
+shown to everyone in the launcher and in the CDMP Discord (#find-co-op-partner) until the room
+closes. The server keeps the host's IP address in memory to limit how many rooms one address
+can list; it is never shown.</p>
+<h2>3. Live log (ON by default)</h2>
+<p>While you play, the mod sends its log (<code>bin64\cdmp.log</code>) every few seconds over HTTPS to
+<code>cdmp.breakneckhosting.com/api/live</code>, and after a crash the end of the last log once more
+(<code>/api/report</code>). This is how most bugs in CDMP get found.</p>
+<ul>
+<li><strong>What is in it:</strong> your player name, whether you host or join, the mod version, the game
+  build, a random session id, and the mod's log lines (game events, positions in the game world,
+  errors, network statistics). <strong>Room codes are removed before sending.</strong></li>
+<li><strong>What the server adds:</strong> your <strong>IP address</strong> (written at the top of the stored log), and the
+  time.</li>
+<li><strong>Where it goes:</strong> stored on the CDMP server, readable by the maintainer. A short notice
+  ("live session" with your player name and role, and any error lines) is posted to private
+  staff channels on Discord (the maintainer's, and #live-logs in the CDMP Discord, staff only).</li>
+<li><strong>Turn it off:</strong> untick "Share my log live with the CDMP developer while playing" in the
+  launcher, or set <code>live_log=0</code> under <code>[report]</code> in <code>bin64\cdmp.ini</code>.</li>
+</ul>
+<h2>4. Send logs (only when you press it)</h2>
+<p>The launcher's <strong>Send logs</strong> button sends the end of <code>cdmp.log</code>, the probe's <code>cdmp_report.txt</code>,
+<code>cdmp.ini</code> (room code removed), your note and the contact name you type (optional) to
+<code>cdmp.breakneckhosting.com/api/report</code>. The server stores them with your IP address and posts
+them to the private staff channels above (#crash-reports in the CDMP Discord).</p>
+<h2>5. Updates</h2>
+<p>The launcher and the mod download the signed update list
+(<code>cdmp.breakneckhosting.com/update/manifest.txt</code>) and, when there is a newer version, the new
+files. Like any web request, the web server sees your IP address. Turn off automatic updates
+with the launcher's "Update automatically" box or <code>auto=0</code> under <code>[update]</code> in <code>cdmp.ini</code>.</p>
+<h2>How long, and deleting it</h2>
+<p>Logs and reports are kept until the maintainer deletes them; there is no automatic expiry yet.
+To have your logs deleted, open a ticket in the CDMP Discord (#open-a-ticket) with your player
+name and roughly when you played.</p>
+<h2>Not collected</h2>
+<p>No passwords, no payment data, no files other than those named above, nothing from your saves.
+CDMP never touches your Steam account, Steam Cloud or the game's store.</p>
+</main>
+<footer class="wrap">
+  Crimson Desert and Pearl Abyss are trademarks of Pearl Abyss Corp. CDMP is not affiliated with or endorsed by Pearl Abyss and contains no game files.<br>
+  Built on <a href="https://github.com/ByJunter/CrimsonDesertMultiplayer">ByJunter's Crimson Desert Multiplayer</a>. Free and open source under the GPL-3.0: <a href="https://github.com/itschaoticdev/cdmp">source code</a>. Community: <a href="https://discord.gg/wv3TCdW7b4">Discord</a>.
+  <br><a href="privacy.html">Privacy</a> · <a href="licences.html">Licences</a> · <a href="licences.html#credits">Credits</a>
+</footer>
+</body>
+</html>
