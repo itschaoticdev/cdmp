@@ -346,6 +346,26 @@ Check(new Settings().AutoUpdate, "auto-update defaults on");
     Mod.Remove(udir);
     Check(!File.Exists(Path.Combine(udir, "cdmp.asi")) && !File.Exists(Path.Combine(udir, "cdmp.asi.old")), "remove also takes the updater's leftovers");
     Directory.Delete(udir, true);
+    // No downgrade after the mod's own update (TESTING.txt for 0.5.38 still warned that Start "would put an older
+    // build back"): the mod swaps in place (src/mod/updater.cpp: cdmp.asi = the new version, the loaded one becomes
+    // cdmp.asi.old). Start/Install, Turn off/on and Remove must all leave the newer cdmp.asi alone.
+    {
+        var ddir = Path.Combine(Path.GetTempPath(), "cdmp_nodowngrade_test_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(ddir);
+        File.WriteAllText(Path.Combine(ddir, Game.Exe), "stand-in");
+        Mod.Install(ddir);  // the launcher's own (older) build + loader
+        var updated = FakeAsi(98, 7, 6, "self-updated");
+        File.Move(Path.Combine(ddir, "cdmp.asi"), Path.Combine(ddir, "cdmp.asi.old"));
+        File.WriteAllBytes(Path.Combine(ddir, "cdmp.asi"), updated);
+        Check(Mod.State(ddir) == ModState.Installed, "no-downgrade: self-updated mod counts as installed (Start skips Install)");
+        Check(!Mod.Install(ddir) && File.ReadAllBytes(Path.Combine(ddir, "cdmp.asi")).SequenceEqual(updated), "no-downgrade: Install keeps the self-updated mod");
+        Mod.TurnOff(ddir);
+        Mod.TurnOn(ddir);
+        Check(Mod.InstalledVersion(ddir) == new Version(98, 7, 6), "no-downgrade: off/on keeps the self-updated mod");
+        Check(!Mod.Install(ddir, FakeAsi(98, 7, 5, "older download")) && Mod.InstalledVersion(ddir) == new Version(98, 7, 6),
+              "no-downgrade: an older verified download doesn't replace it either");
+        Directory.Delete(ddir, true);
+    }
 }
 {
     // Self-update file swap: a stand-in exe replaced by a real versioned file (this launcher build's own dll).
