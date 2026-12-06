@@ -1222,6 +1222,21 @@ void layer_play_read(safetyhook::Context& ctx) {
     ctx.rip = g_layer_play_resume;
 }
 
+// off::kLayerPlaySite2: the same read one function later (action in rdx; the flag is ebp).
+SafetyHookMid g_layer_play2_hook;
+uintptr_t g_layer_play2_resume = 0;
+
+void layer_play2_read(safetyhook::Context& ctx) {
+    __try {
+        if (ctx.rdx != 0 && *reinterpret_cast<const uintptr_t*>(ctx.rdx + 0x28) != 0) return;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        // unreadable: skip it as well
+    }
+    ctx.rbp = 0;  // movzx ebp: the flag reads "no"
+    g_layer_play_skipped.fetch_add(1, std::memory_order_relaxed);
+    ctx.rip = g_layer_play2_resume;
+}
+
 bool g_layer_read_fixed_early = false;  // set before the hooks go in
 void copy_layer_read(safetyhook::Context& ctx) {
     const uint32_t key = copy_layer_read_would_fault(ctx.rcx, g_layer_read_fixed_early);
@@ -2848,8 +2863,9 @@ void puppet_tick() {
         static uint64_t last_log = 0;
         const uint64_t now = steady_ms();
         if (g_layer_play_skipped_logged == 0 || now - last_log >= 5000) {
-            log::info("Puppet: a layer update met a layer playing nothing; the read that crashed (exe+0x{:X}) was "
-                      "skipped {} times", off::kLayerPlaySite + off::kLayerPlayHookAt, plays);
+            log::info("Puppet: a layer update met a layer playing nothing; the reads that crashed (exe+0x{:X}, "
+                      "exe+0x{:X}) were skipped {} times", off::kLayerPlaySite + off::kLayerPlayHookAt,
+                      off::kLayerPlaySite2 + off::kLayerPlay2HookAt, plays);
             last_log = now;
             g_layer_play_skipped_logged = plays;
         }
@@ -3429,6 +3445,18 @@ bool puppet_install_layer_guards() {
                     log::warn("Puppet: layer play read (exe+0x{:X}) not recognised: not guarded",
                               off::kLayerPlaySite + off::kLayerPlayHookAt);
                 }
+                uint8_t s7[sizeof off::kLayerPlaySite2Head];
+                if (game::safe_read(base + off::kLayerPlaySite2, s7, sizeof s7) &&
+                    std::memcmp(s7, off::kLayerPlaySite2Head, sizeof s7) == 0) {
+                    g_layer_play2_resume = base + off::kLayerPlaySite2 + off::kLayerPlay2Resume;
+                    auto play2 = safetyhook::MidHook::create(
+                        reinterpret_cast<void*>(base + off::kLayerPlaySite2 + off::kLayerPlay2HookAt), layer_play2_read);
+                    if (play2) g_layer_play2_hook = std::move(*play2);
+                }
+                if (!g_layer_play2_hook) {
+                    log::warn("Puppet: second layer play read (exe+0x{:X}) not recognised: not guarded",
+                              off::kLayerPlaySite2 + off::kLayerPlay2HookAt);
+                }
                 if (!g_layer_record_hook) {
                     log::warn("Puppet: layer record read (exe+0x{:X}) not recognised: not guarded ({})",
                               off::kLayerRecordSite + off::kLayerRecordHookAt, record_why);
@@ -3449,12 +3477,14 @@ bool puppet_install_layer_guards() {
             g_layer_read_fixed_early = false;
             g_layer_record_hook = {};
             g_layer_play_hook = {};
+            g_layer_play2_hook = {};
             return false;
         }
-        log::info("Puppet: action-layer crash guard installed (layer read guard {}, record guard {}, play guard {})",
+        log::info("Puppet: action-layer crash guard installed (layer read guard {}, record guard {}, play guard {}, "
+                  "second play guard {})",
                   g_layer_read_fixed ? (g_layer_read_hook ? "on, blank stand-in + entry check" : "on, blank stand-in")
                   : g_layer_read_hook ? "on, skip" : "OFF",
-                  g_layer_record_hook ? "on" : "OFF", g_layer_play_hook ? "on" : "OFF");
+                  g_layer_record_hook ? "on" : "OFF", g_layer_play_hook ? "on" : "OFF", g_layer_play2_hook ? "on" : "OFF");
     }
     return true;
 }
