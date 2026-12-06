@@ -683,6 +683,30 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
         std::memcpy(&subject, packet + 5, 4);
         const uint32_t own = g_equip_key.load();
         if (own && subject == own && size - 5 <= proto::kMaxEventPayload - 2) {
+            // Each of these comes a few times a second at most. A wrong id (the
+            // 3460 ids up to 0.5.35) once matched a message the game sends ~750
+            // times a second, and the relay's per-sender cap then threw away our
+            // Moves as well: at most kRelayCapPerSec per message, the rest dropped.
+            constexpr uint32_t kRelayCapPerSec = 40;
+            static std::atomic<uint64_t> window_at[std::size(off::kRelayedAcks)];
+            static std::atomic<uint32_t> in_window[std::size(off::kRelayedAcks)];
+            static std::atomic<uint32_t> capped[std::size(off::kRelayedAcks)];
+            const size_t i = static_cast<size_t>(&r - off::kRelayedAcks);
+            const uint64_t now = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count());
+            if (now - window_at[i].load(std::memory_order_relaxed) >= 1000) {
+                window_at[i].store(now, std::memory_order_relaxed);
+                in_window[i].store(0, std::memory_order_relaxed);
+            }
+            if (in_window[i].fetch_add(1, std::memory_order_relaxed) >= kRelayCapPerSec) {
+                const uint32_t n = capped[i].fetch_add(1, std::memory_order_relaxed);
+                if (n % 1000 == 0) {
+                    log::warn("Capture: relayed message {} comes more than {}/s; the rest left out ({} so far)",
+                              op, kRelayCapPerSec, n + 1);
+                }
+                return;
+            }
             Bytes b(2 + size - 5);
             std::memcpy(b.data(), &op, 2);
             std::memcpy(b.data() + 2, packet + 5, size - 5);

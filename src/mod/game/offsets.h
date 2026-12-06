@@ -239,19 +239,25 @@ struct RelayedAck {
     bool fields_known = false;  // +0 and other[] / none[] are the only key fields
     uint16_t none[2] = {};      // key fields that must name no actor (else dropped). 0 = unused
 };
+// Message ids of game build 3850 (= 3840; tools/port/check_opcodes.py checks them
+// against troc_messages_<build>.csv). Until 0.5.36 these were still the 3460 ids:
+// HP / buffs / death never went across, and 2386 (UpdateStageStateAck here)
+// flooded the relay at ~750 packets/s, which then dropped the sender's Moves.
+// Sizes: troc_layout.py 3850 (StaticStat grew 41 -> 49).
 inline constexpr RelayedAck kRelayedAcks[] = {
-    {2740, false, 92, {0x54}},              // VaryHPAck: HP; +0x54 = who caused it
-    {2305, false, 90, {0x54}},              // DataDefinedRegenerateValueAck; +0x54 = source
-    {2362, false, 41, {}},                  // VaryDataDefinedStaticStatAck
-    {2677, true, 77, {0x18, 0x1C, 0x21}},   // ApplyBuffAck: caster, target, tagged source (0x22 = actor)
-    {2521, true, 77, {0x18, 0x1C, 0x21}},   // UnapplyBuffAck
-    {2386, false, 42, {}},                  // UpdateChangeBuffLevelAck
-    {3143, false, 118, {0x28}},             // UpdateElementalAck (wet, burning...); +0x28 = source
-    {2985, true, 19, {0x04}},               // NotifyHandleDeadAck: +0 dead (the sender), +4 killer
-    {2225, true, 0, {}},                    // NotifyHandleFatalAck
-    {3043, true, 0, {}},                    // NotifyHandleReviveAck
-    {3053, true, 18, {}},                   // ReviveAck
-    {2101, true, 279, {}},                  // CharacterCustomizationAck
+    {2202, false, 92, {0x54}},              // VaryHPAck: HP; +0x54 = who caused it
+    {2376, false, 90, {0x54}},              // DataDefinedRegenerateValueAck; +0x54 = source
+    {2897, false, 49, {}},                  // VaryDataDefinedStaticStatAck
+    {2989, true, 77, {0x18, 0x1C, 0x21}},   // ApplyBuffAck: caster, target, tagged source (0x22 = actor)
+    {2484, true, 77, {0x18, 0x1C, 0x21}},   // UnapplyBuffAck
+    {2787, false, 42, {}},                  // UpdateChangeBuffLevelAck
+    {2883, false, 118, {0x26, 0x28}},       // UpdateElementalAck (wet, burning...); source: +0x28 on old
+                                            // builds, the 3850 reader has a u32 at +0x26
+    {3073, true, 19, {0x04}},               // NotifyHandleDeadAck: +0 dead (the sender), +4 killer
+    {2492, true, 24, {}},                    // NotifyHandleFatalAck
+    {2261, true, 20, {}},                    // NotifyHandleReviveAck
+    {2676, true, 18, {}},                   // ReviveAck
+    {3097, true, 279, {}},                  // CharacterCustomizationAck
     // World interactions (interacciones-mundo.md): hooking a tree with the
     // rope. Carries a scene-object id (not an actor key), same on every PC.
     // +0 who hooks | +0x04 u8 slot | +0x05 u8 type | +0x09 u8 target class (2 =
@@ -259,7 +265,7 @@ inline constexpr RelayedAck kRelayedAcks[] = {
     // +0x1E u64 piece (made by the hooking client: local to its PC) | +0x26
     // vec3 hook point | +0x32 vec3 | +0x3E quat | +0x4E string ... (reader
     // 0xB5B710; arbol-cuerda-fallo.md).
-    {2395, true, 97, {}, true, {0x0A}},     // RemoteCatchResultAck
+    {2705, true, 97, {}, true, {0x0A}},     // RemoteCatchResultAck
 };
 inline constexpr uint16_t kOpRemoteCatchResultAck = 2705;
 inline constexpr size_t kRemoteCatchSceneId = 0x0E;  // 16 B
