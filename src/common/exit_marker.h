@@ -115,7 +115,7 @@ inline std::string duration(uint64_t s) {
 // (or there is no marker: a first run, or a version without markers).
 inline std::string unclean_note(const std::optional<Marker>& m) {
     if (!m || m->clean) return {};
-    std::string s = "previous run did not exit cleanly (uptime " + duration(m->uptime_s) + ", last state " +
+    std::string s = "previous run did not exit cleanly (ran at least " + duration(m->uptime_s) + ", last state " +
                     (m->state.empty() ? std::string("unknown") : m->state);
     if (m->faults) s += ", " + std::to_string(m->faults) + " fault line(s) logged";
     if (!m->started.empty()) s += ", started " + m->started;

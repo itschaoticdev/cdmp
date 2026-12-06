@@ -347,7 +347,7 @@ void test_exit_marker() {
     CHECK(back && !back->clean && back->uptime_s == 3725 && back->faults == 2);
     CHECK(back && back->state == "connected to 'Bob' as guest" && back->version == m.version);
     CHECK(em::unclean_note(back) ==
-          "previous run did not exit cleanly (uptime 1 h 02 m, last state connected to 'Bob' as guest, 2 fault "
+          "previous run did not exit cleanly (ran at least 1 h 02 m, last state connected to 'Bob' as guest, 2 fault "
           "line(s) logged, started 2026-11-30 15:00:00, 0.4.7 (build 1234ABCD))");
     m.clean = true;
     CHECK(em::unclean_note(em::parse(em::format(m))).empty());
@@ -356,6 +356,6 @@ void test_exit_marker() {
     CHECK(!em::parse("cdmp-exit 1\nuptime_s=5\n"));  // no clean line: not trusted
     const auto crlf = em::parse("cdmp-exit 1\r\nclean=0\r\nuptime_s=42\r\nstate=\r\nfuture=x\r\n");
     CHECK(crlf && !crlf->clean && crlf->uptime_s == 42);
-    CHECK(em::unclean_note(crlf) == "previous run did not exit cleanly (uptime 42 s, last state unknown)");
+    CHECK(em::unclean_note(crlf) == "previous run did not exit cleanly (ran at least 42 s, last state unknown)");
     CHECK(em::duration(125) == "2 m 05 s");
 }
