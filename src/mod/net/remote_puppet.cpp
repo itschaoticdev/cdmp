@@ -872,7 +872,7 @@ uint64_t g_reload_at_ms = 0;
 // Moves at all stay where they were loaded (enemy copies: 13 of 13; the frozen flag is
 // 0 on all 1709 healthy copies in the logs). So while they ride unshown their copy gets
 // no Moves; it is loaded again at their real place when it is more than kFollowDist
-// behind, or frozen, at most every kFollowEveryMs, and once more where they dismount.
+// behind or at the map origin, at most every kFollowEveryMs, and once more where they dismount.
 constexpr float kFollowDist = 12.0f;
 constexpr uint64_t kFollowEveryMs = 4000;
 std::atomic<bool> g_ride_follow{true};
@@ -2264,7 +2264,7 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                     if (!g_ride_following.exchange(true)) {
                         log::info("Puppet: ride follow: the other player rides 0x{:08X} and there is no horse copy: "
                                   "their copy gets no Moves while they ride (they froze it at the map origin); it is "
-                                  "loaded again at their place when it falls {:.0f} m behind or freezes, at most "
+                                  "loaded again at their place when it falls {:.0f} m behind or is at the map origin, at most "
                                   "every {} s ({} riding Moves held so far)",
                                   raw_parent, kFollowDist, kFollowEveryMs / 1000, g_follow_held);
                     }
@@ -2673,7 +2673,7 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
 uint64_t g_ride_forced_logged = 0;
 
 // Ride follow (see kFollowDist): the copy of a rider gets no Moves; load it again at
-// their place when it is too far behind, at the map origin or frozen.
+// their place when it is too far behind or at the map origin.
 void watch_ride_follow() {
     if (!g_ride_following.load(std::memory_order_relaxed) || !puppet_spawned()) return;
     const uint64_t now = steady_ms();
@@ -2709,7 +2709,10 @@ void watch_ride_follow() {
     const float here[3] = {at->x, at->y, at->z};
     const bool frozen = game::transform_sync_frozen(kPuppetPlayer).value_or(0) == 1;
     const bool origin = move_parent::near_origin(here);
-    if (dist <= kFollowDist && !frozen && !origin) return;
+    // Not on the frozen flag alone: with no Moves the game flags the copy frozen where it stands
+    // (0.5.39, Rafa1 watching visao 12-06 19:05-19:17: 11 of 11 follow reloads 'frozen', the copy 0-12 m
+    // from them, never at the origin). Only too far behind, or at the map origin.
+    if (dist <= kFollowDist && !origin) return;
     last = now;
     request_reload_at(p);
     if (g_follow_reloads++ < 10 || g_follow_reloads % 50 == 0) {
