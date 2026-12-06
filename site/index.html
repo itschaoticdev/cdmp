@@ -62,7 +62,7 @@ footer a { color: var(--muted); }
     <h1>Play Crimson Desert with a friend.</h1>
     <p class="lead">An unofficial co-op mod for the PC version. One player hosts, sends a room code, and the other joins. No Steam friendship or port forwarding needed.</p>
     <a class="btn" href="download/CDMP-Launcher.exe?v=0.6.5">Download the launcher</a><a class="btn plain" href="#play">How it works</a>
-    <p class="meta">Version 0.6.5 alpha, for Crimson Desert 1.0.0.3850. Windows, Steam version. Signed by Kodian Anderson. Free.</p>
+    <p class="meta">Version 0.6.5 alpha, for Crimson Desert 1.0.0.3850. Windows, Steam version. Launcher signed by Kodian Anderson. Free.</p>
     <p class="meta">Questions, bug reports and people to play with: <a href="https://discord.gg/wv3TCdW7b4">the CDMP Discord</a>.</p>
   </div>
 
@@ -87,9 +87,9 @@ footer a { color: var(--muted); }
         <ul>
           <li>Seeing each other move, climb, glide and fight</li>
           <li>Gear changes</li>
-          <li>Shared enemies: the guest's hits hurt, stagger and kill the host's enemies</li>
-          <li>Loot from kills</li>
-          <li>Horses (partly) and time of day</li>
+          <li>The host's enemies show up for the guest (fighting them together is still being tested)</li>
+          <li>Buffs, death and revive of the other player</li>
+          <li>Time of day follows the host</li>
         </ul>
       </div>
       <div>
@@ -98,6 +98,7 @@ footer a { color: var(--muted); }
           <li>The guest doesn't get quest progress or experience</li>
           <li>Bosses, riders and archers in towers</li>
           <li>The guest can see duplicate enemies</li>
+          <li>Riding: while your friend rides, their character can freeze and reload for a moment</li>
           <li>More than two players</li>
           <li>Game updates can break the mod until it's updated</li>
         </ul>
@@ -113,14 +114,15 @@ footer a { color: var(--muted); }
       <tr><td>We can't see each other</td><td>Check you both have the same launcher version and the guest typed the code right. The host has to be in the world first.</td></tr>
       <tr><td>The game updated and crashes</td><td>Remove the mod in the launcher and wait for an update.</td></tr>
       <tr><td>Removing the mod</td><td>Press <strong>Remove</strong> in the launcher. It only deletes the files it added.</td></tr>
-      <tr><td>Privacy</td><td>Games go through a relay, so players never see each other's IP. Everything is encrypted with a key from the room code, and the relay can't read it.</td></tr>
+      <tr><td>Privacy</td><td>Games go through a relay, so players never see each other's IP. Game traffic is encrypted with a key from the room code, and the relay can't read it. While you play, the mod sends its log to the CDMP server to help fix bugs (on by default; it includes your player name and IP address, never your room code). Untick "Share my log live" in the launcher to turn it off. <a href="privacy.html">Everything we collect</a>.</td></tr>
     </table>
   </section>
 </main>
 
 <footer class="wrap">
-  Not affiliated with or endorsed by Pearl Abyss. Crimson Desert belongs to Pearl Abyss.<br>
+  Crimson Desert and Pearl Abyss are trademarks of Pearl Abyss Corp. CDMP is not affiliated with or endorsed by Pearl Abyss and contains no game files.<br>
   Built on <a href="https://github.com/ByJunter/CrimsonDesertMultiplayer">ByJunter's Crimson Desert Multiplayer</a>. Free and open source under the GPL-3.0: <a href="https://github.com/itschaoticdev/cdmp">source code</a>. Community: <a href="https://discord.gg/wv3TCdW7b4">Discord</a>.
+  <br><a href="privacy.html">Privacy</a> · <a href="licences.html">Licences</a> · <a href="licences.html#credits">Credits</a>
 </footer>
 </body>
 </html>

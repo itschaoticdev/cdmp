@@ -1,6 +1,7 @@
 # Builds the public release: dist\release\CrimsonDesertMultiplayer-v<version>.zip
 # with the ASI loader, the mod, the host's and the guest's configs, the
-# instructions (Spanish and English) and the third-party licenses; plus a
+# instructions (Spanish and English), the GPL licence, the third-party licenses,
+# CREDITS, PRIVACY and SOURCE.txt (where the source of exactly this build is); plus a
 # separate zip with the debug symbols (cdmp.pdb), to keep and NOT to publish.
 # The version is the one in CMakeLists.txt. Build first (.\scripts\build.ps1).
 #
@@ -35,6 +36,26 @@ foreach ($f in 'cdmp.ini.anfitrion', 'cdmp.ini.invitado', 'LEEME.txt', 'README.t
 }
 Copy-Item (Join-Path $public 'cdmp.ini.invitado') (Join-Path $staging 'cdmp.ini')
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $staging 'LICENSE.txt')
+Copy-Item (Join-Path $root 'CREDITS.md') (Join-Path $staging 'CREDITS.txt')
+Copy-Item (Join-Path $root 'PRIVACY.md') (Join-Path $staging 'PRIVACY.txt')
+# GPL-3 section 6: say where the Corresponding Source of exactly this build is.
+$commit = (& git -C $root rev-parse HEAD 2>$null)
+if (-not $commit) { $commit = 'unknown (not built from a git checkout)' }
+@(
+    "Crimson Desert Multiplayer (CDMP) $version - source code",
+    '',
+    'CDMP is free software under the GNU GPL version 3 (LICENSE.txt). The complete source code of',
+    'this build, with the scripts to build it, is at:',
+    '',
+    '  https://github.com/itschaoticdev/cdmp',
+    "  commit $commit",
+    '',
+    'If that link ever stops working, ask in the CDMP Discord (https://discord.gg/wv3TCdW7b4) and',
+    'you will get the source of this exact build, at no charge beyond the cost of sending it.',
+    '',
+    'Based on Crimson Desert Multiplayer by ByJunter (GPL-3.0): https://github.com/ByJunter/CrimsonDesertMultiplayer',
+    'Not affiliated with or endorsed by Pearl Abyss.'
+) | Set-Content -Encoding utf8 (Join-Path $staging 'SOURCE.txt')
 
 Get-ChildItem $staging -File | Where-Object Name -ne 'SHA256.txt' | ForEach-Object {
     '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
