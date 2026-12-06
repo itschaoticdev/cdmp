@@ -368,6 +368,19 @@ Check(new Settings().AutoUpdate, "auto-update defaults on");
 // "Save backups" opens the folder the mod writes (phase1-robust: save_cdmp_backups next to the saves).
 Check(MainForm.SaveBackupFolder().EndsWith(@"\Pearl Abyss\CD\save_cdmp_backups"), "save backups folder is the mod's");
 
+// footer: Discord link only with a real invite
+{
+    var (t0, l0) = MainForm.FooterLinks("https://discord.gg/REPLACE_WITH_INVITE");
+    Check(l0.Count == 1 && !t0.Contains("Discord"), "placeholder invite: no Discord link");
+    Check(t0.Substring(l0[0].Start, l0[0].Length) == "Guide and source" && l0[0].Url == MainForm.SiteUrl, "guide link covers its words");
+    var (t1, l1) = MainForm.FooterLinks("https://discord.gg/AbC123x");
+    Check(l1.Count == 2 && t1.Substring(l1[1].Start, l1[1].Length) == "Discord" && l1[1].Url == "https://discord.gg/AbC123x", "real invite: Discord link");
+    Check(!MainForm.IsDiscordInvite("http://discord.gg/AbC123x") && !MainForm.IsDiscordInvite("https://discord.gg/") &&
+          !MainForm.IsDiscordInvite("https://discord.gg/a b") && !MainForm.IsDiscordInvite("https://evil.example/discord.gg/x"),
+          "only https discord.gg invites");
+    Check(MainForm.DiscordUrl == "https://discord.gg/REPLACE_WITH_INVITE" || MainForm.IsDiscordInvite(MainForm.DiscordUrl), "DiscordUrl is the placeholder or a valid invite");
+}
+
 {
     // Relay ping (RelayPing.cs): a guest Join for a random room, answered by a JoinAck (src/common/relay.h).
     var room = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };

@@ -6,6 +6,28 @@ namespace Cdmp.Launcher;
 public sealed class MainForm : Form
 {
     public const string SiteUrl = "https://cdmp.breakneckhosting.com";
+    // The CDMP Discord's permanent invite (server_ids.json "invite_url" from C:\cdmp_discord\setup_server.py).
+    // While it is the placeholder, the footer shows no Discord link.
+    public const string DiscordUrl = "https://discord.gg/REPLACE_WITH_INVITE";
+
+    /// <summary>The footer's text and its links: (start, length, url). Discord only once a real invite is set.</summary>
+    internal static (string Text, List<(int Start, int Length, string Url)> Links) FooterLinks(string discordUrl)
+    {
+        const string guide = "Guide and source";
+        var text = "Not affiliated with Pearl Abyss. Free and open source (GPL-3.0). " + guide;
+        var links = new List<(int, int, string)> { (text.IndexOf(guide, StringComparison.Ordinal), guide.Length, SiteUrl) };
+        if (IsDiscordInvite(discordUrl))
+        {
+            text += " | ";
+            links.Add((text.Length, "Discord".Length, discordUrl));
+            text += "Discord";
+        }
+        return (text, links);
+    }
+
+    internal static bool IsDiscordInvite(string url) =>
+        url.StartsWith("https://discord.gg/", StringComparison.Ordinal) && url.Length > "https://discord.gg/".Length &&
+        !url.Contains("REPLACE", StringComparison.Ordinal) && url["https://discord.gg/".Length..].All(char.IsAsciiLetterOrDigit);
 
     private readonly Settings _s = Settings.Load();
     // The developer's notice from the signed update list (Updater.cs): a banner above everything else.
@@ -137,14 +159,16 @@ public sealed class MainForm : Form
         _updateNote.Margin = new Padding(22, 0, 3, 0);
         root.Controls.Add(_updateNote);
 
+        var (footerText, footerLinks) = FooterLinks(DiscordUrl);
         var footer = new LinkLabel
         {
-            Text = "Not affiliated with Pearl Abyss. Free and open source (GPL-3.0). Guide and source",
+            Text = footerText,
             AutoSize = true, Font = Theme.Small, LinkColor = Theme.Muted, ActiveLinkColor = Theme.Ink, ForeColor = Theme.Faint,
             Margin = new Padding(3, 12, 3, 0), MaximumSize = new Size(470, 0),
         };
-        footer.LinkArea = new LinkArea(footer.Text.IndexOf("Guide", StringComparison.Ordinal), "Guide and source".Length);
-        footer.LinkClicked += (_, _) => Open(SiteUrl);
+        footer.Links.Clear();
+        foreach (var (start, length, url) in footerLinks) footer.Links.Add(start, length, url);
+        footer.LinkClicked += (_, e) => { if (e.Link?.LinkData is string url) Open(url); };
         root.Controls.Add(footer);
 
         Theme.Apply(this);

@@ -464,15 +464,16 @@ def make_handler(root):
             who = "{} ({}, {})".format(batch["name"] or "?", batch["role"], batch["version"] or "?")
             if new:
                 print("live session {} from {}: {}".format(batch["session"][:8], ip, who), flush=True)
-            hook = cfg.get("webhook")
-            if hook and new:
-                threading.Thread(target=_post_text_bg, daemon=True, args=(hook, (
-                    "**CDMP live session** {} - on the box: `py -3.12 -I C:\\cdmp_reports\\live_tail.py {} -f`"
-                    .format(who.replace("`", "'"), batch["session"][:8])),)).start()
-            if hook and alerts:
-                text = "**{}**:\n".format(who.replace("`", "'")) + "\n".join(
-                    "`{}`".format(a.replace("`", "'")[:300]) for a in alerts)
-                threading.Thread(target=_post_text_bg, args=(hook, text), daemon=True).start()
+            # the developer's webhook + the CDMP Discord's #live-logs (extra_live_webhooks)
+            for hook in [h for h in [cfg.get("webhook")] + list(cfg.get("extra_live_webhooks") or []) if h]:
+                if new:
+                    threading.Thread(target=_post_text_bg, daemon=True, args=(hook, (
+                        "**CDMP live session** {} - on the box: `py -3.12 -I C:\\cdmp_reports\\live_tail.py {} -f`"
+                        .format(who.replace("`", "'"), batch["session"][:8])),)).start()
+                if alerts:
+                    text = "**{}**:\n".format(who.replace("`", "'")) + "\n".join(
+                        "`{}`".format(a.replace("`", "'")[:300]) for a in alerts)
+                    threading.Thread(target=_post_text_bg, args=(hook, text), daemon=True).start()
             return self._send(200, {"ok": True})
 
         def do_rooms_post(self):
@@ -511,8 +512,9 @@ def make_handler(root):
                 cfg = json.load(open(os.path.join(root, "config.json"), encoding="utf-8"))
             except (OSError, ValueError):
                 cfg = {}
-            if cfg.get("webhook"):
-                threading.Thread(target=_post_bg, args=(cfg["webhook"], rep, rid, root), daemon=True).start()
+            # the developer's webhook + the CDMP Discord's #crash-reports (extra_report_webhooks)
+            for hook in [h for h in [cfg.get("webhook")] + list(cfg.get("extra_report_webhooks") or []) if h]:
+                threading.Thread(target=_post_bg, args=(hook, rep, rid, root), daemon=True).start()
             print("report #{} from {} ({} files)".format(rid, ip, len(rep["files"])), flush=True)
             return self._send(200, {"ok": True, "id": rid})
 
