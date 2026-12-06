@@ -71,6 +71,72 @@ internal static class Ini
         return string.Join("\r\n", lines);
     }
 
+    /// <summary>The value of key in [section], or null (commented-out keys don't count).</summary>
+    public static string? Get(string text, string section, string key)
+    {
+        string? current = null;
+        foreach (var raw in text.Replace("\r\n", "\n").Split('\n'))
+        {
+            var t = raw.Trim();
+            if (t.StartsWith('[') && t.EndsWith(']')) { current = t[1..^1].Trim(); continue; }
+            if (t.Length == 0 || t.StartsWith(';') || t.StartsWith('#') || current == null) continue;
+            int eq = t.IndexOf('=');
+            if (eq > 0 && current.Equals(section, StringComparison.OrdinalIgnoreCase)
+                && t[..eq].Trim().Equals(key, StringComparison.OrdinalIgnoreCase))
+                return t[(eq + 1)..].Trim();
+        }
+        return null;
+    }
+
+    /// <summary>Every (section, key, value) of an ini, in order (commented-out keys skipped).</summary>
+    public static IEnumerable<(string Section, string Key, string Value)> Entries(string text)
+    {
+        string? current = null;
+        foreach (var raw in text.Replace("\r\n", "\n").Split('\n'))
+        {
+            var t = raw.Trim();
+            if (t.StartsWith('[') && t.EndsWith(']')) { current = t[1..^1].Trim(); continue; }
+            if (t.Length == 0 || t.StartsWith(';') || t.StartsWith('#') || current == null) continue;
+            int eq = t.IndexOf('=');
+            if (eq > 0) yield return (current, t[..eq].Trim(), t[(eq + 1)..].Trim());
+        }
+    }
+
+    // The player's own choices in cdmp.ini that a Start must not reset to the template's value.
+    // Everything else follows the template, so a new mod version's defaults (fixes) still reach everyone.
+    public static readonly (string Section, string Key)[] Kept =
+    [
+        ("net", "ban_list"),
+        ("overlay", "enabled"),
+        ("overlay", "self_marker"),
+        ("overlay", "language"),
+        ("coop", "save_backup"),
+    ];
+
+    /// <summary>
+    /// The ini a Start writes: <paramref name="built"/> (template + the launcher's choices), with the
+    /// <see cref="Kept"/> keys of the old cdmp.ini, then every key of cdmp.user.ini on top (the place for
+    /// your own settings: the launcher never writes it). Keys the launcher sets (name, role, relay, room)
+    /// can't be overridden from cdmp.user.ini: the launcher's window decides those.
+    /// </summary>
+    public static string Merge(string built, string? oldIni, string? userIni)
+    {
+        if (oldIni != null)
+            foreach (var (section, key) in Kept)
+                if (Get(oldIni, section, key) is { } v) built = Set(built, section, key, v);
+        if (userIni != null)
+            foreach (var (section, key, value) in Entries(userIni))
+                if (!LauncherOwned(section, key)) built = Set(built, section, key, value);
+        return built;
+    }
+
+    private static bool LauncherOwned(string section, string key) => (section.ToLowerInvariant(), key.ToLowerInvariant()) switch
+    {
+        ("general", "player_name") or ("net", "transport") or ("net", "role") or ("relay", "server") or ("relay", "room")
+            or ("relay", "public") or ("relay", "public_name") or ("report", "live_log") or ("update", "auto") => true,
+        _ => false,
+    };
+
     /// <summary>Only what the mod reads in a name: printable ASCII, no '=' or newlines, 24 characters.</summary>
     public static string CleanName(string name)
     {
@@ -119,6 +185,8 @@ internal sealed class Settings
     /// <summary>Off by default: a host lists its room on the public room list ([relay] public).</summary>
     public bool PublicRoom { get; set; }
     public string PublicName { get; set; } = "";
+    /// <summary>"" = Windows' language when the launcher has it (en, es, ko), else English.</summary>
+    public string Language { get; set; } = "";
 
     private static string PathOf() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CDMP", "launcher.json");

@@ -13,8 +13,8 @@ public sealed class MainForm : Form
     /// <summary>The footer's text and its links: (start, length, url). Discord only once a real invite is set.</summary>
     internal static (string Text, List<(int Start, int Length, string Url)> Links) FooterLinks(string discordUrl)
     {
-        const string guide = "Guide and source";
-        var text = "Not affiliated with Pearl Abyss. Free and open source (GPL-3.0). " + guide;
+        var guide = L.T("Guide and source");
+        var text = L.T("Not affiliated with Pearl Abyss. Free and open source (GPL-3.0). ") + guide;
         var links = new List<(int, int, string)> { (text.IndexOf(guide, StringComparison.Ordinal), guide.Length, SiteUrl) };
         if (IsDiscordInvite(discordUrl))
         {
@@ -44,6 +44,18 @@ public sealed class MainForm : Form
     private readonly Label _modState = new() { AutoSize = true, Font = Theme.Body };
     private readonly Button _browse = new() { Text = "Change...", Width = 90, Height = 28 };
     private readonly Button _install = new() { Text = "Install", Width = 90, Height = 28 };
+    // Vanilla mode: the mod stays installed but the game starts without it (Mod.TurnOff / TurnOn).
+    private readonly Button _vanilla = new() { Text = "Turn off", Width = 90, Height = 28 };
+    // Other loaders, .asi mods and ReShade next to the game: named once, never blocking (OtherMods).
+    private readonly Label _otherMods = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(470, 0), Visible = false };
+    private readonly Button _diagnose = new() { Text = "Diagnose", Width = 100, Height = 28 };
+    // Language: one flat link per language (a ComboBox can't be themed dark); the current one is bright.
+    private readonly FlowLayoutPanel _langRow = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 6, 0, 0) };
+    private readonly Label _langLabel = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, Margin = new Padding(3, 3, 8, 0) };
+    private readonly List<LinkLabel> _langLinks = [];
+    private readonly Label _secGame = Section("Game"), _secName = Section("Your name"), _secPlay = Section("Play");
+    private readonly Label _sub = new() { ForeColor = Theme.Muted, AutoSize = true, Margin = new Padding(3, 0, 3, 14) };
+    private LinkLabel _footer = null!;
     private readonly TextBox _name = new() { Width = 260 };
     private readonly RadioButton _hostMode = new() { Text = "Host a game", AutoSize = true };
     private readonly RadioButton _joinMode = new() { Text = "Join a friend", AutoSize = true };
@@ -74,7 +86,7 @@ public sealed class MainForm : Form
     private readonly FlowLayoutPanel _joinPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 2) };
     // Public rooms: a host may list its room; a guest picks one from the "Servers" list.
     private readonly CheckBox _public = new() { Text = "List my game publicly (anyone can join)", AutoSize = true };
-    private readonly TextBox _publicName = new() { Width = 220, PlaceholderText = "Name in the list" };
+    private readonly TextBox _publicName = new() { Width = 190, PlaceholderText = "Name in the list" };
     private readonly FlowLayoutPanel _publicPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 2, 0, 2) };
     private readonly FlowLayoutPanel _serversPanel = new() { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = new Padding(0, 6, 0, 2) };
     private readonly ListView _servers = new()
@@ -89,6 +101,8 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
+        // CDMP_LANG (en, es, ko) overrides the saved choice: for screenshots and for a tester trying another language.
+        L.Use(Environment.GetEnvironmentVariable("CDMP_LANG") is { Length: > 0 } envLang ? envLang : _s.Language);
         Text = "Crimson Desert Multiplayer";
         BackColor = Theme.Ground;
         ForeColor = Theme.Ink;
@@ -104,21 +118,21 @@ public sealed class MainForm : Form
 
         root.Controls.Add(_notice);
         var title = new Label { Text = "Crimson Desert Multiplayer", Font = Theme.Title, ForeColor = Theme.Ink, AutoSize = true };
-        var sub = new Label { Text = $"Unofficial co-op mod, alpha {typeof(MainForm).Assembly.GetName().Version?.ToString(3)}", ForeColor = Theme.Muted, AutoSize = true, Margin = new Padding(3, 0, 3, 14) };
         root.Controls.Add(title);
-        root.Controls.Add(sub);
+        root.Controls.Add(_sub);
 
-        root.Controls.Add(Section("Game"));
+        root.Controls.Add(_secGame);
         var gameRow = Row(_gamePath);
         root.Controls.Add(gameRow);
         root.Controls.Add(Row(_modState));
         root.Controls.Add(Row(_buildOff));
-        root.Controls.Add(Row(_browse, _install));
+        root.Controls.Add(Row(_otherMods));
+        root.Controls.Add(Row(_browse, _install, _vanilla));
 
-        root.Controls.Add(Section("Your name"));
+        root.Controls.Add(_secName);
         root.Controls.Add(Row(_name));
 
-        root.Controls.Add(Section("Play"));
+        root.Controls.Add(_secPlay);
         root.Controls.Add(Row(_hostMode, _joinMode));
 
         _hostPanel.Controls.AddRange([_hostCode, _copy, _newCode]);
@@ -151,7 +165,7 @@ public sealed class MainForm : Form
         _ping.Margin = new Padding(3, 0, 3, 4);
         root.Controls.Add(_ping);
         root.Controls.Add(_status);
-        root.Controls.Add(Row(_sendLogs, _backups));
+        root.Controls.Add(Row(_sendLogs, _diagnose, _backups));
         root.Controls.Add(Row(_liveLog));
         _liveLogNote.Margin = new Padding(22, 0, 3, 0);
         root.Controls.Add(_liveLogNote);
@@ -159,15 +173,28 @@ public sealed class MainForm : Form
         _updateNote.Margin = new Padding(22, 0, 3, 0);
         root.Controls.Add(_updateNote);
 
-        var (footerText, footerLinks) = FooterLinks(DiscordUrl);
-        var footer = new LinkLabel
+        _langRow.Controls.Add(_langLabel);
+        foreach (var (code, langName) in L.Languages)
         {
-            Text = footerText,
+            var link = new LinkLabel
+            {
+                Text = langName, Tag = code, AutoSize = true, Font = Theme.Small, Margin = new Padding(0, 3, 10, 0),
+                LinkBehavior = LinkBehavior.HoverUnderline, ActiveLinkColor = Theme.Ink, Cursor = Cursors.Hand,
+            };
+            link.LinkClicked += (_, _) => SetLanguage(code);
+            // Obvious hover: the link lights up, not only an underline.
+            link.MouseEnter += (_, _) => { if (code != L.Current) link.LinkColor = Theme.Ink; };
+            link.MouseLeave += (_, _) => PaintLanguageLinks();
+            _langLinks.Add(link);
+            _langRow.Controls.Add(link);
+        }
+        root.Controls.Add(_langRow);
+
+        var footer = _footer = new LinkLabel
+        {
             AutoSize = true, Font = Theme.Small, LinkColor = Theme.Muted, ActiveLinkColor = Theme.Ink, ForeColor = Theme.Faint,
             Margin = new Padding(3, 12, 3, 0), MaximumSize = new Size(470, 0),
         };
-        footer.Links.Clear();
-        foreach (var (start, length, url) in footerLinks) footer.Links.Add(start, length, url);
         footer.LinkClicked += (_, e) => { if (e.Link?.LinkData is string url) Open(url); };
         root.Controls.Add(footer);
 
@@ -186,6 +213,15 @@ public sealed class MainForm : Form
 
         _browse.Click += (_, _) => PickGame();
         _install.Click += (_, _) => ToggleInstall();
+        _vanilla.Click += (_, _) => ToggleVanilla();
+        _diagnose.Click += (_, _) => MakeDiagnoseZip();
+        // Buttons grow with their text (Spanish and Korean labels are longer); never narrower than designed.
+        foreach (var b in new[] { _browse, _install, _vanilla, _copy, _newCode, _sendLogs, _diagnose, _backups, _refreshServers, _joinServer })
+        {
+            b.MinimumSize = b.Size;
+            b.AutoSize = true;
+            b.AutoSizeMode = AutoSizeMode.GrowOnly;
+        }
         _hostMode.CheckedChanged += (_, _) => ShowMode();
         _copy.Click += (_, _) => { Clipboard.SetText(RoomCode.Format(_s.HostCode!)); Status("Code copied. Send it to your friend."); };
         _newCode.Click += (_, _) => { _s.HostCode = RoomCode.New(); ShowMode(); _s.Save(); };
@@ -213,8 +249,7 @@ public sealed class MainForm : Form
         Shown += async (_, _) => await MeasurePingAsync();
 
         if (_s.GameDir == null || Game.BinFolder(_s.GameDir) == null) _s.GameDir = Game.Find();
-        RefreshGame();
-        ShowMode();
+        ApplyTexts();  // also RefreshGame + ShowMode
     }
 
     private static Label Section(string text) => new()
@@ -237,9 +272,11 @@ public sealed class MainForm : Form
         ShowBuildStatus(bin);
         if (bin == null)
         {
-            _gamePath.Text = "Crimson Desert not found. Click Change... and pick its folder.";
+            _gamePath.Text = L.T("Crimson Desert not found. Click Change... and pick its folder.");
             _modState.Text = "";
             _install.Enabled = false;
+            _vanilla.Visible = false;
+            _otherMods.Visible = false;
             _play.Enabled = false;
             return;
         }
@@ -247,18 +284,28 @@ public sealed class MainForm : Form
         _install.Enabled = true;
         _play.Enabled = true;
         var problem = Game.BuildProblem(bin, Listed);
-        if (problem != null) Status(problem, bad: true);
-        else if (_status.Text.StartsWith(Game.BuildProblemPrefix)) Status(""); // a supported folder was picked after an old one
-        switch (Mod.State(bin))
+        if (problem != null) Status(L.T("Game updated: co-op is off until CDMP catches up. The game itself runs normally (solo).") + " " + problem, bad: true);
+        else if (_status.Text.Contains(Game.BuildProblemPrefix)) Status(""); // a supported folder was picked after an old one
+        var state = Mod.State(bin);
+        switch (state)
         {
             case ModState.Installed:
-                _modState.Text = Mod.InstalledVersion(bin) is { } v ? $"Mod {v} installed" : "Mod installed";
+                _modState.Text = Mod.InstalledVersion(bin) is { } v ? L.F("Mod {0} installed", v) : L.T("Mod installed");
                 if (PendingFor(bin) is { } p) _modState.Text += $" ({p} downloaded, Start installs it)";
-                _modState.ForeColor = Theme.Good; _install.Text = "Remove"; break;
-            case ModState.Outdated: _modState.Text = "Mod installed (older version, Start will update it)"; _modState.ForeColor = Theme.Muted; _install.Text = "Remove"; break;
-            case ModState.ForeignLoader: _modState.Text = "Another mod's winmm.dll is in the game folder"; _modState.ForeColor = Theme.Bad; _install.Text = "Install"; break;
-            default: _modState.Text = "Mod not installed (Start installs it)"; _modState.ForeColor = Theme.Muted; _install.Text = "Install"; break;
+                _modState.ForeColor = Theme.Good; _install.Text = L.T("Remove"); break;
+            case ModState.Outdated: _modState.Text = L.T("Mod installed (older version, Start will update it)"); _modState.ForeColor = Theme.Muted; _install.Text = L.T("Remove"); break;
+            case ModState.ForeignLoader: _modState.Text = L.T("Another mod's winmm.dll is in the game folder"); _modState.ForeColor = Theme.Bad; _install.Text = L.T("Install"); break;
+            case ModState.Off: _modState.Text = L.T("Mod turned off: the game starts without co-op. Your settings are kept."); _modState.ForeColor = Theme.Warn; _install.Text = L.T("Remove"); break;
+            default: _modState.Text = L.T("Mod not installed (Start installs it)"); _modState.ForeColor = Theme.Muted; _install.Text = L.T("Install"); break;
         }
+        // Off/on only makes sense once it is installed.
+        _vanilla.Visible = state is ModState.Installed or ModState.Outdated or ModState.Off;
+        _vanilla.Text = L.T(state == ModState.Off ? "Turn on" : "Turn off");
+        var others = OtherMods.Scan(bin, Mod.IsOurLoader);
+        // A foreign winmm.dll already has its own red line above.
+        if (state == ModState.ForeignLoader) others.RemoveAll(o => o.Name == "winmm.dll");
+        _otherMods.Text = OtherMods.Summary(others);
+        _otherMods.Visible = others.Count > 0;
     }
 
     private void ShowMode()
@@ -275,14 +322,14 @@ public sealed class MainForm : Form
         {
             _hint.Text = _public.Checked
                 ? "Your game will be in the public list while you host: anyone can join with this code. A ban list ([net] ban_list in cdmp.ini) keeps people out."
-                : "Send this code to your friend, then press Start. Anyone with the code can join, so only share it with them.";
+                : L.T("Send this code to your friend, then press Start. Anyone with the code can join, so only share it with them.");
         }
         else
         {
             var code = RoomCode.Normalize(_joinCode.Text);
-            _hint.Text = _joinCode.Text.Trim().Length == 0 ? "Paste the code your friend sent you."
-                       : code == null ? "That doesn't look like a code yet (16 letters and numbers)."
-                       : "Code OK. Your friend has to start their game first.";
+            _hint.Text = _joinCode.Text.Trim().Length == 0 ? L.T("Paste the code your friend sent you.")
+                       : code == null ? L.T("That doesn't look like a code yet (16 letters and numbers).")
+                       : L.T("Code OK. Your friend has to start their game first.");
         }
     }
 
@@ -306,11 +353,93 @@ public sealed class MainForm : Form
         if (bin == null) return;
         try
         {
-            if (Mod.State(bin) is ModState.Installed or ModState.Outdated) { Mod.Remove(bin); Status("Mod removed. Your cdmp.ini and logs were kept."); }
+            if (Mod.State(bin) is ModState.Installed or ModState.Outdated or ModState.Off) { Mod.Remove(bin); Status("Mod removed. Your cdmp.ini and logs were kept."); }
             else { Mod.Install(bin); Status("Mod installed."); }
         }
         catch (Exception e) { Status(e.Message, bad: true); }
         RefreshGame();
+    }
+
+    private void ToggleVanilla()
+    {
+        var bin = Bin;
+        if (bin == null) return;
+        try
+        {
+            if (Mod.State(bin) == ModState.Off) { Mod.TurnOn(bin); Status("Mod turned on. Start plays co-op again."); }
+            else { Mod.TurnOff(bin); Status("Mod turned off. Start the game from Steam to play solo; Turn on (or Start here) brings co-op back."); }
+        }
+        catch (Exception e) { Status(e.Message, bad: true); }
+        RefreshGame();
+    }
+
+    private void MakeDiagnoseZip()
+    {
+        try
+        {
+            var path = Diagnose.DefaultZipPath();
+            var version = typeof(MainForm).Assembly.GetName().Version?.ToString(3) ?? "?";
+            var files = Diagnose.Build(path, Bin, _name.Text.Trim(), version);
+            try { Clipboard.SetText(path); } catch { }
+            Status(L.T("Diagnose zip on your Desktop (path copied). Post it in #bug-reports with what happened.") + $" ({files.Count + 1} files)");
+            try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = false }); } catch { }
+        }
+        catch (Exception e) { Status($"Couldn't make the zip ({e.Message}).", bad: true); }
+    }
+
+    /// <summary>Every fixed text of the window in the chosen language (L); then RefreshGame/ShowMode redo the changing ones.</summary>
+    private void ApplyTexts()
+    {
+        _sub.Text = L.F("Unofficial co-op mod, alpha {0}", typeof(MainForm).Assembly.GetName().Version?.ToString(3) ?? "?");
+        _secGame.Text = L.T("Game");
+        _secName.Text = L.T("Your name");
+        _secPlay.Text = L.T("Play");
+        _browse.Text = L.T("Change...");
+        _hostMode.Text = L.T("Host a game");
+        _joinMode.Text = L.T("Join a friend");
+        _copy.Text = L.T("Copy");
+        _newCode.Text = L.T("New code");
+        _play.Text = L.T("Start Crimson Desert");
+        _sendLogs.Text = L.T("Send logs");
+        _diagnose.Text = L.T("Diagnose");
+        _backups.Text = L.T("Save backups");
+        _refreshServers.Text = L.T("Refresh");
+        _joinServer.Text = L.T("Join selected");
+        _liveLog.Text = L.T("Share my log live with the CDMP developer while playing");
+        _liveLogNote.Text = L.T("Helps fix bugs. Includes your player name; room codes are removed. After a crash, the last log is sent once too.");
+        _autoUpdate.Text = L.T("Update automatically (launcher and mod)");
+        _public.Text = L.T("List my game publicly (anyone can join)");
+        _publicName.PlaceholderText = L.T("Name in the list");
+        _langLabel.Text = L.T("Language");
+        _install.Text = L.T("Install");  // RefreshGame says Remove when it is installed
+        PaintLanguageLinks();
+        if (_servers.Columns.Count >= 2) { _servers.Columns[0].Text = L.T("Servers (public games)"); _servers.Columns[1].Text = L.T("Players"); }
+        var (footerText, footerLinks) = FooterLinks(DiscordUrl);
+        _footer.Text = footerText;
+        _footer.Links.Clear();
+        foreach (var (start, length, url) in footerLinks) _footer.Links.Add(start, length, url);
+        RefreshGame();
+        ShowMode();
+        FitHeight();
+    }
+
+    private void SetLanguage(string code)
+    {
+        if (code == L.Current) return;
+        _s.Language = code;
+        _s.Save();
+        L.Use(code);
+        ApplyTexts();
+    }
+
+    private void PaintLanguageLinks()
+    {
+        foreach (var link in _langLinks)
+        {
+            bool current = (string)link.Tag! == L.Current;
+            link.LinkColor = current ? Theme.Ink : Theme.Muted;
+            link.Font = current ? new Font(Theme.Small, FontStyle.Bold) : Theme.Small;
+        }
     }
 
     private void Play()
@@ -321,6 +450,13 @@ public sealed class MainForm : Form
         string? code = host ? _s.HostCode : RoomCode.Normalize(_joinCode.Text);
         if (code == null) { Status("Enter your friend's code first.", bad: true); return; }
         if (Game.BuildProblem(bin, Listed) is { } problem) { Status(problem, bad: true); return; }
+        if (Mod.State(bin) == ModState.Off)
+        {
+            if (MessageBox.Show(this, L.T("The mod is off. Turn it on and start co-op?"), Text,
+                                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            try { Mod.TurnOn(bin); }
+            catch (Exception e) { Status(e.Message, bad: true); return; }
+        }
         if (BuildOff(bin) is { } off)
         {
             var why = off.Length > 0 ? $": {off.TrimEnd('.')}." : ".";
@@ -335,6 +471,9 @@ public sealed class MainForm : Form
             if (File.Exists(ini) && !File.Exists(ini + ".before-launcher")) File.Copy(ini, ini + ".before-launcher");
             var text = Ini.Build(host, _name.Text, _s.Relay, code, _liveLog.Checked, _public.Checked, _publicName.Text);
             text = Ini.Set(text, "update", "auto", _autoUpdate.Checked ? "1" : "0");
+            // The player's own choices survive a Start: the ban list etc. from the old cdmp.ini, then cdmp.user.ini.
+            var userIni = Path.Combine(bin, "cdmp.user.ini");
+            text = Ini.Merge(text, File.Exists(ini) ? File.ReadAllText(ini) : null, File.Exists(userIni) ? File.ReadAllText(userIni) : null);
             File.WriteAllText(ini, text, new System.Text.UTF8Encoding(false));
             _started = true;
             _s.Name = _name.Text;
@@ -519,7 +658,7 @@ public sealed class MainForm : Form
                 ShowNotice(m.Notice);
                 ShowBuildStatus(Bin);
                 // A game build only the list knows (patched after this launcher) is fine now.
-                if (Bin is { } b && _status.Text.StartsWith(Game.BuildProblemPrefix) && Game.BuildProblem(b, Listed) == null)
+                if (Bin is { } b && _status.Text.Contains(Game.BuildProblemPrefix) && Game.BuildProblem(b, Listed) == null)
                     Status("");
             }
             if (!_s.AutoUpdate) { UpdateNote("Automatic updates are off."); return; }

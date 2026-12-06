@@ -44,10 +44,40 @@ $zip = Join-Path $out "$name.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zip
 
+# Mod-manager zip (Vortex / MO2 / by hand): one bin64 folder that goes onto the GAME folder, so the files land
+# next to CrimsonDesert.exe. Same files as the manual zip, minus the two profiles (cdmp.ini is the guest's;
+# the launcher or the readme explains switching to host). Readme / licence files keep a CDMP- prefix so they
+# can't collide with another mod's README.txt in bin64.
+$mmName = "$name-mod-manager"
+$mmStaging = Join-Path $out $mmName
+if (Test-Path $mmStaging) { Remove-Item -Recurse -Force $mmStaging }
+$mmBin = Join-Path $mmStaging 'bin64'
+New-Item -ItemType Directory -Force $mmBin | Out-Null
+foreach ($f in 'winmm.dll', 'cdmp.asi', 'cdmp.ini') { Copy-Item (Join-Path $staging $f) $mmBin }
+Copy-Item (Join-Path $staging 'README.txt') (Join-Path $mmBin 'CDMP-README.txt')
+Copy-Item (Join-Path $staging 'LICENSE.txt') (Join-Path $mmBin 'CDMP-LICENSE.txt')
+Copy-Item (Join-Path $staging 'THIRD-PARTY-NOTICES.txt') (Join-Path $mmBin 'CDMP-THIRD-PARTY-NOTICES.txt')
+Get-ChildItem $mmBin -File | ForEach-Object {
+    '{0}  bin64/{1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+} | Set-Content -Encoding ascii (Join-Path $mmStaging 'SHA256.txt')
+$mmZip = Join-Path $out "$mmName.zip"
+if (Test-Path $mmZip) { Remove-Item $mmZip }
+# Not Compress-Archive: on Windows PowerShell 5.1 it writes "bin64\cdmp.asi" with a backslash, which mod managers
+# and unzip read as one odd file name instead of a folder. .NET's ZipFile writes "bin64/cdmp.asi".
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::Open($mmZip, [IO.Compression.ZipArchiveMode]::Create)
+try {
+    Get-ChildItem $mmStaging -Recurse -File | ForEach-Object {
+        $entry = $_.FullName.Substring($mmStaging.Length + 1).Replace('\', '/')
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $_.FullName, $entry, [IO.Compression.CompressionLevel]::Optimal)
+    }
+} finally { $archive.Dispose() }
+
 # Symbols of exactly this cdmp.asi: needed to read a crash dump later.
 $symbols = Join-Path $out "$name-symbols-NO-PUBLICAR.zip"
 if (Test-Path $symbols) { Remove-Item $symbols }
 Compress-Archive -Path (Join-Path $bin 'cdmp.pdb'), (Join-Path $bin 'cdmp.asi') -DestinationPath $symbols
 
 Write-Host "Release: $zip ($([math]::Round((Get-Item $zip).Length / 1KB)) KB)"
+Write-Host "Mod-manager zip: $mmZip ($([math]::Round((Get-Item $mmZip).Length / 1KB)) KB)"
 Write-Host "Symbols (keep, do not publish): $symbols"

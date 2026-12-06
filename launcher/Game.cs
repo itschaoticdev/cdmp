@@ -98,7 +98,7 @@ internal static class Game
         Process.Start(new ProcessStartInfo($"steam://rungameid/{SteamAppId}") { UseShellExecute = true });
 }
 
-internal enum ModState { NotInstalled, Installed, Outdated, ForeignLoader }
+internal enum ModState { NotInstalled, Installed, Outdated, ForeignLoader, Off }
 
 /// <summary>The files the launcher carries (cdmp.asi and the ASI loader) and puts in bin64.</summary>
 internal static class Mod
@@ -145,12 +145,42 @@ internal static class Mod
     public static ModState State(string bin)
     {
         var loader = Path.Combine(bin, LoaderName);
-        if (File.Exists(loader) && !SameBytes(loader, Payload("payload.winmm.dll"))) return ModState.ForeignLoader;
+        if (File.Exists(loader) && !IsOurLoader(loader)) return ModState.ForeignLoader;
         var asi = Path.Combine(bin, AsiName);
+        // Switched off (vanilla): the loader only loads *.asi, so cdmp.asi.off sits there unused, settings kept.
+        if (!File.Exists(asi) && File.Exists(asi + OffSuffix)) return ModState.Off;
         if (!File.Exists(asi) || !File.Exists(loader)) return ModState.NotInstalled;
         if (SameBytes(asi, Payload("payload.cdmp.asi"))) return ModState.Installed;
         // A newer mod than ours (the auto-update put it there) is installed, not outdated: never replaced by ours.
         return IsNewer(InstalledVersion(bin), EmbeddedVersion()) ? ModState.Installed : ModState.Outdated;
+    }
+
+    public const string OffSuffix = ".off";
+
+    public static bool IsOurLoader(string path) => SameBytes(path, Payload("payload.winmm.dll"));
+
+    /// <summary>
+    /// Vanilla mode: renames cdmp.asi to cdmp.asi.off, so the game starts without co-op. The loader, cdmp.ini and the
+    /// logs stay; TurnOn puts it back. Without the mod there are no co-op hooks at all (nothing for a patch to break).
+    /// </summary>
+    public static void TurnOff(string bin)
+    {
+        if (Game.Running()) throw new InvalidOperationException("Close Crimson Desert first (its files are locked while it runs).");
+        var asi = Path.Combine(bin, AsiName);
+        if (!File.Exists(asi)) return;
+        var off = asi + OffSuffix;
+        if (File.Exists(off)) File.Delete(off);
+        File.Move(asi, off);
+    }
+
+    public static void TurnOn(string bin)
+    {
+        if (Game.Running()) throw new InvalidOperationException("Close Crimson Desert first (its files are locked while it runs).");
+        var asi = Path.Combine(bin, AsiName);
+        var off = asi + OffSuffix;
+        if (!File.Exists(off)) return;
+        if (File.Exists(asi)) { File.Delete(off); return; }  // a newer cdmp.asi came meanwhile: keep it
+        File.Move(off, asi);
     }
 
     /// <summary>a > b, where null (no version resource) is older than anything versioned.</summary>
@@ -169,6 +199,7 @@ internal static class Mod
         var path = Path.Combine(bin, AsiName);
         bool write = !File.Exists(path) || !IsNewer(InstalledVersion(bin), AsiVersion(asi));
         if (write) File.WriteAllBytes(path, asi);
+        if (File.Exists(path + OffSuffix)) File.Delete(path + OffSuffix);  // installed = on
         var loader = Path.Combine(bin, LoaderName);
         if (!File.Exists(loader)) File.WriteAllBytes(loader, Payload("payload.winmm.dll"));
         return write;
@@ -181,11 +212,11 @@ internal static class Mod
         var asi = Path.Combine(bin, AsiName);
         if (File.Exists(asi)) File.Delete(asi);
         // What the mod's own auto-update may have left (src/mod/updater.cpp).
-        foreach (var leftover in new[] { asi + ".new", asi + ".old" })
+        foreach (var leftover in new[] { asi + ".new", asi + ".old", asi + OffSuffix })
             if (File.Exists(leftover)) File.Delete(leftover);
         var loader = Path.Combine(bin, LoaderName);
         // Only our loader: never someone else's winmm.dll.
-        if (File.Exists(loader) && SameBytes(loader, Payload("payload.winmm.dll"))) File.Delete(loader);
+        if (File.Exists(loader) && IsOurLoader(loader)) File.Delete(loader);
     }
 
     private static bool SameBytes(string path, byte[] data)

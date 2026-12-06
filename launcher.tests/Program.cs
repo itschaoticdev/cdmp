@@ -416,6 +416,126 @@ Check(MainForm.SaveBackupFolder().EndsWith(@"\Pearl Abyss\CD\save_cdmp_backups")
     Check(RelayPing.MeasureAsync("not an address").GetAwaiter().GetResult() == null, "bad address: no answer");
 }
 
+// ---------------- improve branch: vanilla mode, ini merge, anonymiser, diagnose zip, other mods, languages ----------------
+{
+    // Vanilla mode: off keeps the loader and cdmp.ini; on puts it back; Remove clears cdmp.asi.off too.
+    var vdir = Path.Combine(Path.GetTempPath(), "cdmp_vanilla_test_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(vdir);
+    File.WriteAllText(Path.Combine(vdir, Game.Exe), "stand-in");
+    Mod.Install(vdir);
+    File.WriteAllText(Path.Combine(vdir, "cdmp.ini"), "mine");
+    Mod.TurnOff(vdir);
+    Check(Mod.State(vdir) == ModState.Off && File.Exists(Path.Combine(vdir, "cdmp.asi.off")) && !File.Exists(Path.Combine(vdir, "cdmp.asi"))
+          && File.Exists(Path.Combine(vdir, "winmm.dll")) && File.ReadAllText(Path.Combine(vdir, "cdmp.ini")) == "mine", "vanilla: off keeps loader + ini");
+    Mod.TurnOff(vdir);  // twice: no error
+    Mod.TurnOn(vdir);
+    Check(Mod.State(vdir) == ModState.Installed && !File.Exists(Path.Combine(vdir, "cdmp.asi.off")), "vanilla: on again");
+    Mod.TurnOff(vdir);
+    Mod.Install(vdir);  // Start while off installs = on; the .off copy goes
+    Check(Mod.State(vdir) == ModState.Installed && !File.Exists(Path.Combine(vdir, "cdmp.asi.off")), "vanilla: install while off turns it on");
+    Mod.TurnOff(vdir);
+    Mod.Remove(vdir);
+    Check(!File.Exists(Path.Combine(vdir, "cdmp.asi.off")) && !File.Exists(Path.Combine(vdir, "winmm.dll")) && Mod.State(vdir) == ModState.NotInstalled,
+          "vanilla: remove while off removes everything of ours");
+    Directory.Delete(vdir, true);
+
+    // Ini: Get / Entries, and a Start keeps the player's own choices.
+    const string iniOld = "[net]\r\nrole=guest\r\nban_list=cdmp_bans.txt\r\n[overlay]\r\n;language=es\r\nlanguage=es\r\nenabled=0\r\n[coop]\r\nhorse=0\r\n";
+    Check(Ini.Get(iniOld, "net", "ban_list") == "cdmp_bans.txt" && Ini.Get(iniOld, "overlay", "language") == "es" && Ini.Get(iniOld, "net", "nope") == null,
+          "ini: Get reads values, skips comments");
+    Check(Ini.Entries("[a]\r\nx=1\r\n;y=2\r\n[b]\r\nz = 3\r\n").SequenceEqual([("a", "x", "1"), ("b", "z", "3")]), "ini: Entries");
+    var built = Ini.Build(true, "Kody", "1.2.3.4:37020", "01ABCDEFGHJKMNPQ");
+    var merged = Ini.Merge(built, iniOld, null);
+    Check(Ini.Get(merged, "net", "ban_list") == "cdmp_bans.txt" && Ini.Get(merged, "overlay", "language") == "es"
+          && Ini.Get(merged, "overlay", "enabled") == "0", "ini: ban list + overlay choices survive a Start");
+    Check(Ini.Get(merged, "net", "role") == "host" && Ini.Get(merged, "coop", "horse") == Ini.Get(built, "coop", "horse"),
+          "ini: launcher's role and the template's defaults (fixes) still win over the old file");
+    var user = "[coop]\r\ndelay_ms=450\r\n[general]\r\nplayer_name=Hacker\r\n[relay]\r\nroom=XXXX\r\n";
+    var withUser = Ini.Merge(built, null, user);
+    Check(Ini.Get(withUser, "coop", "delay_ms") == "450", "ini: cdmp.user.ini overrides a setting");
+    Check(Ini.Get(withUser, "general", "player_name") == "Kody" && Ini.Get(withUser, "relay", "room") == "01AB-CDEF-GHJK-MNPQ",
+          "ini: cdmp.user.ini can't override what the window decides");
+    Check(Ini.Merge(built, null, null) == built, "ini: nothing to keep = unchanged");
+
+    // Anonymiser: names, Steam ids, user + PC name, IPs; numbering stable across files; versions untouched.
+    var an = new Anonymizer("kodya", "DESKTOP-K0DY");
+    an.AddName("Kody");
+    const string log1 = "[14:37:56] Config: player 'Kody', peer 127.0.0.1:37015\r\n" +
+                        "[14:38:14] Session: connected to peer 'Markain'\r\n" +
+                        "Mod file: C:\\Users\\kodya\\Games\\Crimson Desert\\bin64\\cdmp.asi on DESKTOP-K0DY\r\n" +
+                        "steam 76561198810140508 lobby 76561198000000001, peer 24.229.142.123:37015 relay 66.51.99.113:37020\r\n" +
+                        "game 1.0.0.3850 launcher v1.2.3.4 mod 0.5.38 room=01AB-CDEF-GHJK-MNPQ\r\n" +
+                        "Kodyfan is not Kody\r\n";
+    an.Learn(log1);
+    var c1 = an.Clean(log1);
+    var c2 = an.Clean("again: 'Markain' from 24.229.142.123 steam 76561198810140508");
+    Check(!c1.Contains("Kody'") && c1.Contains("player '<player1>'") && c1.Contains("peer '<player2>'"), "anon: player names numbered");
+    Check(c1.Contains("Kodyfan is not <player1>"), "anon: whole words only");
+    Check(!c1.Contains("kodya") && c1.Contains("C:\\Users\\<user>\\Games") && !c1.Contains("DESKTOP-K0DY") && c1.Contains("<pc>"), "anon: Windows user + PC name");
+    Check(c1.Contains("steam <steamid1> lobby <steamid2>") && c2.Contains("steam <steamid1>"), "anon: Steam ids, same number in every file");
+    Check(c1.Contains("peer <ip1>:37015") && c2.Contains("from <ip1>") && c1.Contains("127.0.0.1:37015") && c1.Contains("relay 66.51.99.113:37020"),
+          "anon: IPs numbered, loopback + public relay kept");
+    Check(c1.Contains("game 1.0.0.3850") && c1.Contains("launcher v1.2.3.4") && c1.Contains("mod 0.5.38"), "anon: version numbers untouched");
+    Check(!c1.Contains("01AB-CDEF-GHJK-MNPQ") && c2.Contains("'<player2>'"), "anon: room code removed; numbering stable");
+
+    // Other mods: loaders, .asi, ReShade; our own winmm.dll and cdmp.asi are not "other".
+    var odir = Path.Combine(Path.GetTempPath(), "cdmp_othermods_test_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(odir);
+    File.WriteAllText(Path.Combine(odir, Game.Exe), "stand-in");
+    Mod.Install(odir);
+    Check(OtherMods.Scan(odir, Mod.IsOurLoader).Count == 0 && OtherMods.Summary([]) == "", "other mods: none next to ours");
+    File.WriteAllText(Path.Combine(odir, "stamina.asi"), "x");
+    File.WriteAllText(Path.Combine(odir, "dxgi.dll"), "x");
+    File.WriteAllText(Path.Combine(odir, "ReShade.ini"), "x");
+    var other = OtherMods.Scan(odir, Mod.IsOurLoader);
+    Check(other.Select(o => o.Name).OrderBy(n => n, StringComparer.Ordinal).SequenceEqual(["ReShade", "dxgi.dll", "stamina.asi"]), "other mods: .asi, dxgi.dll, ReShade found");
+    Check(OtherMods.Summary(other).StartsWith("Other mods found: ") && OtherMods.Summary(other).Contains("stamina.asi"), "other mods: one line");
+    File.WriteAllText(Path.Combine(odir, "winmm.dll"), "another loader");
+    Check(OtherMods.Scan(odir, Mod.IsOurLoader).Any(o => o.Name == "winmm.dll"), "other mods: a foreign winmm.dll is named");
+
+    // Diagnose zip: the right files, cleaned, plus the form; nothing personal left.
+    File.Delete(Path.Combine(odir, "winmm.dll"));
+    Mod.Install(odir);
+    File.WriteAllText(Path.Combine(odir, "cdmp.log"), log1);
+    File.WriteAllText(Path.Combine(odir, "cdmp.1.log"), "previous session: connected to peer 'Markain' from 24.229.142.123\r\n");
+    File.WriteAllText(Path.Combine(odir, "cdmp.ini"), "[general]\r\nplayer_name=Kody\r\n[relay]\r\nroom=01AB-CDEF-GHJK-MNPQ\r\n");
+    var zipPath = Path.Combine(odir, "out", "diag.zip");
+    var inZip = Diagnose.Build(zipPath, odir, "Kody", "9.9.9", new Anonymizer("kodya", "DESKTOP-K0DY"));
+    using (var z = System.IO.Compression.ZipFile.OpenRead(zipPath))
+    {
+        var names = z.Entries.Select(e => e.FullName).ToList();
+        Check(names.Contains("cdmp.log") && names.Contains("cdmp.1.log") && names.Contains("cdmp.ini") && names.Contains("versions.txt")
+              && names.Contains("other-mods.txt") && names.Contains("BUG-REPORT.txt") && inZip.Count == names.Count - 1, "diagnose: files in the zip");
+        string Entry(string n) { using var r = new StreamReader(z.GetEntry(n)!.Open()); return r.ReadToEnd(); }
+        var all = string.Join("\n", names.Select(Entry));
+        Check(!all.Contains("Kody'") && !all.Contains("player_name=Kody") && !all.Contains("Markain") && !all.Contains("76561198810140508")
+              && !all.Contains("24.229.142.123") && !all.Contains("01AB-CDEF-GHJK-MNPQ") && !all.Contains("kodya") && !all.Contains("DESKTOP-K0DY"),
+              "diagnose: nothing personal in any file");
+        Check(Entry("cdmp.1.log").Contains("'<player2>'") && Entry("cdmp.log").Contains("peer '<player2>'"), "diagnose: same numbering across files");
+        Check(Entry("versions.txt").Contains("Launcher: 9.9.9") && Entry("versions.txt").Contains(Game.SupportedBuild)
+              && Entry("other-mods.txt").Contains("stamina.asi"), "diagnose: versions + other mods");
+        Check(Entry("BUG-REPORT.txt").Contains("#bug-reports") && Entry("BUG-REPORT.txt").Contains(MainForm.DiscordUrl), "diagnose: bug form points at Discord");
+    }
+    Directory.Delete(odir, true);
+
+    // Languages: English is the key and the fallback; every table row has both translations, placeholders kept.
+    L.Use("ko");
+    Check(L.T("Install") == "설치" && L.T("a line with no translation") == "a line with no translation", "lang: Korean + English fallback");
+    L.Use("es");
+    Check(L.F("Mod {0} installed", "0.5.38") == "Mod 0.5.38 instalado", "lang: Spanish with a placeholder");
+    L.Use("xx");
+    Check(L.Current == "en" && L.T("Install") == "Install", "lang: unknown language = English");
+    foreach (var (en, (es, ko)) in L.Table)
+    {
+        Check(es.Length > 0 && ko.Length > 0, $"lang: both translations for '{en}'");
+        int holes = System.Text.RegularExpressions.Regex.Matches(en, @"\{\d\}").Count;
+        Check(System.Text.RegularExpressions.Regex.Matches(es, @"\{\d\}").Count == holes && System.Text.RegularExpressions.Regex.Matches(ko, @"\{\d\}").Count == holes,
+              $"lang: placeholders kept in '{en}'");
+    }
+    L.Use("en");
+    Check(MainForm.FooterLinks(MainForm.DiscordUrl).Text.StartsWith("Not affiliated with Pearl Abyss"), "lang: footer English by default");
+}
+
 Console.WriteLine(failures == 0 ? "All launcher tests passed" : $"{failures} failed");
 return failures == 0 ? 0 : 1;
 
