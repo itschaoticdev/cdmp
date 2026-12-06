@@ -881,6 +881,14 @@ SRWLOCK g_follow_lock = SRWLOCK_INIT;
 float g_follow_pos[3]{};
 uint64_t g_follow_ms = 0;  // steady ms of their last riding position
 uint64_t g_follow_held = 0, g_follow_reloads = 0;
+// Off the horse = this many walking Moves in a row (Rafa1 12-06 19:05:02, 0.5.39: ONE walking Move
+// 1.5 s into visao's ride ended the follow, and that reload hit a spawn 18 ms old). The exit reload
+// goes through watch_ride_follow, at least kFollowGapMs after the last one; Moves stay held till then.
+constexpr uint32_t kFollowExitMoves = 5;
+constexpr uint64_t kFollowGapMs = 2000;
+uint32_t g_follow_free_moves = 0;
+std::atomic<bool> g_follow_exit{false};
+float g_follow_exit_pos[3]{};  // g_follow_lock
 
 void note_follow_pos(const float p[3], uint64_t now) {
     AcquireSRWLockExclusive(&g_follow_lock);
@@ -2251,6 +2259,8 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                     g_move_parent = raw_parent;
                     g_move_parent_ms = now;
                     note_sender_mount(raw_parent, now);
+                    g_follow_free_moves = 0;
+                    g_follow_exit = false;
                     if (!g_ride_following.exchange(true)) {
                         log::info("Puppet: ride follow: the other player rides 0x{:08X} and there is no horse copy: "
                                   "their copy gets no Moves while they ride (they froze it at the map origin); it is "
@@ -2279,9 +2289,9 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                     return;
                 }
             }
-            if (raw_parent == 0xFFFFFFFFu && g_ride_following.exchange(false)) {
-                // Off the horse (ride follow): the copy was loaded where they were up to
-                // kFollowDist ago; load it once more where they stand, then Moves go in again.
+            if (raw_parent == 0xFFFFFFFFu && g_ride_following.load(std::memory_order_relaxed)) {
+                // Walking Moves while following: held. After kFollowExitMoves in a row they are
+                // off the horse: watch_ride_follow loads the copy where they stand, then Moves go in.
                 float p[3];
                 std::memcpy(p, payload.data() + 0x04, sizeof p);
                 g_last_move = payload;
@@ -2291,10 +2301,13 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 g_move_parent = raw_parent;
                 g_move_parent_ms = now;
                 g_gap_ref_stale = true;
-                request_reload_at(p);
-                log::info("Puppet: ride follow: they are off the horse ({} riding Moves held, {} follow reloads); "
-                          "the copy is loaded at ({:.1f}, {:.1f}, {:.1f}) and gets their Moves again",
-                          g_follow_held, g_follow_reloads, p[0], p[1], p[2]);
+                note_follow_pos(p, now);
+                if (++g_follow_free_moves >= kFollowExitMoves && !g_follow_exit.load()) {
+                    AcquireSRWLockExclusive(&g_follow_lock);
+                    std::memcpy(g_follow_exit_pos, p, sizeof g_follow_exit_pos);
+                    ReleaseSRWLockExclusive(&g_follow_lock);
+                    g_follow_exit = true;
+                }
                 return;
             }
             fill_gap_before(payload, move_hold);
@@ -2665,6 +2678,22 @@ void watch_ride_follow() {
     if (!g_ride_following.load(std::memory_order_relaxed) || !puppet_spawned()) return;
     const uint64_t now = steady_ms();
     static uint64_t last = 0;
+    if (g_follow_exit.load()) {
+        if (now - last < kFollowGapMs) return;
+        float e[3];
+        AcquireSRWLockExclusive(&g_follow_lock);
+        std::memcpy(e, g_follow_exit_pos, sizeof e);
+        ReleaseSRWLockExclusive(&g_follow_lock);
+        last = now;
+        g_follow_exit = false;
+        g_ride_following = false;
+        g_follow_free_moves = 0;
+        if (!move_parent::near_origin(e)) request_reload_at(e);
+        log::info("Puppet: ride follow: they are off the horse ({} riding Moves held, {} follow reloads); the copy "
+                  "is loaded at ({:.1f}, {:.1f}, {:.1f}) and gets their Moves again",
+                  g_follow_held, g_follow_reloads, e[0], e[1], e[2]);
+        return;
+    }
     if (now - last < kFollowEveryMs) return;
     float p[3];
     uint64_t ms;
