@@ -73,6 +73,7 @@ public sealed class MainForm : Form
     private readonly Button _play = new() { Text = "Start Crimson Desert", Tag = "primary", Height = 40, Dock = DockStyle.Fill };
     private readonly Button _sendLogs = new() { Text = "Send logs", Width = 110, Height = 28 };
     private readonly Button _backups = new() { Text = "Save backups", Width = 120, Height = 28 };
+    private readonly Button _discord = new() { Text = "Discord", Width = 100, Height = 28 };
     private readonly CheckBox _liveLog = new() { Text = "Share my log live with the CDMP developer while playing", AutoSize = true };
     private readonly Label _liveLogNote = new()
     {
@@ -171,7 +172,7 @@ public sealed class MainForm : Form
         _ping.Margin = new Padding(3, 0, 3, 4);
         root.Controls.Add(_ping);
         root.Controls.Add(_status);
-        root.Controls.Add(Row(_sendLogs, _diagnose, _backups));
+        root.Controls.Add(Row(_sendLogs, _diagnose, _backups, _discord));
         root.Controls.Add(Row(_liveLog));
         _liveLogNote.Margin = new Padding(22, 0, 3, 0);
         root.Controls.Add(_liveLogNote);
@@ -221,8 +222,9 @@ public sealed class MainForm : Form
         _install.Click += (_, _) => ToggleInstall();
         _vanilla.Click += (_, _) => ToggleVanilla();
         _diagnose.Click += (_, _) => MakeDiagnoseZip();
+        _discord.Click += (_, _) => Open(DiscordUrl);
         // Buttons grow with their text (Spanish and Korean labels are longer); never narrower than designed.
-        foreach (var b in new[] { _browse, _install, _vanilla, _copy, _newCode, _sendLogs, _diagnose, _backups, _refreshServers, _joinServer })
+        foreach (var b in new[] { _browse, _install, _vanilla, _copy, _newCode, _sendLogs, _diagnose, _backups, _discord, _refreshServers, _joinServer })
         {
             b.MinimumSize = b.Size;
             b.AutoSize = true;
