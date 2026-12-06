@@ -679,6 +679,7 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
     }
     for (const auto& r : off::kRelayedAcks) {
         if (r.op != op) continue;
+        if (!r.reliable && !off::kRelayStateAcks) return;  // see kRelayStateAcks
         uint32_t subject = 0;
         std::memcpy(&subject, packet + 5, 4);
         const uint32_t own = g_equip_key.load();

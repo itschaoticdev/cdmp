@@ -2453,6 +2453,14 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 if (r.op == op) rule = &r;
             }
             if (!rule) return;
+            if (!rule->reliable && !off::kRelayStateAcks) {
+                // A 0.5.36 sender still sends them; they froze the copy (kRelayStateAcks).
+                static uint32_t skipped = 0;
+                if (skipped++ % 500 == 0) {
+                    log::info("Puppet: relayed state message {} left out ({} so far; an older sender)", op, skipped);
+                }
+                return;
+            }
             Bytes body(payload.begin() + 2, payload.end());
             if (rule->size ? body.size() != rule->size : body.size() > 64) return;
             // Secondary key fields (who caused it) name actors of the sender's

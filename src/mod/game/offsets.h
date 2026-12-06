@@ -244,6 +244,12 @@ struct RelayedAck {
 // HP / buffs / death never went across, and 2386 (UpdateStageStateAck here)
 // flooded the relay at ~750 packets/s, which then dropped the sender's Moves.
 // Sizes: troc_layout.py 3850 (StaticStat grew 41 -> 49).
+// 0.5.37: the unreliable rows (HP / regen / stat / buff level / elemental: state that
+// comes many times a second) are NOT relayed. With the right ids in 0.5.36 they reached
+// the copy for the first time on 3850, and in the first pair (elaina + mg, 12-06) all 5
+// copy freezes (+3DC 1, copy at the origin) came right after bursts of 2376 / 2883.
+// Only the reliable rows (buff on/off, death, revive, appearance, rope hook) go across.
+inline constexpr bool kRelayStateAcks = false;
 inline constexpr RelayedAck kRelayedAcks[] = {
     {2202, false, 92, {0x54}},              // VaryHPAck: HP; +0x54 = who caused it
     {2376, false, 90, {0x54}},              // DataDefinedRegenerateValueAck; +0x54 = source
