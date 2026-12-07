@@ -1291,6 +1291,10 @@ uintptr_t g_fb_record = 0, g_fb_play = 0, g_fb_play2 = 0;  // site bases armed f
 // ("E9 DE 09 8D FD 90 90 90 90" at +9: jump + 4 NOPs over mov rcx,[rax+0x28]), so that read runs
 // in the other mod's trampoline. Armed when only the bytes from +0x12 on are still the game's.
 uintptr_t g_fb_record_reloc = 0;
+// 0.5.45: off::kEntryLookupSite - always armed when the bytes match (nothing is patched there).
+uintptr_t g_fb_lookup = 0, g_fb_lookup_resume = 0;
+std::atomic<uint64_t> g_lookup_skipped{0};
+uint64_t g_lookup_skipped_logged = 0;
 PVOID g_fb_handler = nullptr;
 std::atomic<uint64_t> g_fb_caught{0};
 
@@ -1326,6 +1330,13 @@ LONG CALLBACK guard_fallback(PEXCEPTION_POINTERS ep) {
     }
     CONTEXT& c = *ep->ContextRecord;
     const uintptr_t rip = c.Rip;
+    // movzx edx,byte [rbx+8] with rbx null: the entry has no table; the game's own "nothing to do"
+    if (g_fb_lookup && rip == g_fb_lookup + off::kEntryLookupFaultAt && c.Rbx == 0 &&
+        er.ExceptionInformation[1] == 0x8) {
+        c.Rip = g_fb_lookup_resume;
+        g_lookup_skipped.fetch_add(1, std::memory_order_relaxed);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     // mov rcx,[rax+0x28] at +0x0E / movzx eax,word [rcx+0x66] at +0x12 (record null)
     if (g_fb_record && (rip == g_fb_record + 0x0E || rip == g_fb_record + 0x12)) {
         __try {
@@ -3111,6 +3122,16 @@ void puppet_tick() {
             g_origin_fixed_logged = fixed;
         }
     }
+    if (const uint64_t looks = g_lookup_skipped.load(std::memory_order_relaxed); looks != g_lookup_skipped_logged) {
+        static uint64_t last_log = 0;
+        const uint64_t now = steady_ms();
+        if (g_lookup_skipped_logged == 0 || now - last_log >= 5000) {
+            log::info("Puppet: an entry with no table met the read that crashed (exe+0x{:X}); skipped {} times",
+                      off::kEntryLookupSite + off::kEntryLookupFaultAt, looks);
+            last_log = now;
+            g_lookup_skipped_logged = looks;
+        }
+    }
     if (const uint64_t plays = g_layer_play_skipped.load(std::memory_order_relaxed); plays != g_layer_play_skipped_logged) {
         static uint64_t last_log = 0;
         const uint64_t now = steady_ms();
@@ -3745,6 +3766,20 @@ bool puppet_install_layer_guards() {
                         log::info("Puppet: guard fallback {}:{} (another mod patched there; the crash is caught at "
                                   "the read instead, so both mods can stay)",
                                   g_fb_handler ? "on" : "FAILED", armed);
+                    }
+                    // 0.5.45: the entry lookup read (no hook; caught when it faults).
+                    if (fallback_bytes_ok(base + off::kEntryLookupSite, off::kEntryLookupSiteHead, 0,
+                                          sizeof off::kEntryLookupSiteHead) &&
+                        fallback_bytes_ok(base + off::kEntryLookupResume, off::kEntryLookupResumeHead, 0,
+                                          sizeof off::kEntryLookupResumeHead)) {
+                        g_fb_lookup_resume = base + off::kEntryLookupResume;
+                        g_fb_lookup = base + off::kEntryLookupSite;
+                        if (!g_fb_handler) g_fb_handler = AddVectoredExceptionHandler(/*first=*/1, guard_fallback);
+                        log::info("Puppet: entry lookup guard {} (exe+0x{:X})", g_fb_handler ? "on" : "FAILED",
+                                  off::kEntryLookupSite + off::kEntryLookupFaultAt);
+                    } else {
+                        log::warn("Puppet: entry lookup read (exe+0x{:X}) not recognised: not guarded",
+                                  off::kEntryLookupSite + off::kEntryLookupFaultAt);
                     }
                 }
                 if (!g_layer_read_hook && !g_layer_read_fixed) {
