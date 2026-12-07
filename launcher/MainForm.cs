@@ -362,7 +362,14 @@ public sealed class MainForm : Form
         try
         {
             if (Mod.State(bin) is ModState.Installed or ModState.Outdated or ModState.Off) { Mod.Remove(bin); Status("Mod removed. Your cdmp.ini and logs were kept."); }
-            else { Mod.Install(bin); Status("Mod installed."); }
+            else
+            {
+                // 0.6.7: a newer mod the launcher already downloaded, not the carried one (feemerboy + Memphis 12-06:
+                // Remove + Install put the carried 0.5.38 back over the auto-updated 0.5.43, four times).
+                var pending = PendingFor(bin);
+                Mod.Install(bin, pending != null ? _pendingMod : null);
+                Status(pending != null ? $"Mod {pending} installed." : "Mod installed.");
+            }
         }
         catch (Exception e) { Status(e.Message, bad: true); }
         RefreshGame();
