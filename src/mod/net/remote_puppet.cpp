@@ -1295,6 +1295,9 @@ uintptr_t g_fb_record_reloc = 0;
 uintptr_t g_fb_lookup = 0, g_fb_lookup_resume = 0;
 std::atomic<uint64_t> g_lookup_skipped{0};
 uint64_t g_lookup_skipped_logged = 0;
+// 0.5.46: the skill entry it met (ClientSkillActorComponent, slot 18 loop): ids at +0xE8/+0xEA,
+// level fields +0x134/+0x144, and the entry address (0 = unreadable)
+std::atomic<uint64_t> g_lookup_ids{0}, g_lookup_levels{0}, g_lookup_entry{0};
 PVOID g_fb_handler = nullptr;
 std::atomic<uint64_t> g_fb_caught{0};
 
@@ -1334,6 +1337,18 @@ LONG CALLBACK guard_fallback(PEXCEPTION_POINTERS ep) {
     if (g_fb_lookup && rip == g_fb_lookup + off::kEntryLookupFaultAt && c.Rbx == 0 &&
         er.ExceptionInformation[1] == 0x8) {
         c.Rip = g_fb_lookup_resume;
+        __try {
+            const uintptr_t entry = *reinterpret_cast<const uintptr_t*>(c.Rdi);  // [r8] = the skill entry
+            const uint16_t id_e8 = *reinterpret_cast<const uint16_t*>(entry + 0xE8);
+            const uint16_t id_ea = *reinterpret_cast<const uint16_t*>(entry + 0xEA);
+            const uint32_t lv134 = *reinterpret_cast<const uint32_t*>(entry + 0x134);
+            const uint32_t lv144 = *reinterpret_cast<const uint32_t*>(entry + 0x144);
+            g_lookup_ids.store((uint64_t{id_e8} << 16) | id_ea, std::memory_order_relaxed);
+            g_lookup_levels.store((uint64_t{lv134} << 32) | lv144, std::memory_order_relaxed);
+            g_lookup_entry.store(entry, std::memory_order_relaxed);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            g_lookup_entry.store(0, std::memory_order_relaxed);
+        }
         g_lookup_skipped.fetch_add(1, std::memory_order_relaxed);
         return EXCEPTION_CONTINUE_EXECUTION;
     }
@@ -3126,8 +3141,13 @@ void puppet_tick() {
         static uint64_t last_log = 0;
         const uint64_t now = steady_ms();
         if (g_lookup_skipped_logged == 0 || now - last_log >= 5000) {
-            log::info("Puppet: an entry with no table met the read that crashed (exe+0x{:X}); skipped {} times",
-                      off::kEntryLookupSite + off::kEntryLookupFaultAt, looks);
+            const uint64_t ids = g_lookup_ids.load(std::memory_order_relaxed);
+            const uint64_t lv = g_lookup_levels.load(std::memory_order_relaxed);
+            log::info("Puppet: a skill with no data in this game met the read that crashed (exe+0x{:X}); skipped "
+                      "{} times (last: ids +E8 0x{:04X} +EA 0x{:04X}, +134 {}, +144 {}{})",
+                      off::kEntryLookupSite + off::kEntryLookupFaultAt, looks, (ids >> 16) & 0xFFFF, ids & 0xFFFF,
+                      static_cast<uint32_t>(lv >> 32), static_cast<uint32_t>(lv),
+                      g_lookup_entry.load(std::memory_order_relaxed) ? "" : ", entry unreadable");
             last_log = now;
             g_lookup_skipped_logged = looks;
         }

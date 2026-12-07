@@ -49,8 +49,35 @@
 
 #pragma comment(lib, "version.lib")
 
+#include <windows.h>
+#include <tlhelp32.h>
+
 namespace cdmp {
 namespace {
+
+// 0.5.46: the other mods in the game (names only), so a crash can be matched with them
+// (Azero273 + rkc10 12-07: a skill on the other player's character had no data here).
+void log_other_mods() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+    if (snap == INVALID_HANDLE_VALUE) return;
+    std::string asi;
+    int n = 0;
+    MODULEENTRY32W me{};
+    me.dwSize = sizeof me;
+    for (BOOL ok = Module32FirstW(snap, &me); ok; ok = Module32NextW(snap, &me)) {
+        std::wstring name = me.szModule;
+        if (name.size() < 4) continue;
+        std::wstring ext = name.substr(name.size() - 4);
+        for (auto& ch : ext) ch = static_cast<wchar_t>(towlower(ch));
+        if (ext != L".asi" || _wcsicmp(name.c_str(), L"cdmp.asi") == 0) continue;
+        std::string narrow;
+        for (wchar_t ch : name) narrow += ch < 128 ? static_cast<char>(ch) : '?';
+        if (n < 40) asi += (n ? ", " : "") + narrow;
+        ++n;
+    }
+    CloseHandle(snap);
+    log::info("Mods: {} other .asi mod(s) loaded{}{}", n, n ? ": " : "", asi);
+}
 
 // The commit this build comes from (build_id.h): both players must match.
 constexpr uint32_t kModBuild = CDMP_BUILD_ID;
@@ -788,6 +815,7 @@ DWORD WINAPI late_init(LPVOID param) {
         if (stop_requested(5000)) return 0;
         log::info("Late init: game is up, installing hooks");
     }
+    if (init->in_game) log_other_mods();
     // After the game's start-up (its own first faults there are not ours).
     if (init->in_game) crash_log_install();
     bool sniffer_ok = false;
