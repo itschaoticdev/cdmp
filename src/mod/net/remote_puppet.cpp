@@ -1277,6 +1277,68 @@ void layer_play2_read(safetyhook::Context& ctx) {
     ctx.rip = g_layer_play2_resume;
 }
 
+// Guard fallback (0.5.42). Another mod can already sit on a guard site: Arnaldo 12-06 22:43,
+// 0.5.41: "layer record read (exe+0x266F61D) not recognised: ... E9 5C 0D 98 FD" - a jump at
+// the very instruction our mid hook takes, so that guard stayed off and the crash it stops
+// (karna 12-03 "Fault exe+0x266F622 reading 0x28") was open again. Kody: "fix it so ppl can
+// use mods". When a mid hook cannot go in, a vectored handler catches the fault at the read
+// itself (still in place: another mod's 5-byte jump sits before it) and does what the hook
+// would: same register, same resume address. Only access violations at those exact
+// instructions reading near address 0 (a null record + small offset); anything else goes on
+// to the game as before.
+uintptr_t g_fb_record = 0, g_fb_play = 0, g_fb_play2 = 0;  // site bases armed for the fallback
+PVOID g_fb_handler = nullptr;
+std::atomic<uint64_t> g_fb_caught{0};
+
+LONG CALLBACK guard_fallback(PEXCEPTION_POINTERS ep) {
+    if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
+    const EXCEPTION_RECORD& er = *ep->ExceptionRecord;
+    if (er.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er.NumberParameters < 2 ||
+        er.ExceptionInformation[1] >= 0x10000) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    CONTEXT& c = *ep->ContextRecord;
+    const uintptr_t rip = c.Rip;
+    // mov rcx,[rax+0x28] at +0x0E / movzx eax,word [rcx+0x66] at +0x12 (record null)
+    if (g_fb_record && (rip == g_fb_record + 0x0E || rip == g_fb_record + 0x12)) {
+        __try {
+            *reinterpret_cast<uint16_t*>(c.R14 + 0x38) = 0;  // what the skipped code would have stored
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+        c.Rip = g_fb_record + off::kLayerRecordResume;
+        g_layer_record_skipped.fetch_add(1, std::memory_order_relaxed);
+        g_fb_caught.fetch_add(1, std::memory_order_relaxed);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    // mov rax,[rcx+0x28] at HookAt / movzx edi,byte [rax+0x7E] at HookAt+4 (action null)
+    if (g_fb_play && (rip == g_fb_play + off::kLayerPlayHookAt || rip == g_fb_play + off::kLayerPlayHookAt + 4)) {
+        c.Rdi = 0;
+        c.Rip = g_fb_play + off::kLayerPlayResume;
+        g_layer_play_skipped.fetch_add(1, std::memory_order_relaxed);
+        g_fb_caught.fetch_add(1, std::memory_order_relaxed);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    // mov rax,[rdx+0x28] at HookAt / movzx ebp,byte [rax+0x7E] at HookAt+4
+    if (g_fb_play2 &&
+        (rip == g_fb_play2 + off::kLayerPlay2HookAt || rip == g_fb_play2 + off::kLayerPlay2HookAt + 4)) {
+        c.Rbp = 0;
+        c.Rip = g_fb_play2 + off::kLayerPlay2Resume;
+        g_layer_play_skipped.fetch_add(1, std::memory_order_relaxed);
+        g_fb_caught.fetch_add(1, std::memory_order_relaxed);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// The instructions the fallback steps over must still be the game's own (bytes from..to of
+// the site head): another mod's jump may sit before them, never on them.
+bool fallback_bytes_ok(uintptr_t site, const uint8_t* head, size_t from, size_t to) {
+    uint8_t got[64];
+    if (to > sizeof got || to <= from) return false;
+    if (!game::safe_read(site + from, got, to - from)) return false;
+    return std::memcmp(got, head + from, to - from) == 0;
+}
+
 bool g_layer_read_fixed_early = false;  // set before the hooks go in
 void copy_layer_read(safetyhook::Context& ctx) {
     const uint32_t key = copy_layer_read_would_fault(ctx.rcx, g_layer_read_fixed_early);
@@ -3610,6 +3672,34 @@ bool puppet_install_layer_guards() {
                 if (!g_layer_record_hook) {
                     log::warn("Puppet: layer record read (exe+0x{:X}) not recognised: not guarded ({})",
                               off::kLayerRecordSite + off::kLayerRecordHookAt, record_why);
+                }
+                // Guard fallback (see guard_fallback): the guards another mod took.
+                {
+                    std::string armed;
+                    if (!g_layer_record_hook &&
+                        fallback_bytes_ok(base + off::kLayerRecordSite, off::kLayerRecordSiteHead, 0x0E,
+                                          off::kLayerRecordResume)) {
+                        g_fb_record = base + off::kLayerRecordSite;
+                        armed += std::format(" record exe+0x{:X}", off::kLayerRecordSite + 0x0E);
+                    }
+                    if (!g_layer_play_hook &&
+                        fallback_bytes_ok(base + off::kLayerPlaySite, off::kLayerPlaySiteHead, off::kLayerPlayHookAt,
+                                          off::kLayerPlayResume)) {
+                        g_fb_play = base + off::kLayerPlaySite;
+                        armed += std::format(" play exe+0x{:X}", off::kLayerPlaySite + off::kLayerPlayHookAt);
+                    }
+                    if (!g_layer_play2_hook &&
+                        fallback_bytes_ok(base + off::kLayerPlaySite2, off::kLayerPlaySite2Head, off::kLayerPlay2HookAt,
+                                          off::kLayerPlay2Resume)) {
+                        g_fb_play2 = base + off::kLayerPlaySite2;
+                        armed += std::format(" second play exe+0x{:X}", off::kLayerPlaySite2 + off::kLayerPlay2HookAt);
+                    }
+                    if (!armed.empty() && !g_fb_handler) {
+                        g_fb_handler = AddVectoredExceptionHandler(/*first=*/1, guard_fallback);
+                        log::info("Puppet: guard fallback {}:{} (another mod patched there; the crash is caught at "
+                                  "the read instead, so both mods can stay)",
+                                  g_fb_handler ? "on" : "FAILED", armed);
+                    }
                 }
                 if (!g_layer_read_hook && !g_layer_read_fixed) {
                     log::warn("Puppet: layer read (exe+0x{:X}) not recognised: not guarded", off::kLayerActionRead);

@@ -81,6 +81,8 @@ void test_live_crash_upload() {
     CHECK(live::log_shows_crash(log));
     CHECK(!live::log_shows_crash("[x] INF [T1] all fine\r\n[x] INF [T1] Worker exiting\r\n"));
     CHECK(live::log_shows_crash("INF [T1] Game error: \"[Crash] dump\" (values"));
+    CHECK(!live::log_shows_crash("[x] WRN [T1] Fault 0xC0000005 at x.asi+0x10 [x] INF [T1] Exit: the game is quitting; marked as a clean exit"));
+    CHECK(live::log_shows_crash("[x] INF [T1] Exit: the game is quitting; marked as a clean exit [x] WRN [T1] Fault 0xC0000005 at exe+0x10"));
     CHECK(live::game_version_in_log(log) == "1.0.0.3840");
     CHECK(live::game_version_in_log("nothing").empty());
 

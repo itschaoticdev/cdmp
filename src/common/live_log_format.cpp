@@ -197,8 +197,15 @@ std::string crash_report_body(std::string_view version, std::string_view name, s
 }
 
 bool log_shows_crash(std::string_view t) {
-    return t.find("] Fault 0x") != std::string_view::npos || t.find(" Fault 0x") != std::string_view::npos ||
-           t.find("Game error: \"[Crash]") != std::string_view::npos;
+    if (t.find("Game error: \"[Crash]") != std::string_view::npos) return true;
+    size_t fault = t.rfind("] Fault 0x");
+    const size_t f2 = t.rfind(" Fault 0x");
+    if (fault == std::string_view::npos || (f2 != std::string_view::npos && f2 > fault)) fault = f2;
+    if (fault == std::string_view::npos) return false;
+    // A fault the game (or another mod) handled, then a normal quit (visao 12-06: a fault in
+    // another .asi, then "marked as a clean exit"): not a crash.
+    const size_t clean = t.rfind("marked as a clean exit");
+    return clean == std::string_view::npos || clean < fault;
 }
 
 std::string game_version_in_log(std::string_view t) {
