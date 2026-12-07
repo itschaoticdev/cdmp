@@ -79,6 +79,10 @@ enum class Status : uint8_t {
     Banned = 6,     // the host removed us and our address may not come back yet
 };
 const char* status_text(Status s);
+// What the player should do about a refusal, for the on-screen panel (English or
+// Spanish); "" for Ok. 0.5.44: guests sat on "looking for the other player" for an
+// hour in a room nobody hosted, with the reason only in the log.
+const char* status_advice(Status s, bool english);
 
 struct Frame {
     uint8_t version = kVersion;

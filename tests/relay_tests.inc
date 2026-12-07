@@ -268,3 +268,15 @@ void test_relay_transport_loopback() {
     CHECK(host.status().find("other player in the room") != std::string::npos);
     net::cleanup();
 }
+
+// 0.5.44: every refusal the relay can send has advice for the panel, in both languages; Ok has none.
+void test_status_advice() {
+    using S = net::relay::Status;
+    CHECK(std::string(net::relay::status_advice(S::Ok, true)).empty());
+    CHECK(std::string(net::relay::status_advice(S::Ok, false)).empty());
+    for (auto s : {S::RoomTaken, S::NoHost, S::RoomFull, S::Busy, S::Kicked, S::Banned}) {
+        const std::string en = net::relay::status_advice(s, true), es = net::relay::status_advice(s, false);
+        CHECK(!en.empty() && !es.empty() && en != es);
+    }
+    CHECK(std::string(net::relay::status_advice(S::NoHost, true)).find("HOST") != std::string::npos);
+}

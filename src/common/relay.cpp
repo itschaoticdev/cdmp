@@ -35,6 +35,27 @@ const char* status_text(Status s) {
     return "unknown";
 }
 
+const char* status_advice(Status s, bool english) {
+    switch (s) {
+        case Status::Ok: return "";
+        case Status::RoomTaken:
+            return english ? "Someone else is already hosting this room code. One player hosts, the other joins as guest."
+                           : "Otra persona ya aloja este codigo de sala. Uno aloja, el otro entra como invitado.";
+        case Status::NoHost:
+            return english ? "Nobody is hosting this room yet. The other player must start as HOST with the same room code."
+                           : "Nadie aloja esta sala todavia. El otro jugador debe iniciar como HOST con el mismo codigo.";
+        case Status::RoomFull:
+            return english ? "This room is full." : "La sala esta llena.";
+        case Status::Busy:
+            return english ? "The relay is full right now; it keeps trying." : "El relay esta lleno; se sigue intentando.";
+        case Status::Kicked:
+            return english ? "The host removed you from this room." : "El anfitrion te saco de esta sala.";
+        case Status::Banned:
+            return english ? "The host removed you from this room for a while." : "El anfitrion te saco de esta sala por un tiempo.";
+    }
+    return "";
+}
+
 std::optional<Frame> decode(std::span<const uint8_t> bytes) {
     if (bytes.size() < kHeader || bytes.size() > kHeader + kMaxPayload) return std::nullopt;
     if (std::memcmp(bytes.data(), kMagic, 3) != 0) return std::nullopt;

@@ -20,6 +20,7 @@ struct HudData {
     std::string local_status;
     std::optional<proto::PlayerState> remote;
     std::string peer_problem;  // another protocol version or mod build ("" if none)
+    int relay_status = 0;      // net::relay::Status of a relay that refused us (0 = none / joined)
     std::string enemy_zone;    // phase 5: whose enemies the guest sees ("" = nothing to say)
     std::string peer_loading;  // the other player's name while their game loads ("" = not loading)
     std::string traffic;       // one line: rates, ping, loss, playout delay (traffic_stats.h)

@@ -11,6 +11,7 @@
 #include <mutex>
 
 #include "common/math3d.h"
+#include "common/relay.h"
 #include "mod/game/camera_reader.h"
 #include "mod/log.h"
 #include "mod/render/dx12_hook.h"
@@ -167,6 +168,9 @@ void hud_draw(float width, float height) {
     } else {
         ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1),
                            en ? "Network: looking for the other player..." : "Red: buscando al otro jugador...");
+        // 0.5.44: the relay's reason, so a guest in a room nobody hosts knows why it waits.
+        const char* advice = net::relay::status_advice(static_cast<net::relay::Status>(d.relay_status), en);
+        if (advice[0]) ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), "%s", advice);
     }
     if (!d.peer_problem.empty()) {
         // In English from the session; the essential part is the instruction.

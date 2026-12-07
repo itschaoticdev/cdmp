@@ -478,6 +478,7 @@ void run_network(const Config& cfg, LocalSource& local) {
             hud.local_status = local.status();
             hud.remote = session.remote_state();
             hud.peer_problem = session.peer_problem();
+            if (relay && !relay->ready()) hud.relay_status = static_cast<int>(relay->last_status());
             // In co-op, put the marker on the character actually drawn (it
             // plays the network state `delay` ms later).
             if (coop && hud.remote) {

@@ -1437,6 +1437,7 @@ int main() {
     test_reliable_budget();
     test_versions();
     test_room_code();
+    test_status_advice();
     test_room_cipher();
     test_relay_core();
     test_relay_transport_loopback();
