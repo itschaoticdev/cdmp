@@ -623,6 +623,35 @@ bool head_matches(uintptr_t addr, const uint8_t* expected, size_t n) {
     return game::safe_read(addr, actual.data(), n) && std::memcmp(actual.data(), expected, n) == 0;
 }
 
+// 0.5.43: feemerboy 12-06 (FlightFreedom / WyvernAndBlackstarBoost / CharacterCreator / InstantSurgery
+// .asi): "function prologues don't match" - another mod hooks the same function, so the sniffer
+// stayed off and with it all of co-op (the other player never appeared, 13 min). The game build is
+// already proven by the PE timestamp; when the only difference is another mod's jump at the start
+// (E9 rel32 or FF 25 jmp [rip], NOP/INT3 padding after it) and the rest of the head is the game's,
+// our mid hook goes on top of theirs: safetyhook moves their jump into our trampoline, both run.
+// Returns "" when the head is usable, else why not (with the bytes found).
+std::string head_usable(uintptr_t addr, const uint8_t* expected, size_t n, bool* other_mod) {
+    *other_mod = false;
+    std::vector<uint8_t> got(n);
+    if (!game::safe_read(addr, got.data(), n)) return "unreadable";
+    if (std::memcmp(got.data(), expected, n) == 0) return {};
+    size_t k = 0;
+    if (got[0] == 0xE9) {
+        k = 5;
+    } else if (n >= 6 && got[0] == 0xFF && got[1] == 0x25) {
+        int32_t disp;
+        std::memcpy(&disp, &got[2], 4);
+        k = disp == 0 ? 14 : 6;  // jmp [rip+0] with the address right after it
+    }
+    std::string bytes;
+    for (uint8_t c : got) bytes += std::format(" {:02X}", c);
+    if (k == 0) return "other bytes:" + bytes;
+    while (k < n && (got[k] == 0x90 || got[k] == 0xCC) && got[k] != expected[k]) ++k;
+    if (k < n && std::memcmp(&got[k], &expected[k], n - k) != 0) return "other bytes:" + bytes;
+    *other_mod = true;
+    return {};
+}
+
 }  // namespace
 
 bool sniffer_world_loading() { return world_loading(); }
@@ -658,10 +687,18 @@ bool sniffer_install(const std::wstring& dir, HANDLE stop, bool record) {
     }
     const uintptr_t post = base + off::kClientPostPacket;
     const uintptr_t recv = base + off::kClientOnRecvPacket;
-    if (!head_matches(post, off::kClientPostPacketHead, sizeof off::kClientPostPacketHead) ||
-        !head_matches(recv, off::kClientOnRecvPacketHead, sizeof off::kClientOnRecvPacketHead)) {
-        log::error("Sniffer: function prologues don't match the expected bytes, not installed");
+    bool post_other = false, recv_other = false;
+    const std::string post_why = head_usable(post, off::kClientPostPacketHead, sizeof off::kClientPostPacketHead, &post_other);
+    const std::string recv_why = head_usable(recv, off::kClientOnRecvPacketHead, sizeof off::kClientOnRecvPacketHead, &recv_other);
+    if (!post_why.empty() || !recv_why.empty()) {
+        log::error("Sniffer: function prologues don't match the expected bytes, not installed (PostPacket: {}; "
+                   "OnRecvPacket: {})",
+                   post_why.empty() ? "ok" : post_why, recv_why.empty() ? "ok" : recv_why);
         return false;
+    }
+    if (post_other || recv_other) {
+        log::warn("Sniffer: another mod already hooks{}{}; CDMP hooks on top of it (both stay)",
+                  post_other ? " ClientNet::PostPacket" : "", recv_other ? " ClientNet::OnRecvPacket" : "");
     }
 
     load_troc_names(base);

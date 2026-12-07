@@ -1287,8 +1287,35 @@ void layer_play2_read(safetyhook::Context& ctx) {
 // instructions reading near address 0 (a null record + small offset); anything else goes on
 // to the game as before.
 uintptr_t g_fb_record = 0, g_fb_play = 0, g_fb_play2 = 0;  // site bases armed for the fallback
+// 0.5.43: Memphis 12-06 22:51 - another mod's hook covers the faulting read too
+// ("E9 DE 09 8D FD 90 90 90 90" at +9: jump + 4 NOPs over mov rcx,[rax+0x28]), so that read runs
+// in the other mod's trampoline. Armed when only the bytes from +0x12 on are still the game's.
+uintptr_t g_fb_record_reloc = 0;
 PVOID g_fb_handler = nullptr;
 std::atomic<uint64_t> g_fb_caught{0};
+
+// True when rip is a copy of the record read (mov rcx,[rax+0x28]) whose next instruction jumps
+// straight back to `back` (site+0x12) - the relocated original in another mod's trampoline.
+bool relocated_record_read(uintptr_t rip, uintptr_t back) {
+    __try {
+        const auto* p = reinterpret_cast<const uint8_t*>(rip);
+        if (p[0] != 0x48 || p[1] != 0x8B || p[2] != 0x48 || p[3] != 0x28) return false;
+        const uint8_t* q = p + 4;
+        int32_t rel;
+        if (q[0] == 0xE9) {  // jmp rel32
+            std::memcpy(&rel, q + 1, 4);
+            return reinterpret_cast<uintptr_t>(q + 5) + static_cast<intptr_t>(rel) == back;
+        }
+        if (q[0] == 0xFF && q[1] == 0x25) {  // jmp [rip+rel32]
+            std::memcpy(&rel, q + 2, 4);
+            uintptr_t target;
+            std::memcpy(&target, reinterpret_cast<const void*>(reinterpret_cast<uintptr_t>(q + 6) + rel), 8);
+            return target == back;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return false;
+}
 
 LONG CALLBACK guard_fallback(PEXCEPTION_POINTERS ep) {
     if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
@@ -1306,6 +1333,19 @@ LONG CALLBACK guard_fallback(PEXCEPTION_POINTERS ep) {
         } __except (EXCEPTION_EXECUTE_HANDLER) {
         }
         c.Rip = g_fb_record + off::kLayerRecordResume;
+        g_layer_record_skipped.fetch_add(1, std::memory_order_relaxed);
+        g_fb_caught.fetch_add(1, std::memory_order_relaxed);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    // the read relocated into another mod's trampoline (rax null), or movzx at +0x12 (record null)
+    if (g_fb_record_reloc &&
+        (rip == g_fb_record_reloc + 0x12 ||
+         (er.ExceptionInformation[1] == 0x28 && relocated_record_read(rip, g_fb_record_reloc + 0x12)))) {
+        __try {
+            *reinterpret_cast<uint16_t*>(c.R14 + 0x38) = 0;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+        c.Rip = g_fb_record_reloc + off::kLayerRecordResume;
         g_layer_record_skipped.fetch_add(1, std::memory_order_relaxed);
         g_fb_caught.fetch_add(1, std::memory_order_relaxed);
         return EXCEPTION_CONTINUE_EXECUTION;
@@ -3681,6 +3721,12 @@ bool puppet_install_layer_guards() {
                                           off::kLayerRecordResume)) {
                         g_fb_record = base + off::kLayerRecordSite;
                         armed += std::format(" record exe+0x{:X}", off::kLayerRecordSite + 0x0E);
+                    } else if (!g_layer_record_hook &&
+                               fallback_bytes_ok(base + off::kLayerRecordSite, off::kLayerRecordSiteHead, 0x12,
+                                                 off::kLayerRecordResume)) {
+                        g_fb_record_reloc = base + off::kLayerRecordSite;
+                        armed += std::format(" record exe+0x{:X} (read moved into the other mod's code)",
+                                             off::kLayerRecordSite + 0x0E);
                     }
                     if (!g_layer_play_hook &&
                         fallback_bytes_ok(base + off::kLayerPlaySite, off::kLayerPlaySiteHead, off::kLayerPlayHookAt,
@@ -3724,7 +3770,11 @@ bool puppet_install_layer_guards() {
                   "second play guard {})",
                   g_layer_read_fixed ? (g_layer_read_hook ? "on, blank stand-in + entry check" : "on, blank stand-in")
                   : g_layer_read_hook ? "on, skip" : "OFF",
-                  g_layer_record_hook ? "on" : "OFF", g_layer_play_hook ? "on" : "OFF", g_layer_play2_hook ? "on" : "OFF");
+                  g_layer_record_hook                       ? "on"
+                  : (g_fb_handler && (g_fb_record || g_fb_record_reloc)) ? "fallback"
+                                                                      : "OFF",
+                  g_layer_play_hook ? "on" : (g_fb_handler && g_fb_play) ? "fallback" : "OFF",
+                  g_layer_play2_hook ? "on" : (g_fb_handler && g_fb_play2) ? "fallback" : "OFF");
     }
     return true;
 }
