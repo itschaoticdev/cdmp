@@ -1299,6 +1299,58 @@ uint64_t g_lookup_skipped_logged = 0;
 // level fields +0x134/+0x144, and the entry address (0 = unreadable)
 std::atomic<uint64_t> g_lookup_ids{0}, g_lookup_levels{0}, g_lookup_entry{0};
 PVOID g_fb_handler = nullptr;
+
+// 0.5.46: skills this game has no data for (off::kSkillLookup) taken out of a skill list.
+using SkillLookupFn = uintptr_t(__fastcall*)(uintptr_t entry);
+SkillLookupFn g_skill_lookup = nullptr;
+SafetyHookMid g_skill_loop_a, g_skill_loop_b;
+std::atomic<uint64_t> g_skills_removed{0}, g_skill_removed_ids{0}, g_skill_removed_levels{0};
+uint64_t g_skills_removed_logged = 0;
+thread_local uintptr_t t_skill_seen[64][3];  // (component, list, count) already found fine
+
+bool skill_has_data(uintptr_t entry) {
+    __try {
+        return g_skill_lookup(entry) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void sanitize_skill_list(uintptr_t comp) {
+    __try {
+        const uintptr_t list = *reinterpret_cast<const uintptr_t*>(comp + off::kSkillList);
+        uint32_t* count = reinterpret_cast<uint32_t*>(comp + off::kSkillCount);
+        const uint32_t n = *count;
+        if (!list || n == 0 || n > 4096) return;
+        uintptr_t* seen = t_skill_seen[(comp >> 4) & 63];
+        if (seen[0] == comp && seen[1] == list && seen[2] == n) return;
+        uint32_t end = n;
+        uint8_t tmp[off::kSkillEntrySize];
+        for (uint32_t i = n; i-- > 0;) {
+            auto* e = reinterpret_cast<uint8_t*>(list + uintptr_t{i} * off::kSkillEntrySize);
+            if (skill_has_data(reinterpret_cast<uintptr_t>(e))) continue;
+            g_skill_removed_ids.store((uint64_t{*reinterpret_cast<uint16_t*>(e + 0xE8)} << 16) |
+                                          *reinterpret_cast<uint16_t*>(e + 0xEA),
+                                      std::memory_order_relaxed);
+            g_skill_removed_levels.store((uint64_t{*reinterpret_cast<uint32_t*>(e + 0x134)} << 32) |
+                                             *reinterpret_cast<uint32_t*>(e + 0x144),
+                                         std::memory_order_relaxed);
+            // keep the order of the others; the entry goes just past the new count (still owned by the list)
+            std::memcpy(tmp, e, sizeof tmp);
+            std::memmove(e, e + off::kSkillEntrySize, uintptr_t{end - 1 - i} * off::kSkillEntrySize);
+            std::memcpy(reinterpret_cast<uint8_t*>(list + uintptr_t{end - 1} * off::kSkillEntrySize), tmp, sizeof tmp);
+            --end;
+            g_skills_removed.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (end != n) *count = end;
+        seen[0] = comp;
+        seen[1] = list;
+        seen[2] = end;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+void skill_loop_enter(safetyhook::Context& ctx) { sanitize_skill_list(ctx.rcx); }
 std::atomic<uint64_t> g_fb_caught{0};
 
 // True when rip is a copy of the record read (mov rcx,[rax+0x28]) whose next instruction jumps
@@ -3137,6 +3189,19 @@ void puppet_tick() {
             g_origin_fixed_logged = fixed;
         }
     }
+    if (const uint64_t sk = g_skills_removed.load(std::memory_order_relaxed); sk != g_skills_removed_logged) {
+        static uint64_t last_log = 0;
+        const uint64_t now = steady_ms();
+        if (g_skills_removed_logged == 0 || now - last_log >= 10000) {
+            const uint64_t ids = g_skill_removed_ids.load(std::memory_order_relaxed);
+            const uint64_t lv = g_skill_removed_levels.load(std::memory_order_relaxed);
+            log::info("Puppet: {} skill(s) this game has no data for were left out of a character's skill list "
+                      "(they crashed the game before; last: ids +E8 0x{:04X} +EA 0x{:04X}, +134 {}, +144 {})",
+                      sk, (ids >> 16) & 0xFFFF, ids & 0xFFFF, static_cast<uint32_t>(lv >> 32), static_cast<uint32_t>(lv));
+            last_log = now;
+            g_skills_removed_logged = sk;
+        }
+    }
     if (const uint64_t looks = g_lookup_skipped.load(std::memory_order_relaxed); looks != g_lookup_skipped_logged) {
         static uint64_t last_log = 0;
         const uint64_t now = steady_ms();
@@ -3786,6 +3851,29 @@ bool puppet_install_layer_guards() {
                         log::info("Puppet: guard fallback {}:{} (another mod patched there; the crash is caught at "
                                   "the read instead, so both mods can stay)",
                                   g_fb_handler ? "on" : "FAILED", armed);
+                    }
+                    // 0.5.46: skills with no data taken out before the two loops over them.
+                    {
+                        uint8_t a[sizeof off::kSkillLoopAHead], b[sizeof off::kSkillLoopBHead],
+                            l[sizeof off::kSkillLookupHead];
+                        if (game::safe_read(base + off::kSkillLookup, l, sizeof l) &&
+                            std::memcmp(l, off::kSkillLookupHead, sizeof l) == 0 &&
+                            game::safe_read(base + off::kSkillLoopA, a, sizeof a) &&
+                            std::memcmp(a, off::kSkillLoopAHead, sizeof a) == 0 &&
+                            game::safe_read(base + off::kSkillLoopB, b, sizeof b) &&
+                            std::memcmp(b, off::kSkillLoopBHead, sizeof b) == 0) {
+                            g_skill_lookup = reinterpret_cast<SkillLookupFn>(base + off::kSkillLookup);
+                            auto ha = safetyhook::MidHook::create(reinterpret_cast<void*>(base + off::kSkillLoopA),
+                                                                  skill_loop_enter);
+                            auto hb = safetyhook::MidHook::create(reinterpret_cast<void*>(base + off::kSkillLoopB),
+                                                                  skill_loop_enter);
+                            if (ha) g_skill_loop_a = std::move(*ha);
+                            if (hb) g_skill_loop_b = std::move(*hb);
+                        }
+                        log::info("Puppet: skill list check {} (skills this game has no data for are left out)",
+                                  g_skill_loop_a && g_skill_loop_b ? "on"
+                                  : g_skill_loop_a || g_skill_loop_b ? "half on"
+                                                                     : "OFF (not recognised)");
                     }
                     // 0.5.45: the entry lookup read (no hook; caught when it faults).
                     if (fallback_bytes_ok(base + off::kEntryLookupSite, off::kEntryLookupSiteHead, 0,
