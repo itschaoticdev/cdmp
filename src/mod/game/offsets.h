@@ -411,6 +411,26 @@ inline constexpr uint8_t kSkillLoopBHead[] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48
 // exits store an error code (a dword the game sets at start, 0x737B068) to [rsi] and jump to 0xBA0929
 // (frees [rbp-0x50], returns rsi); the caller (0xDD7B2C) treats non-zero as "didn't work". Caught at the
 // fault (no patch), only for that read with r13 null.
+// 0.5.48: a fresh copy whose layer plays nothing yet (Justin guest + Kiara host 12-08 16:13, 0.5.47:
+// "Fault exe+0x9E5C4D reading 0x28", rcx 0, 0.14 s after Kiara's character went in, "copy has no action
+// yet"; the game crashed). 0x9E58B0 boxes the current layer's playing action ([layer+0x18], 0x9E5AFF)
+// and later reads box->action->+0x28 (the action's data) with no check, four times; 0x2670590 does the
+// same once. Everything read from that data is a byte or a half float (+0x14 +0x24..+0x28 +0x44 +0x45
+// +0x48 +0x4E +0x58 +0x5A), so a zero page stands in for it: at the fault (no patch), the loaded
+// register gets the zero page and the instruction is stepped over.
+struct EmptyActionRead {
+    uintptr_t rva;
+    uint8_t head[4];
+    uint8_t dest;   // 0 = rax, 9 = r9
+    uint8_t base;   // 1 = rcx, 0 = rax
+};
+inline constexpr EmptyActionRead kEmptyActionReads[] = {
+    {0x9E5C4D, {0x48, 0x8B, 0x41, 0x28}, 0, 1},   // mov rax, [rcx+0x28]
+    {0x9E6321, {0x48, 0x8B, 0x41, 0x28}, 0, 1},   // mov rax, [rcx+0x28]
+    {0x9E6414, {0x4C, 0x8B, 0x49, 0x28}, 9, 1},   // mov r9, [rcx+0x28]
+    {0x9E6578, {0x4C, 0x8B, 0x49, 0x28}, 9, 1},   // mov r9, [rcx+0x28]
+    {0x26705F2, {0x4C, 0x8B, 0x48, 0x28}, 9, 0},  // mov r9, [rax+0x28]
+};
 inline constexpr uintptr_t kSkillUseSite = 0xBA0775;
 inline constexpr uint8_t kSkillUseSiteHead[] = {0x41, 0x0F, 0xB6, 0x45, 0x15, 0x41, 0xB8, 0xFF, 0xFF, 0x00, 0x00};
 inline constexpr uintptr_t kSkillUseExit = 0xBA0929;

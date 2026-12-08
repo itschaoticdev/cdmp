@@ -1293,6 +1293,11 @@ uintptr_t g_fb_record = 0, g_fb_play = 0, g_fb_play2 = 0;  // site bases armed f
 uintptr_t g_fb_record_reloc = 0;
 // 0.5.45: off::kEntryLookupSite - always armed when the bytes match (nothing is patched there).
 uintptr_t g_fb_lookup = 0, g_fb_lookup_resume = 0;
+// 0.5.48: off::kEmptyActionReads - armed per site when its 4 bytes match; g_zero_page stands in for the data.
+uintptr_t g_empty_sites[std::size(off::kEmptyActionReads)] = {};
+const uint8_t* g_zero_page = nullptr;
+std::atomic<uint64_t> g_empty_action_steps{0};
+uint64_t g_empty_action_steps_logged = 0;
 // 0.5.47: off::kSkillUseSite (skill built from incoming data) - armed when both byte runs match.
 uintptr_t g_fb_skilluse = 0, g_fb_skilluse_exit = 0, g_fb_skilluse_err = 0;
 std::atomic<uint64_t> g_skilluse_skipped{0}, g_skilluse_ids{0};
@@ -1389,6 +1394,20 @@ LONG CALLBACK guard_fallback(PEXCEPTION_POINTERS ep) {
     }
     CONTEXT& c = *ep->ContextRecord;
     const uintptr_t rip = c.Rip;
+    // 0.5.48: an empty playing action's data read ([base+0x28] with base null): the zero page instead
+    if (g_zero_page && er.ExceptionInformation[1] == 0x28) {
+        for (size_t i = 0; i < std::size(off::kEmptyActionReads); ++i) {
+            if (!g_empty_sites[i] || rip != g_empty_sites[i]) continue;
+            const auto& s = off::kEmptyActionReads[i];
+            const DWORD64 base_reg = s.base == 1 ? c.Rcx : c.Rax;
+            if (base_reg != 0) break;
+            if (s.dest == 9) c.R9 = reinterpret_cast<DWORD64>(g_zero_page);
+            else c.Rax = reinterpret_cast<DWORD64>(g_zero_page);
+            c.Rip += 4;
+            g_empty_action_steps.fetch_add(1, std::memory_order_relaxed);
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+    }
     // movzx eax,byte [r13+0x15] with r13 null (0.5.47): the skill built from incoming data has no data
     // here; leave through the function's own error exit with its error code
     if (g_fb_skilluse && rip == g_fb_skilluse && c.R13 == 0 && er.ExceptionInformation[1] == 0x15) {
@@ -3214,6 +3233,16 @@ void puppet_tick() {
             g_origin_fixed_logged = fixed;
         }
     }
+    if (const uint64_t ea = g_empty_action_steps.load(std::memory_order_relaxed); ea != g_empty_action_steps_logged) {
+        static uint64_t last_log = 0;
+        const uint64_t now = steady_ms();
+        if (g_empty_action_steps_logged == 0 || now - last_log >= 10000) {
+            log::info("Puppet: a copy with no action yet met a read that crashed (exe+0x{:X} and 4 more); "
+                      "given empty action data {} times", off::kEmptyActionReads[0].rva, ea);
+            last_log = now;
+            g_empty_action_steps_logged = ea;
+        }
+    }
     if (const uint64_t su = g_skilluse_skipped.load(std::memory_order_relaxed); su != g_skilluse_skipped_logged) {
         static uint64_t last_log = 0;
         const uint64_t now = steady_ms();
@@ -3911,6 +3940,25 @@ bool puppet_install_layer_guards() {
                                   g_skill_loop_a && g_skill_loop_b ? "on"
                                   : g_skill_loop_a || g_skill_loop_b ? "half on"
                                                                      : "OFF (not recognised)");
+                    }
+                    // 0.5.48: empty playing action data reads (no hook; caught when they fault).
+                    {
+                        static uint8_t* zero = static_cast<uint8_t*>(
+                            VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+                        int armed_n = 0;
+                        for (size_t i = 0; i < std::size(off::kEmptyActionReads) && zero; ++i) {
+                            const auto& s = off::kEmptyActionReads[i];
+                            if (fallback_bytes_ok(base + s.rva, s.head, 0, sizeof s.head)) {
+                                g_empty_sites[i] = base + s.rva;
+                                ++armed_n;
+                            }
+                        }
+                        if (armed_n) {
+                            g_zero_page = zero;
+                            if (!g_fb_handler) g_fb_handler = AddVectoredExceptionHandler(/*first=*/1, guard_fallback);
+                        }
+                        log::info("Puppet: empty action guard {} ({} of {} reads)", armed_n && g_fb_handler ? "on" : "OFF",
+                                  armed_n, std::size(off::kEmptyActionReads));
                     }
                     // 0.5.47: the skill-use read (no hook; caught when it faults).
                     if (fallback_bytes_ok(base + off::kSkillUseSite, off::kSkillUseSiteHead, 0,
