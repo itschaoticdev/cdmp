@@ -421,8 +421,8 @@ inline constexpr uint8_t kSkillLoopBHead[] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48
 struct EmptyActionRead {
     uintptr_t rva;
     uint8_t head[4];
-    uint8_t dest;   // 0 = rax, 9 = r9
-    uint8_t base;   // 1 = rcx, 0 = rax
+    uint8_t dest;   // register number (x64 order): 0 rax, 1 rcx, 7 rdi, 9 r9, 15 r15
+    uint8_t base;   // register number of the null base
 };
 inline constexpr EmptyActionRead kEmptyActionReads[] = {
     {0x9E5C4D, {0x48, 0x8B, 0x41, 0x28}, 0, 1},   // mov rax, [rcx+0x28]
@@ -430,6 +430,10 @@ inline constexpr EmptyActionRead kEmptyActionReads[] = {
     {0x9E6414, {0x4C, 0x8B, 0x49, 0x28}, 9, 1},   // mov r9, [rcx+0x28]
     {0x9E6578, {0x4C, 0x8B, 0x49, 0x28}, 9, 1},   // mov r9, [rcx+0x28]
     {0x26705F2, {0x4C, 0x8B, 0x48, 0x28}, 9, 0},  // mov r9, [rax+0x28]
+    // 0.5.49 (Justin 12-08 16:38 on 0.5.48, right after the zero page was handed out once): 0x22794DE loads
+    // [r15+0x28] BEFORE its own "test r15,r15 / je" (the compiler hoisted it) - with r15 null the je path
+    // never uses rdi, so stepping over with the zero page lets the game's own null branch run.
+    {0x22794F2, {0x49, 0x8B, 0x7F, 0x28}, 7, 15}, // mov rdi, [r15+0x28]
 };
 inline constexpr uintptr_t kSkillUseSite = 0xBA0775;
 inline constexpr uint8_t kSkillUseSiteHead[] = {0x41, 0x0F, 0xB6, 0x45, 0x15, 0x41, 0xB8, 0xFF, 0xFF, 0x00, 0x00};

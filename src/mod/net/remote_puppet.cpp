@@ -1385,6 +1385,28 @@ bool relocated_record_read(uintptr_t rip, uintptr_t back) {
     return false;
 }
 
+// A general-purpose register of the thread context by its x64 number (0 rax .. 15 r15).
+DWORD64* context_reg(CONTEXT& c, uint8_t n) {
+    switch (n) {
+        case 0: return &c.Rax;
+        case 1: return &c.Rcx;
+        case 2: return &c.Rdx;
+        case 3: return &c.Rbx;
+        case 5: return &c.Rbp;
+        case 6: return &c.Rsi;
+        case 7: return &c.Rdi;
+        case 8: return &c.R8;
+        case 9: return &c.R9;
+        case 10: return &c.R10;
+        case 11: return &c.R11;
+        case 12: return &c.R12;
+        case 13: return &c.R13;
+        case 14: return &c.R14;
+        case 15: return &c.R15;
+    }
+    return nullptr;  // rsp (4) is never a target
+}
+
 LONG CALLBACK guard_fallback(PEXCEPTION_POINTERS ep) {
     if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
     const EXCEPTION_RECORD& er = *ep->ExceptionRecord;
@@ -1399,10 +1421,10 @@ LONG CALLBACK guard_fallback(PEXCEPTION_POINTERS ep) {
         for (size_t i = 0; i < std::size(off::kEmptyActionReads); ++i) {
             if (!g_empty_sites[i] || rip != g_empty_sites[i]) continue;
             const auto& s = off::kEmptyActionReads[i];
-            const DWORD64 base_reg = s.base == 1 ? c.Rcx : c.Rax;
-            if (base_reg != 0) break;
-            if (s.dest == 9) c.R9 = reinterpret_cast<DWORD64>(g_zero_page);
-            else c.Rax = reinterpret_cast<DWORD64>(g_zero_page);
+            DWORD64* base_reg = context_reg(c, s.base);
+            DWORD64* dest_reg = context_reg(c, s.dest);
+            if (!base_reg || !dest_reg || *base_reg != 0) break;
+            *dest_reg = reinterpret_cast<DWORD64>(g_zero_page);
             c.Rip += 4;
             g_empty_action_steps.fetch_add(1, std::memory_order_relaxed);
             return EXCEPTION_CONTINUE_EXECUTION;
@@ -3237,8 +3259,8 @@ void puppet_tick() {
         static uint64_t last_log = 0;
         const uint64_t now = steady_ms();
         if (g_empty_action_steps_logged == 0 || now - last_log >= 10000) {
-            log::info("Puppet: a copy with no action yet met a read that crashed (exe+0x{:X} and 4 more); "
-                      "given empty action data {} times", off::kEmptyActionReads[0].rva, ea);
+            log::info("Puppet: a copy with no action yet met a read that crashed (exe+0x{:X} or another listed one); "
+                      "given empty action data {} times", off::kEmptyActionReads[0].rva, ea);   // (and the other listed reads)
             last_log = now;
             g_empty_action_steps_logged = ea;
         }
