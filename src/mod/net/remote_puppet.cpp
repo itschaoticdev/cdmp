@@ -1293,6 +1293,10 @@ uintptr_t g_fb_record = 0, g_fb_play = 0, g_fb_play2 = 0;  // site bases armed f
 uintptr_t g_fb_record_reloc = 0;
 // 0.5.45: off::kEntryLookupSite - always armed when the bytes match (nothing is patched there).
 uintptr_t g_fb_lookup = 0, g_fb_lookup_resume = 0;
+// 0.5.47: off::kSkillUseSite (skill built from incoming data) - armed when both byte runs match.
+uintptr_t g_fb_skilluse = 0, g_fb_skilluse_exit = 0, g_fb_skilluse_err = 0;
+std::atomic<uint64_t> g_skilluse_skipped{0}, g_skilluse_ids{0};
+uint64_t g_skilluse_skipped_logged = 0;
 std::atomic<uint64_t> g_lookup_skipped{0};
 uint64_t g_lookup_skipped_logged = 0;
 // 0.5.46: the skill entry it met (ClientSkillActorComponent, slot 18 loop): ids at +0xE8/+0xEA,
@@ -1385,6 +1389,27 @@ LONG CALLBACK guard_fallback(PEXCEPTION_POINTERS ep) {
     }
     CONTEXT& c = *ep->ContextRecord;
     const uintptr_t rip = c.Rip;
+    // movzx eax,byte [r13+0x15] with r13 null (0.5.47): the skill built from incoming data has no data
+    // here; leave through the function's own error exit with its error code
+    if (g_fb_skilluse && rip == g_fb_skilluse && c.R13 == 0 && er.ExceptionInformation[1] == 0x15) {
+        uint32_t code = 0;
+        __try {
+            code = *reinterpret_cast<const uint32_t*>(g_fb_skilluse_err);
+            const uintptr_t entry = c.Rbp - 0x30;
+            g_skilluse_ids.store((uint64_t{*reinterpret_cast<const uint16_t*>(entry + 0xE8)} << 16) |
+                                     *reinterpret_cast<const uint16_t*>(entry + 0xEA),
+                                 std::memory_order_relaxed);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+        __try {
+            *reinterpret_cast<uint32_t*>(c.Rsi) = code ? code : 1;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        c.Rip = g_fb_skilluse_exit;
+        g_skilluse_skipped.fetch_add(1, std::memory_order_relaxed);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     // movzx edx,byte [rbx+8] with rbx null: the entry has no table; the game's own "nothing to do"
     if (g_fb_lookup && rip == g_fb_lookup + off::kEntryLookupFaultAt && c.Rbx == 0 &&
         er.ExceptionInformation[1] == 0x8) {
@@ -3189,6 +3214,18 @@ void puppet_tick() {
             g_origin_fixed_logged = fixed;
         }
     }
+    if (const uint64_t su = g_skilluse_skipped.load(std::memory_order_relaxed); su != g_skilluse_skipped_logged) {
+        static uint64_t last_log = 0;
+        const uint64_t now = steady_ms();
+        if (g_skilluse_skipped_logged == 0 || now - last_log >= 10000) {
+            const uint64_t ids = g_skilluse_ids.load(std::memory_order_relaxed);
+            log::info("Puppet: a skill this game has no data for was used (exe+0x{:X} would have crashed); "
+                      "left out {} times (last: ids +E8 0x{:04X} +EA 0x{:04X})",
+                      off::kSkillUseSite, su, (ids >> 16) & 0xFFFF, ids & 0xFFFF);
+            last_log = now;
+            g_skilluse_skipped_logged = su;
+        }
+    }
     if (const uint64_t sk = g_skills_removed.load(std::memory_order_relaxed); sk != g_skills_removed_logged) {
         static uint64_t last_log = 0;
         const uint64_t now = steady_ms();
@@ -3874,6 +3911,20 @@ bool puppet_install_layer_guards() {
                                   g_skill_loop_a && g_skill_loop_b ? "on"
                                   : g_skill_loop_a || g_skill_loop_b ? "half on"
                                                                      : "OFF (not recognised)");
+                    }
+                    // 0.5.47: the skill-use read (no hook; caught when it faults).
+                    if (fallback_bytes_ok(base + off::kSkillUseSite, off::kSkillUseSiteHead, 0,
+                                          sizeof off::kSkillUseSiteHead) &&
+                        fallback_bytes_ok(base + off::kSkillUseExit, off::kSkillUseExitHead, 0,
+                                          sizeof off::kSkillUseExitHead)) {
+                        g_fb_skilluse_exit = base + off::kSkillUseExit;
+                        g_fb_skilluse_err = base + off::kSkillUseErrorCode;
+                        g_fb_skilluse = base + off::kSkillUseSite;
+                        if (!g_fb_handler) g_fb_handler = AddVectoredExceptionHandler(/*first=*/1, guard_fallback);
+                        log::info("Puppet: skill use guard {} (exe+0x{:X})", g_fb_handler ? "on" : "FAILED",
+                                  off::kSkillUseSite);
+                    } else {
+                        log::warn("Puppet: skill use read (exe+0x{:X}) not recognised: not guarded", off::kSkillUseSite);
                     }
                     // 0.5.45: the entry lookup read (no hook; caught when it faults).
                     if (fallback_bytes_ok(base + off::kEntryLookupSite, off::kEntryLookupSiteHead, 0,

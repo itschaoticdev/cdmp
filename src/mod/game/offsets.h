@@ -404,6 +404,18 @@ inline constexpr uintptr_t kSkillLoopA = 0x9C32CF0;  // vtable slot 18 (thunk 0x
 inline constexpr uint8_t kSkillLoopAHead[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57};
 inline constexpr uintptr_t kSkillLoopB = 0x9C335E0;  // vtable slot 24 (thunk 0xB9CD70)
 inline constexpr uint8_t kSkillLoopBHead[] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x56, 0x57, 0x41, 0x56, 0xB8, 0x80};
+// 0.5.47: the same lookup on a skill built from incoming data, not from the list (Freelance host +
+// karna 12-08 00:54, 0.5.46: "Fault exe+0xBA0775 reading 0x15", r13 0, 2.5 min after karna's character
+// went in; the game crashed). 0xBA06E0 (called from 0xDD7910) builds a skill entry at [rbp-0x30]
+// (0x250AD10 / 0x250B160), r13 = 0x250B4E0(entry), then reads [r13+0x15] with no check. Its own error
+// exits store an error code (a dword the game sets at start, 0x737B068) to [rsi] and jump to 0xBA0929
+// (frees [rbp-0x50], returns rsi); the caller (0xDD7B2C) treats non-zero as "didn't work". Caught at the
+// fault (no patch), only for that read with r13 null.
+inline constexpr uintptr_t kSkillUseSite = 0xBA0775;
+inline constexpr uint8_t kSkillUseSiteHead[] = {0x41, 0x0F, 0xB6, 0x45, 0x15, 0x41, 0xB8, 0xFF, 0xFF, 0x00, 0x00};
+inline constexpr uintptr_t kSkillUseExit = 0xBA0929;
+inline constexpr uint8_t kSkillUseExitHead[] = {0x48, 0x8D, 0x3D, 0xD0, 0x40, 0x13, 0x05, 0x48, 0x89, 0x7D, 0xB0};
+inline constexpr uintptr_t kSkillUseErrorCode = 0x737B068;
 inline constexpr uint32_t kSkillList = 0x58;
 inline constexpr uint32_t kSkillCount = 0x60;
 inline constexpr uint32_t kSkillEntrySize = 0x150;
