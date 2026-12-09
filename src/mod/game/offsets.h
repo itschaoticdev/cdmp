@@ -423,6 +423,7 @@ struct EmptyActionRead {
     uint8_t head[4];
     uint8_t dest;   // register number (x64 order): 0 rax, 1 rcx, 7 rdi, 9 r9, 15 r15
     uint8_t base;   // register number of the null base
+    uint8_t fault_addr = 0x28;   // the offset it reads at
 };
 inline constexpr EmptyActionRead kEmptyActionReads[] = {
     {0x9E5C4D, {0x48, 0x8B, 0x41, 0x28}, 0, 1},   // mov rax, [rcx+0x28]
@@ -439,7 +440,36 @@ inline constexpr EmptyActionRead kEmptyActionReads[] = {
     // "cmp byte [rcx+0x7a], r14b" sees 0 = r14b (r14d zeroed at 0x2279514), so the je skips the
     // [rax+0x38] read after it.
     {0x227978F, {0x48, 0x8B, 0x48, 0x28}, 1, 0},  // mov rcx, [rax+0x28]
+    // 0.5.51 (Easter 12-08 21:07 on 0.5.50, after the zero page was handed out 3 times): the boxed action's
+    // +0x18 read directly - "Fault exe+0x2279817 reading 0x18", rax 0. Only "cmp byte [rcx+0x118],0 / jl"
+    // and stack math follow, then ret, so the zero page is safe.
+    {0x2279817, {0x48, 0x8B, 0x48, 0x18}, 1, 0, 0x18},  // mov rcx, [rax+0x18]
+    // 0.5.51, found by scanning the same function's chunks for every [r12] box read (not crashed yet):
+    // both read only the float at +0x20 for sin/cos.
+    {0x2279632, {0x48, 0x8B, 0x48, 0x28}, 1, 0},  // mov rcx, [rax+0x28]
+    {0x22796D9, {0x48, 0x8B, 0x48, 0x28}, 1, 0},  // mov rcx, [rax+0x28]
 };
+// 0.5.51: right after the second play guard (kLayerPlaySite2, resume +0x27 = 0x2670DE5) the same function
+// reads a flag through actor->+8->+0x68->+0x58->+0x48->+0x34 (bit 19 into r15b) with no checks; a fresh copy
+// has nothing there (Easter guest + Angerick host 12-08 21:05 on 0.5.50: "Fault exe+0x2670DF1 reading 0x48",
+// rax 0; hunter 19:20 "Fault exe+0x2670DE5" on the same path). The flag only picks between two blend writes
+// in the per-layer loop at 0x2670E01, whose own checks are null-safe: at a fault on any link (base null),
+// r15b = 0 and the loop starts.
+struct FlagChainRead {
+    uintptr_t rva;
+    uint8_t head[4];
+    uint8_t base;           // register number of the link that is null
+    uint8_t fault_addr;     // the offset it reads at
+};
+inline constexpr FlagChainRead kFlagChainReads[] = {
+    {0x2670DE5, {0x48, 0x8B, 0x41, 0x08}, 1, 0x08},  // mov rax, [rcx+8]
+    {0x2670DE9, {0x48, 0x8B, 0x50, 0x68}, 0, 0x68},  // mov rdx, [rax+0x68]
+    {0x2670DED, {0x48, 0x8B, 0x42, 0x58}, 2, 0x58},  // mov rax, [rdx+0x58]
+    {0x2670DF1, {0x48, 0x8B, 0x50, 0x48}, 0, 0x48},  // mov rdx, [rax+0x48]
+    {0x2670DF5, {0x44, 0x8B, 0x7A, 0x34}, 2, 0x34},  // mov r15d, [rdx+0x34]
+};
+inline constexpr uintptr_t kFlagChainLoop = 0x2670E01;
+inline constexpr uint8_t kFlagChainLoopHead[] = {0x40, 0x32, 0xFF};   // xor dil, dil
 inline constexpr uintptr_t kSkillUseSite = 0xBA0775;
 inline constexpr uint8_t kSkillUseSiteHead[] = {0x41, 0x0F, 0xB6, 0x45, 0x15, 0x41, 0xB8, 0xFF, 0xFF, 0x00, 0x00};
 inline constexpr uintptr_t kSkillUseExit = 0xBA0929;

@@ -1295,6 +1295,10 @@ uintptr_t g_fb_record_reloc = 0;
 uintptr_t g_fb_lookup = 0, g_fb_lookup_resume = 0;
 // 0.5.48: off::kEmptyActionReads - armed per site when its 4 bytes match; g_zero_page stands in for the data.
 uintptr_t g_empty_sites[std::size(off::kEmptyActionReads)] = {};
+uintptr_t g_flag_sites[std::size(off::kFlagChainReads)] = {};   // 0.5.51
+uintptr_t g_flag_loop = 0;
+std::atomic<uint64_t> g_flag_chain_skips{0};
+uint64_t g_flag_chain_skips_logged = 0;
 const uint8_t* g_zero_page = nullptr;
 std::atomic<uint64_t> g_empty_action_steps{0};
 uint64_t g_empty_action_steps_logged = 0;
@@ -1416,11 +1420,25 @@ LONG CALLBACK guard_fallback(PEXCEPTION_POINTERS ep) {
     }
     CONTEXT& c = *ep->ContextRecord;
     const uintptr_t rip = c.Rip;
+    // 0.5.51: the flag chain after the second play guard: a null link -> flag 0, into the null-safe loop
+    if (g_flag_loop) {
+        for (size_t i = 0; i < std::size(off::kFlagChainReads); ++i) {
+            if (!g_flag_sites[i] || rip != g_flag_sites[i]) continue;
+            const auto& s = off::kFlagChainReads[i];
+            DWORD64* base_reg = context_reg(c, s.base);
+            if (!base_reg || *base_reg != 0 || er.ExceptionInformation[1] != s.fault_addr) break;
+            c.R15 &= ~DWORD64{0xFF};   // r15b = 0
+            c.Rip = g_flag_loop;
+            g_flag_chain_skips.fetch_add(1, std::memory_order_relaxed);
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+    }
     // 0.5.48: an empty playing action's data read ([base+0x28] with base null): the zero page instead
-    if (g_zero_page && er.ExceptionInformation[1] == 0x28) {
+    if (g_zero_page) {
         for (size_t i = 0; i < std::size(off::kEmptyActionReads); ++i) {
             if (!g_empty_sites[i] || rip != g_empty_sites[i]) continue;
             const auto& s = off::kEmptyActionReads[i];
+            if (er.ExceptionInformation[1] != s.fault_addr) break;
             DWORD64* base_reg = context_reg(c, s.base);
             DWORD64* dest_reg = context_reg(c, s.dest);
             if (!base_reg || !dest_reg || *base_reg != 0) break;
@@ -3255,6 +3273,16 @@ void puppet_tick() {
             g_origin_fixed_logged = fixed;
         }
     }
+    if (const uint64_t fc = g_flag_chain_skips.load(std::memory_order_relaxed); fc != g_flag_chain_skips_logged) {
+        static uint64_t last_log = 0;
+        const uint64_t now = steady_ms();
+        if (g_flag_chain_skips_logged == 0 || now - last_log >= 10000) {
+            log::info("Puppet: a copy with nothing behind its play flag (exe+0x{:X}..0x{:X}) - flag 0, layers updated; "
+                      "{} times", off::kFlagChainReads[0].rva, off::kFlagChainReads[std::size(off::kFlagChainReads) - 1].rva, fc);
+            last_log = now;
+            g_flag_chain_skips_logged = fc;
+        }
+    }
     if (const uint64_t ea = g_empty_action_steps.load(std::memory_order_relaxed); ea != g_empty_action_steps_logged) {
         static uint64_t last_log = 0;
         const uint64_t now = steady_ms();
@@ -3981,6 +4009,26 @@ bool puppet_install_layer_guards() {
                         }
                         log::info("Puppet: empty action guard {} ({} of {} reads)", armed_n && g_fb_handler ? "on" : "OFF",
                                   armed_n, std::size(off::kEmptyActionReads));
+                    }
+                    // 0.5.51: the flag chain after the second play guard (no hook; caught when it faults).
+                    {
+                        int armed_n = 0;
+                        if (fallback_bytes_ok(base + off::kFlagChainLoop, off::kFlagChainLoopHead, 0,
+                                              sizeof off::kFlagChainLoopHead)) {
+                            for (size_t i = 0; i < std::size(off::kFlagChainReads); ++i) {
+                                const auto& s = off::kFlagChainReads[i];
+                                if (fallback_bytes_ok(base + s.rva, s.head, 0, sizeof s.head)) {
+                                    g_flag_sites[i] = base + s.rva;
+                                    ++armed_n;
+                                }
+                            }
+                        }
+                        if (armed_n) {
+                            g_flag_loop = base + off::kFlagChainLoop;
+                            if (!g_fb_handler) g_fb_handler = AddVectoredExceptionHandler(/*first=*/1, guard_fallback);
+                        }
+                        log::info("Puppet: play flag guard {} ({} of {} reads)", armed_n && g_fb_handler ? "on" : "OFF",
+                                  armed_n, std::size(off::kFlagChainReads));
                     }
                     // 0.5.47: the skill-use read (no hook; caught when it faults).
                     if (fallback_bytes_ok(base + off::kSkillUseSite, off::kSkillUseSiteHead, 0,
