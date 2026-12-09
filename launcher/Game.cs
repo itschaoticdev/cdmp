@@ -142,6 +142,51 @@ internal static class Mod
 
     public static Version? EmbeddedVersion() => AsiVersion(Payload("payload.cdmp.asi"));
 
+    public const string DuplicateSuffix = ".duplicate-off";
+
+    /// <summary>
+    /// machiats 12-09: an old CDMP 0.4.3 saved as "cdmp.ini.asi" loaded next to cdmp.asi. Two copies in one game:
+    /// the old one took the relay room and the other player joined it (no character, an hour of restarts). Any
+    /// other *.asi in the game folder that is a CDMP build is renamed to "*.duplicate-off" (the loader only loads
+    /// *.asi). Returns the names switched off. Never throws.
+    /// </summary>
+    public static List<string> SwitchOffDuplicates(string bin)
+    {
+        var done = new List<string>();
+        try
+        {
+            foreach (var asi in Directory.EnumerateFiles(bin, "*.asi").ToList())
+            {
+                var name = Path.GetFileName(asi);
+                if (name.Equals(AsiName, StringComparison.OrdinalIgnoreCase) || !IsCdmpFile(asi)) continue;
+                try
+                {
+                    File.Move(asi, asi + DuplicateSuffix, overwrite: true);
+                    done.Add(name);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return done;
+    }
+
+    /// <summary>Every CDMP build since 0.3 carries this banner text.</summary>
+    public static bool IsCdmpFile(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length > 64L << 20) return false;
+            ReadOnlySpan<byte> marker = "Crimson Desert Multiplayer"u8;
+            return File.ReadAllBytes(path).AsSpan().IndexOf(marker) >= 0;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
     public static ModState State(string bin)
     {
         var loader = Path.Combine(bin, LoaderName);

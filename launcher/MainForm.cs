@@ -368,7 +368,9 @@ public sealed class MainForm : Form
                 // Remove + Install put the carried 0.5.38 back over the auto-updated 0.5.43, four times).
                 var pending = PendingFor(bin);
                 Mod.Install(bin, pending != null ? _pendingMod : null);
-                Status(pending != null ? $"Mod {pending} installed." : "Mod installed.");
+                var dups = Mod.SwitchOffDuplicates(bin);
+                Status((pending != null ? $"Mod {pending} installed." : "Mod installed.")
+                       + (dups.Count > 0 ? $" An old second copy ({string.Join(", ", dups)}) was switched off." : ""));
             }
         }
         catch (Exception e) { Status(e.Message, bad: true); }
@@ -482,6 +484,11 @@ public sealed class MainForm : Form
         {
             if (PendingFor(bin) != null) Mod.Install(bin, _pendingMod);  // newer than what's installed and ours
             else if (Mod.State(bin) != ModState.Installed) Mod.Install(bin);
+            // 0.6.10: a second, old CDMP (machiats' cdmp.ini.asi) takes the room and the other player joins it.
+            if (Mod.SwitchOffDuplicates(bin) is { Count: > 0 } dups)
+                MessageBox.Show(this, $"An old second copy of the mod was in the game folder ({string.Join(", ", dups)}). "
+                                      + "It took your room, so the other player joined it instead of you. It is switched off now "
+                                      + $"(renamed to *{Mod.DuplicateSuffix}).", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             var ini = Path.Combine(bin, "cdmp.ini");
             if (File.Exists(ini) && !File.Exists(ini + ".before-launcher")) File.Copy(ini, ini + ".before-launcher");
             var text = Ini.Build(host, _name.Text, _s.Relay, code, _liveLog.Checked, _public.Checked, _publicName.Text);

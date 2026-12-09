@@ -241,6 +241,20 @@ foreach (var bad in new[] { "0.4", "0.4.6.1", "a.b.c", "0.4.-1", "0.4.12345", ""
     Check(Updater.ParseVersion(bad) == null, $"bad version '{bad}' refused");
 Check(Mod.IsNewer(new Version(0, 4, 10), new Version(0, 4, 9)) && !Mod.IsNewer(new Version(0, 4, 9), new Version(0, 4, 10)), "versions compare as numbers");
 Check(Mod.IsNewer(new Version(0, 0, 1), null) && !Mod.IsNewer(null, new Version(0, 0, 1)) && !Mod.IsNewer(null, null), "no version = oldest");
+{
+    // 0.6.10 (machiats 12-09): a second, old CDMP in the game folder is switched off, other mods are not.
+    var dupDir = Path.Combine(Path.GetTempPath(), "cdmp_dup_test_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dupDir);
+    File.WriteAllBytes(Path.Combine(dupDir, "cdmp.asi"), System.Text.Encoding.ASCII.GetBytes("xx Crimson Desert Multiplayer xx"));
+    File.WriteAllBytes(Path.Combine(dupDir, "cdmp.ini.asi"), System.Text.Encoding.ASCII.GetBytes("MZ .. Crimson Desert Multiplayer 0.4.3"));
+    File.WriteAllBytes(Path.Combine(dupDir, "OtherMod.asi"), System.Text.Encoding.ASCII.GetBytes("MZ some other mod"));
+    var dupOff = Mod.SwitchOffDuplicates(dupDir);
+    Check(dupOff.Count == 1 && dupOff[0] == "cdmp.ini.asi", "the old second CDMP copy is switched off");
+    Check(File.Exists(Path.Combine(dupDir, "cdmp.ini.asi" + Mod.DuplicateSuffix)) && !File.Exists(Path.Combine(dupDir, "cdmp.ini.asi")), "renamed to .duplicate-off");
+    Check(File.Exists(Path.Combine(dupDir, "cdmp.asi")) && File.Exists(Path.Combine(dupDir, "OtherMod.asi")), "ours and other mods stay");
+    Check(Mod.SwitchOffDuplicates(dupDir).Count == 0, "nothing left the second time");
+    Directory.Delete(dupDir, true);
+}
 Check(Updater.Three(new Version(0, 6, 4, 0)) == new Version(0, 6, 4), "assembly version to 3 parts");
 {
     // Signed by our own test key (never the real one).
