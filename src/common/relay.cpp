@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <format>
 #include <random>
 
 namespace cdmp::net::relay {
@@ -408,6 +409,13 @@ void RelayCore::join(const Endpoint& from, const RoomId& id, const JoinReq& req,
     if (want_host) {
         Slot& h = room.slots[kHostSlot];
         if (h.used && now_ms - h.last_ms < kSlotTimeoutMs) {
+            uint32_t& logged = taken_logged_ms_[key];
+            if (logged == 0 || now_ms - logged >= 60000) {
+                logged = now_ms ? now_ms : 1;
+                event(std::format("room {}: host place refused to {} - held by {} (v{}, heard {} ms ago){}", tag_of(key),
+                                  from.str(), h.ep.str(), h.version, now_ms - h.last_ms,
+                                  h.ep.ip == from.ip ? " - SAME ADDRESS: a second copy of the mod on that PC?" : ""));
+            }
             reply(Status::RoomTaken, -1, &room);
             return;
         }
@@ -419,7 +427,9 @@ void RelayCore::join(const Endpoint& from, const RoomId& id, const JoinReq& req,
             }
         } else {
             notify(room, kHostSlot, false, out, /*v2_only=*/true);  // the old host is gone
+            event(std::format("room {}: host {} went quiet, replaced", tag_of(key), h.ep.str()));
         }
+        event(std::format("room {}: hosted by {} (v{})", tag_of(key), from.str(), req.version));
         room.max_guests = req.version == kVersionRooms ? req.max_guests : 1;
         set_slot(room, kHostSlot, from, req, now_ms);
         reply(Status::Ok, kHostSlot, &room);
@@ -451,6 +461,8 @@ void RelayCore::join(const Endpoint& from, const RoomId& id, const JoinReq& req,
         return;
     }
     if (room.slots[pick].used) notify(room, pick, false, out, /*v2_only=*/true);
+    event(std::format("room {}: guest {} (v{}) in place {}, host {}", tag_of(key), from.str(), req.version, pick,
+                      room.slots[kHostSlot].ep.str()));
     set_slot(room, pick, from, req, now_ms);
     reply(Status::Ok, pick, &room);
     notify(room, pick, true, out);
@@ -573,13 +585,22 @@ void RelayCore::leave(const Endpoint& from, std::vector<Out>& out) {
     if (room.mask() == 0) rooms_.erase(key);
 }
 
+std::string RelayCore::tag_of(uint64_t room_key) const {
+    return std::format("#{:04x}", static_cast<unsigned>((room_key ^ k0_ ^ (k1_ >> 7)) & 0xFFFF));
+}
+
 void RelayCore::expire(uint32_t now_ms, std::vector<Out>& out) {
     for (auto it = rooms_.begin(); it != rooms_.end();) {
         Room& room = it->second;
         for (int i = 0; i < kSlots; ++i) {
             if (room.slots[i].used && now_ms - room.slots[i].last_ms >= kSlotTimeoutMs) free_slot(room, i, out);
         }
-        it = room.mask() == 0 ? rooms_.erase(it) : std::next(it);
+        if (room.mask() == 0) {
+            taken_logged_ms_.erase(it->first);
+            it = rooms_.erase(it);
+        } else {
+            ++it;
+        }
     }
     std::erase_if(bans_, [&](auto& kv) {
         std::erase_if(kv.second, [&](const Ban& b) { return static_cast<int32_t>(b.until_ms - now_ms) <= 0; });

@@ -94,6 +94,8 @@ void test_room_cipher() {
 void test_relay_core() {
     namespace r = net::relay;
     r::RelayCore core;
+    std::vector<std::string> events;
+    core.on_event = [&](const std::string& e) { events.push_back(e); };
     std::vector<r::RelayCore::Out> out;
     const auto room = net::derive_room_secrets("01ABCDEFGHJKMNPQ").room_id;
     const net::Endpoint h{0x0100007F, 5000}, g{0x0100007F, 5001}, x{0x0100007F, 5002};
@@ -128,6 +130,21 @@ void test_relay_core() {
     core.on_datagram(x, r::encode_join(room, r::Role::Host), t, out);
     CHECK(out.size() == 1 && status_of(out[0]) == int(r::Status::RoomTaken));
     out.clear();
+    {
+        // 12-09: the relay says who holds a room's host place, never the room code.
+        auto has = [&](const char* what) {
+            return std::any_of(events.begin(), events.end(), [&](const std::string& e) { return e.find(what) != std::string::npos; });
+        };
+        CHECK(has("hosted by 127.0.0.1:5000"));
+        CHECK(has("guest 127.0.0.1:5001"));
+        CHECK(has("host place refused to 127.0.0.1:5002 - held by 127.0.0.1:5000"));
+        CHECK(has("SAME ADDRESS"));
+        CHECK(!has("01ABCDEFGHJKMNPQ"));
+        const size_t n = events.size();
+        core.on_datagram(x, r::encode_join(room, r::Role::Host), t + 1000, out);
+        out.clear();
+        CHECK(events.size() == n);  // once a minute per room
+    }
     core.on_datagram(x, r::encode_join(room, r::Role::Guest), t, out);
     CHECK(out.size() == 1 && status_of(out[0]) == int(r::Status::RoomFull));
     out.clear();

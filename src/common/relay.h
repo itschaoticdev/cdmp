@@ -22,8 +22,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -150,6 +152,10 @@ public:
     size_t rooms() const { return rooms_.size(); }
     size_t bans() const;
     const Stats& stats() const { return stats_; }
+    // 12-09 (machiats: an old second copy of the mod held the room as host and nobody could tell from here):
+    // who takes and loses a room's host place, and who is refused because someone holds it. Rooms show as a
+    // short tag (the code itself is never written). Unset: nothing is logged.
+    std::function<void(const std::string&)> on_event;
     // The token a version-2 JoinAck gives this endpoint for this room.
     uint64_t token_for(const Endpoint& ep, const RoomId& room) const;
 
@@ -185,6 +191,11 @@ private:
         uint64_t token = 0;
     };
 
+    std::string tag_of(uint64_t room_key) const;
+    void event(const std::string& text) const {
+        if (on_event) on_event(text);
+    }
+    std::unordered_map<uint64_t, uint32_t> taken_logged_ms_;  // RoomTaken lines: once a minute per room
     static uint64_t key_of(const RoomId& id);
     static uint64_t key_of(const Endpoint& ep);
     static int slot_of(const Room& room, const Endpoint& ep);

@@ -65,6 +65,14 @@ int main(int argc, char** argv) {
     std::fflush(stdout);
 
     net::relay::RelayCore core;
+    if (!quiet) {
+        core.on_event = [](const std::string& text) {
+            SYSTEMTIME t;
+            GetLocalTime(&t);
+            std::printf("%02u:%02u:%02u %s\n", t.wHour, t.wMinute, t.wSecond, text.c_str());
+            std::fflush(stdout);
+        };
+    }
     std::vector<net::relay::RelayCore::Out> out;
     std::vector<uint8_t> buf(net::relay::kHeader + net::relay::kMaxPayload + 1);
     uint32_t last_expire = now_ms();
