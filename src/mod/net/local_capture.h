@@ -55,6 +55,9 @@ uint32_t capture_horse_present();
 uint32_t capture_own_player_key();
 // Our last walking MoveActorReq (head + zeros, as the other side receives it); empty if none yet.
 std::vector<uint8_t> capture_own_walking_move();
+// 0.5.52: send our last StartAction again (right after our character): the other side loads our copy
+// together with it. False when we have sent none yet.
+bool capture_resend_last_action();
 // Our own user key (0x901...), 0 until a save was loaded.
 uint32_t capture_own_user_key();
 // True for a world character load seen (NPCs and enemies; not our pet,

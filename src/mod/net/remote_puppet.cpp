@@ -1714,6 +1714,8 @@ bool spawn_horse(const proto::SpawnInfo& info, uint64_t now) {
     return true;
 }
 
+bool queue_first_action(const proto::SpawnInfo& info, const float pos[3], uint64_t at);  // 0.5.52, below
+
 bool puppet_spawn(const proto::SpawnInfo& info) {
     g_copy_hooked = false;  // a new copy holds no rope
     Bytes user = info.user, body = info.body;
@@ -1900,6 +1902,10 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
     log::info("Puppet: spawn queued at ({:.1f}, {:.1f}, {:.1f}) (2 packets, {} + {} bytes, "
               "sender player 0x{:08X}, generation {})",
               pos[0], pos[1], pos[2], user.size(), body.size(), info.player_key, info.generation);
+    if (!queue_first_action(info, pos, now)) {
+        log::info("Puppet: no action of the other player known yet - the copy waits for their first one "
+                  "(the empty-action guards cover it)");
+    }
     // Gear the sender changed since its templates were captured. The copy
     // loads wearing the template's gear, and the client drops a whole put
     // list if one item lands on an occupied slot: first empty every slot the
@@ -2420,7 +2426,72 @@ void horse_event(proto::EventKind kind, const Bytes& payload_in, uint64_t now, u
     if (ack) enqueue_at(make_packet(op, *ack), movement_due(now + delay_ms), /*movement=*/true);
 }
 
+// 0.5.52 ROOT FIX for the 0.5.45-0.5.51 crash run (B9E4CF, B9EB22, BA0775, 9E5C4D, 22794F2, 227978F,
+// 2670DF1, 2279817...): the player copy was loaded with NO action. Its layer's playing action stayed null
+// until the other player's next StartAction (seconds, or never while they stood still), and many game
+// functions read it unchecked. Horse and enemy copies were already loaded together with their first
+// action (caballo-coop.md 9.2). Now the other player's latest StartAction is kept even before their copy
+// exists (puppet_event dropped them) and goes in right behind the load, at the spawn position, stamped
+// with our clock; the sender also sends its current action again right after its character.
+std::mutex g_pre_action_mutex;
+Bytes g_pre_action;            // the other player's latest StartAction (their own keys), under the mutex
+uint64_t g_pre_action_ms = 0;
+std::atomic<uint64_t> g_first_actions{0};
+
+void note_pre_action(const proto::GameEvent& ev) {
+    if (ev.kind != proto::EventKind::StartAction || ev.payload.size() != off::kActionSize) return;
+    const uint32_t key = u32_at(ev.payload, 0);
+    if (!keys::is_class(key, keys::kClassPlayer) || is_puppet_key(key)) return;
+    std::lock_guard lock(g_pre_action_mutex);
+    g_pre_action = ev.payload;
+    g_pre_action_ms = steady_ms();
+}
+
+// Right behind the copy's load: its first action. False when none is known (the guards stay the net).
+bool queue_first_action(const proto::SpawnInfo& info, const float pos[3], uint64_t at) {
+    Bytes act;
+    uint64_t seen = 0;
+    {
+        std::lock_guard lock(g_pre_action_mutex);
+        act = g_pre_action;
+        seen = g_pre_action_ms;
+    }
+    if (act.size() != off::kActionSize || u32_at(act, 0) != info.player_key) return false;
+    // A riding action with no horse copy is what froze copies before (puppet_event leaves those out):
+    // not as the first one either - the guards cover the wait for a walking one.
+    if (is_ride_action(u32_at(act, 0x04)) || is_ride_action(u32_at(act, 0x08)) ||
+        is_ride_action(u32_at(act, off::kActionLowerNew))) {
+        log::info("Puppet: the other player's last action is a riding one - not used as the copy's first action");
+        return false;
+    }
+    replace_u32(act, info.player_key, kPuppetPlayer);
+    replace_u32(act, info.user_key, kPuppetUser);
+    replace_u32(act, info.body_key, kPuppetBody);
+    float keep[3];
+    std::memcpy(keep, g_ref_pos, sizeof keep);
+    auto ack = start_action_ack(act);
+    std::memcpy(g_ref_pos, keep, sizeof keep);
+    if (!ack) return false;
+    if (kActionMoveData + kAck + move_parent::kEnd <= ack->size()) {
+        std::memcpy(ack->data() + kActionMoveData + kAck + move_parent::kWorldPos, pos, 12);
+        move_parent::flatten(*ack, kActionMoveData + kAck, pos);
+    }
+    std::optional<uint64_t> game_now = capture_game_clock_trusted() ? game::client_game_clock_ms() : std::nullopt;
+    if (!game_now) {
+        if (const uint64_t est = capture_game_clock_ms()) game_now = est;
+    }
+    constexpr size_t ts_at = off::kActionTs + kAck;
+    if (game_now && ack->size() >= ts_at + 8) std::memcpy(ack->data() + ts_at, &*game_now, 8);
+    // Same due time as the load: the queue is stable, so it lands right behind it.
+    enqueue_at(make_packet(off::kOpStartActionAck, *ack), at, /*movement=*/false);
+    const uint64_t n = g_first_actions.fetch_add(1) + 1;
+    log::info("Puppet: the copy loads together with the other player's last action (0x{:08X}, seen {} s ago){}",
+              u32_at(act, off::kActionLowerNew), (steady_ms() - seen) / 1000, n > 1 ? std::format(" #{}", n) : "");
+    return true;
+}
+
 void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t delay_ms) {
+    note_pre_action(ev);
     if (!puppet_spawned() || ev.payload.size() > proto::kMaxEventPayload) return;
     if (g_copy_hooked && steady_ms() - g_rope_seen_ms > kRopeWatchdogMs) {
         enqueue_at(rope_release(), steady_ms() + delay_ms, /*movement=*/true);

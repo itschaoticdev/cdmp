@@ -166,6 +166,9 @@ std::vector<uint32_t> g_own_horses;   // g_mutex
 // that player's own (refused there before 0.5.30).
 std::vector<uint32_t> g_old_player_keys;
 Bytes g_own_walk_move;   // g_mutex: our last walking Move (head + zeros)
+// 0.5.52: our last StartAction as sent - sent again right after our character, so the other side's copy
+// gets an action the moment it loads (a copy with no action running crashed the game; see remote_puppet).
+Bytes g_own_last_action;  // g_mutex
 uint32_t g_old_keys_logged_gen = 0xFFFFFFFF;  // g_mutex
 std::vector<uint32_t> g_own_horses_w; // writer-thread copy
 uint64_t g_horse_rewrites = 0;
@@ -986,6 +989,10 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
             std::memcpy(g_horse_sent_pos, payload.data() + off::kMoveWorld, sizeof g_horse_sent_pos);
         }
     }
+    if (kind == proto::EventKind::StartAction) {
+        std::lock_guard lock(g_mutex);
+        g_own_last_action = payload;
+    }
     if (kind == proto::EventKind::Move) {
         g_last_move = payload;
         g_last_move_ms = steady_ms();
@@ -1194,6 +1201,17 @@ uint32_t capture_own_player_key() {
 std::vector<uint8_t> capture_own_walking_move() {
     std::lock_guard lock(g_mutex);
     return g_own_walk_move;
+}
+
+bool capture_resend_last_action() {
+    Bytes a;
+    {
+        std::lock_guard lock(g_mutex);
+        a = g_own_last_action;
+    }
+    if (a.empty()) return false;
+    emit(proto::EventKind::StartAction, std::move(a));
+    return true;
 }
 
 std::optional<NearbyActor> capture_nearest_actor(const proto::Vec3& from, float max_m) {

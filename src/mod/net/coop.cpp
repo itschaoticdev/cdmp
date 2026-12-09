@@ -320,6 +320,8 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
                 last_spawn_sent_ = info->generation;
                 log::info("Co-op: sent our character ({} bytes, spawn {})", bytes.size(),
                           info->generation);
+                // 0.5.52: and our current action right behind it, so the copy never stands with none
+                if (capture_resend_last_action()) log::info("Co-op: sent our current action with it");
             }
         }
     }
