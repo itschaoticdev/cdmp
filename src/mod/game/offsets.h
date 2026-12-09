@@ -434,6 +434,11 @@ inline constexpr EmptyActionRead kEmptyActionReads[] = {
     // [r15+0x28] BEFORE its own "test r15,r15 / je" (the compiler hoisted it) - with r15 null the je path
     // never uses rdi, so stepping over with the zero page lets the game's own null branch run.
     {0x22794F2, {0x49, 0x8B, 0x7F, 0x28}, 7, 15}, // mov rdi, [r15+0x28]
+    // 0.5.50 (presa guest + hunter host 12-08 19:20 on 0.5.49): same function, a later read of the boxed
+    // action ([r12] -> rax, null): "Fault exe+0x227978F reading 0x28". With the zero page the next
+    // "cmp byte [rcx+0x7a], r14b" sees 0 = r14b (r14d zeroed at 0x2279514), so the je skips the
+    // [rax+0x38] read after it.
+    {0x227978F, {0x48, 0x8B, 0x48, 0x28}, 1, 0},  // mov rcx, [rax+0x28]
 };
 inline constexpr uintptr_t kSkillUseSite = 0xBA0775;
 inline constexpr uint8_t kSkillUseSiteHead[] = {0x41, 0x0F, 0xB6, 0x45, 0x15, 0x41, 0xB8, 0xFF, 0xFF, 0x00, 0x00};
