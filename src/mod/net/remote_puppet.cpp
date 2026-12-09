@@ -2464,6 +2464,11 @@ bool queue_first_action(const proto::SpawnInfo& info, const float pos[3], uint64
         log::info("Puppet: the other player's last action is a riding one - not used as the copy's first action");
         return false;
     }
+    // Neither layer names an action: nothing to load with (the guards cover the wait).
+    if (u32_at(act, 0x08) == 0 && u32_at(act, off::kActionLowerNew) == 0) {
+        log::info("Puppet: the other player's last action names no action on either layer - not used");
+        return false;
+    }
     replace_u32(act, info.player_key, kPuppetPlayer);
     replace_u32(act, info.user_key, kPuppetUser);
     replace_u32(act, info.body_key, kPuppetBody);
@@ -2485,8 +2490,9 @@ bool queue_first_action(const proto::SpawnInfo& info, const float pos[3], uint64
     // Same due time as the load: the queue is stable, so it lands right behind it.
     enqueue_at(make_packet(off::kOpStartActionAck, *ack), at, /*movement=*/false);
     const uint64_t n = g_first_actions.fetch_add(1) + 1;
-    log::info("Puppet: the copy loads together with the other player's last action (0x{:08X}, seen {} s ago){}",
-              u32_at(act, off::kActionLowerNew), (steady_ms() - seen) / 1000, n > 1 ? std::format(" #{}", n) : "");
+    log::info("Puppet: the copy loads together with the other player's last action (upper 0x{:08X} lower 0x{:08X}, "
+              "seen {} s ago){}",
+              u32_at(act, 0x08), u32_at(act, off::kActionLowerNew), (steady_ms() - seen) / 1000, n > 1 ? std::format(" #{}", n) : "");
     return true;
 }
 
