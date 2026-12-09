@@ -79,6 +79,70 @@ void log_other_mods() {
     log::info("Mods: {} other .asi mod(s) loaded{}{}", n, n ? ": " : "", asi);
 }
 
+std::wstring module_path(HMODULE module);
+std::string narrow(const std::wstring& w);
+
+// The file is a CDMP build (every version since 0.3 logs this banner).
+bool is_cdmp_file(const std::wstring& path) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    std::string data;
+    if (GetFileSizeEx(f, &size) && size.QuadPart > 0 && size.QuadPart < (64LL << 20)) {
+        data.resize(static_cast<size_t>(size.QuadPart));
+        DWORD got = 0;
+        if (!ReadFile(f, data.data(), static_cast<DWORD>(data.size()), &got, nullptr)) got = 0;
+        data.resize(got);
+    }
+    CloseHandle(f);
+    return data.find("Crimson Desert Multiplayer") != std::string::npos;
+}
+
+// machiats 12-09: an old CDMP 0.4.3 saved as "cdmp.ini.asi" was loaded next to cdmp.asi 0.5.53. Two copies in one
+// game, same cdmp.ini: the old one held the relay room as host (ours got "someone else is hosting this room") and
+// laurence joined that one, which never sent a character (an hour of restarts). Another CDMP module in this game is
+// renamed to "<name>.duplicate-off" (the loader only loads *.asi, so it is off from the next start) and the player is
+// told to restart. Only cdmp.asi does that; a stray copy only says so.
+void handle_duplicate_copies(HMODULE self) {
+    const std::wstring own = module_path(self);
+    const size_t own_slash = own.find_last_of(L"\\/");
+    const std::wstring own_name = own_slash == std::wstring::npos ? own : own.substr(own_slash + 1);
+    const bool canonical = _wcsicmp(own_name.c_str(), L"cdmp.asi") == 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+    if (snap == INVALID_HANDLE_VALUE) return;
+    std::vector<std::wstring> others;
+    MODULEENTRY32W me{};
+    me.dwSize = sizeof me;
+    for (BOOL ok = Module32FirstW(snap, &me); ok; ok = Module32NextW(snap, &me)) {
+        if (me.hModule == self) continue;
+        const std::wstring path = me.szExePath;
+        if (path.size() < 4 || _wcsicmp(path.c_str() + path.size() - 4, L".asi") != 0) continue;
+        if (is_cdmp_file(path)) others.push_back(path);
+    }
+    CloseHandle(snap);
+    for (const std::wstring& path : others) {
+        const std::string name = narrow(path.substr(path.find_last_of(L"\\/") + 1));
+        if (!canonical) {
+            log::warn("Mods: this is a second copy of CDMP ({}); the real one, {}, is loaded too. Delete this file.",
+                      narrow(own_name), name);
+            continue;
+        }
+        const std::wstring off = path + L".duplicate-off";
+        const bool moved = MoveFileExW(path.c_str(), off.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+        log::warn("Mods: ANOTHER COPY OF CDMP is loaded too: {} (an old version, same settings: it takes your room and "
+                  "the other player joins it instead of you). {}",
+                  name, moved ? "Renamed it to " + name + ".duplicate-off: restart the game."
+                              : std::format("Could not rename it (error {}): delete it from the game folder.", GetLastError()));
+        render::hud_notice(render::NoticeSlot::Duplicate,
+                           moved ? "an old second copy of the mod (" + name + ") was loaded too and gets in the way: "
+                                   "it is switched off now, restart the game"
+                                 : "an old second copy of the mod (" + name + ") is loaded too and gets in the way: "
+                                   "delete it from the game folder and restart",
+                           true);
+    }
+}
+
 // The commit this build comes from (build_id.h): both players must match.
 constexpr uint32_t kModBuild = CDMP_BUILD_ID;
 
@@ -947,6 +1011,7 @@ DWORD WINAPI worker(LPVOID) {
     log::info("=== Crimson Desert Multiplayer {} (build {:08X}{}, protocol {}) ===", CDMP_VERSION, kModBuild,
               CDMP_BUILD_DIRTY ? " + local changes" : "", proto::kVersion);
     log::info("Mod file: {}", narrow(module_path(g_self)));
+    handle_duplicate_copies(g_self);
     // Before anything else rewrites it: how did the previous run end?
     const std::string previous_exit = last_exit::begin(
         dir, std::format("{} (build {:08X}{})", CDMP_VERSION, kModBuild, CDMP_BUILD_DIRTY ? "+" : ""));
