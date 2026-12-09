@@ -257,6 +257,45 @@ Check(Mod.IsNewer(new Version(0, 0, 1), null) && !Mod.IsNewer(null, new Version(
 }
 Check(Updater.Three(new Version(0, 6, 4, 0)) == new Version(0, 6, 4), "assembly version to 3 parts");
 {
+    // 0.6.11 (laurence 12-09): a download that drops goes on where it stopped (Range) and still checks the hash.
+    var payload = new byte[700_000];
+    new Random(7).NextBytes(payload);
+    var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(payload));
+    var port = new Random().Next(42000, 48000);
+    var listener = new System.Net.HttpListener();
+    listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+    listener.Start();
+    int requests = 0, ranged = 0;
+    var server = Task.Run(async () =>
+    {
+        while (listener.IsListening)
+        {
+            System.Net.HttpListenerContext ctx;
+            try { ctx = await listener.GetContextAsync(); } catch { break; }
+            requests++;
+            long from = 0;
+            var range = ctx.Request.Headers["Range"];
+            if (range != null && range.StartsWith("bytes=")) { from = long.Parse(range[6..].TrimEnd('-')); ranged++; }
+            var rest = payload.Length - from;
+            ctx.Response.StatusCode = from > 0 ? 206 : 200;
+            ctx.Response.ContentLength64 = rest;
+            try
+            {
+                // The first answer breaks off after 200 KB (a dropped line); later ones send the rest.
+                var n = requests == 1 ? 200_000 : (int)rest;
+                await ctx.Response.OutputStream.WriteAsync(payload.AsMemory((int)from, n));
+                if (requests == 1) ctx.Response.Abort(); else ctx.Response.Close();
+            }
+            catch { }
+        }
+    });
+    var got = Updater.DownloadAsync(new UpdateEntry(new Version(9, 9, 9), sha, payload.Length, $"http://127.0.0.1:{port}/f.exe"), launcher: true)
+        .GetAwaiter().GetResult();
+    Check(got.AsSpan().SequenceEqual(payload), "a dropped download is finished and matches its hash");
+    Check(ranged >= 1, "it went on with a Range request, not from the start");
+    listener.Stop();
+}
+{
     // Signed by our own test key (never the real one).
     using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
     var q = key.ExportParameters(false).Q;

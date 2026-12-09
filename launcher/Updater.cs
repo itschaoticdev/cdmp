@@ -167,10 +167,62 @@ internal static class Updater
     public static async Task<byte[]> DownloadAsync(UpdateEntry e, bool launcher, CancellationToken ct = default)
     {
         if (e.Size > (launcher ? MaxLauncher : MaxMod)) throw new InvalidDataException("update too large");
-        var data = await GetAsync(e.Url, e.Size, ct);
+        var data = await GetBigAsync(e.Url, e.Size, ct);
         if (data.Length != e.Size) throw new InvalidDataException("update has the wrong size");
         if (Convert.ToHexStringLower(SHA256.HashData(data)) != e.Sha256) throw new InvalidDataException("update does not match its checksum");
         return data;
+    }
+
+    // 0.6.11 (laurence 12-09: the 53 MB launcher stopped at 9.5 MB = 60 s at ~160 KB/s): HttpClient.Timeout counts the
+    // whole download, so a slow line never finished an update. Big files: no total limit, 30 s without a byte is a
+    // stall, and a dropped download goes on from where it stopped (Range), up to 6 tries.
+    private static readonly HttpClient BigHttp = MakeBigClient();
+    private const int StallSeconds = 30, Tries = 6;
+
+    private static HttpClient MakeBigClient()
+    {
+        var c = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        c.DefaultRequestHeaders.UserAgent.ParseAdd($"CDMP-Launcher/{OwnVersion()}");
+        return c;
+    }
+
+    private static async Task<byte[]> GetBigAsync(string url, long size, CancellationToken ct)
+    {
+        using var m = new MemoryStream();
+        var buf = new byte[81920];
+        Exception? last = null;
+        for (int attempt = 0; attempt < Tries && m.Length < size; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                if (m.Length > 0) req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(m.Length, null);
+                using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                stall.CancelAfter(TimeSpan.FromSeconds(StallSeconds));
+                using var r = await BigHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, stall.Token);
+                r.EnsureSuccessStatusCode();
+                // The server ignored the Range: the whole file again.
+                if (m.Length > 0 && r.StatusCode != System.Net.HttpStatusCode.PartialContent) m.SetLength(0);
+                await using var s = await r.Content.ReadAsStreamAsync(stall.Token);
+                int read;
+                while (true)
+                {
+                    stall.CancelAfter(TimeSpan.FromSeconds(StallSeconds));
+                    read = await s.ReadAsync(buf, stall.Token);
+                    if (read <= 0) break;
+                    if (m.Length + read > size) throw new InvalidDataException("response too large");
+                    m.Write(buf, 0, read);
+                }
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or IOException or TaskCanceledException or OperationCanceledException)
+            {
+                last = e;
+                await Task.Delay(TimeSpan.FromSeconds(2 * (attempt + 1)), ct);
+            }
+        }
+        if (m.Length != size) throw last ?? new InvalidDataException("update has the wrong size");
+        return m.ToArray();
     }
 
     private static async Task<byte[]> GetAsync(string url, long max, CancellationToken ct)
