@@ -103,7 +103,7 @@ internal enum ModState { NotInstalled, Installed, Outdated, ForeignLoader, Off }
 /// <summary>The files the launcher carries (cdmp.asi and the ASI loader) and puts in bin64.</summary>
 internal static class Mod
 {
-    private const string AsiName = "cdmp.asi";
+    internal const string AsiName = "cdmp.asi";
     // The game imports WINMM.dll, so Ultimate ASI Loader goes in as winmm.dll.
     private const string LoaderName = "winmm.dll";
 

@@ -701,6 +701,20 @@ public sealed class MainForm : Form
                     catch (Exception e) { notes.Add($"Launcher update failed ({e.Message}); keeping this one."); }
                 }
             }
+            // 0.6.9 (laurence 12-09: 0.5.53 auto-installed, next start 0.5.52 again): Remove + Install, or Start after
+            // Remove, put the mod this launcher carries back over the newer one the mod had updated itself to. Keep the
+            // installed newer mod in memory, so those put it back instead (no download needed).
+            if (Bin is { } keepBin && Game.PeTimestamp(Path.Combine(keepBin, Game.Exe)) is { } keepPe
+                && Mod.InstalledVersion(keepBin) is { } have && Mod.IsNewer(have, Mod.EmbeddedVersion())
+                && !Mod.IsNewer(_pendingModVersion, have))
+            {
+                try
+                {
+                    var data = File.ReadAllBytes(Path.Combine(keepBin, Mod.AsiName));
+                    if (Mod.AsiVersion(data) == have) (_pendingMod, _pendingModVersion, _pendingModPe) = (data, have, keepPe);
+                }
+                catch (IOException) { }
+            }
             if (Bin is { } bin && Game.PeTimestamp(Path.Combine(bin, Game.Exe)) is { } pe && m.Mods.TryGetValue(pe, out var mod)
                 && Mod.IsNewer(mod.Version, Mod.InstalledVersion(bin)) && Mod.IsNewer(mod.Version, Mod.EmbeddedVersion()))
             {
