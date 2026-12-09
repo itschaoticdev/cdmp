@@ -81,6 +81,9 @@ void puppet_map_pin_style(uint8_t shape, uint8_t colour);
 // Mirror: both are the mirror delay (same clock). Co-op: shift = estimated
 // clock offset + delay.
 void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t delay_ms);
+// 0.5.53: keep the other player's latest StartAction even while their copy does not exist yet (CoopLink drops
+// events until then); puppet_spawn loads the copy together with it.
+void puppet_note_pre_action(const proto::GameEvent& ev);
 
 // Session thread, on every state of the other player: where they are in the
 // world (their own player reader), the copy's position when a Move's is only

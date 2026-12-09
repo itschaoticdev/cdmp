@@ -552,6 +552,9 @@ void CoopLink::on_event(const proto::GameEvent& ev, uint32_t now_ms) {
         }
         return;
     }
+    // 0.5.53 (machiats + laurence 12-09, 0.5.52): the action sent with the character came before the copy
+    // existed and was dropped here, so the first load still had none. Keep it first.
+    puppet_note_pre_action(ev);
     if (!puppet_spawned()) return;
     if (const uint64_t ts = event_timestamp(ev)) {
         const uint64_t local = capture_game_clock_ms();

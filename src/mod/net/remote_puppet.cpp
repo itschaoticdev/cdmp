@@ -2490,6 +2490,8 @@ bool queue_first_action(const proto::SpawnInfo& info, const float pos[3], uint64
     return true;
 }
 
+void puppet_note_pre_action(const proto::GameEvent& ev) { note_pre_action(ev); }
+
 void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t delay_ms) {
     note_pre_action(ev);
     if (!puppet_spawned() || ev.payload.size() > proto::kMaxEventPayload) return;
