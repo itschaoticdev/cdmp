@@ -145,6 +145,24 @@ void test_relay_core() {
         out.clear();
         CHECK(events.size() == n);  // once a minute per room
     }
+    {
+        // 12-09 (Alice): the same address after 3 s quiet is the same player (restart / mobile port change):
+        // it takes the place at once; another address still waits for the full timeout.
+        r::RelayCore c2;
+        std::vector<r::RelayCore::Out> o2;
+        const auto room2 = net::derive_room_secrets("02ABCDEFGHJKMNPQ").room_id;
+        const net::Endpoint h1{0x0A00000A, 5000}, h2{0x0A00000A, 6000}, other{0x0B00000B, 5000};
+        c2.on_datagram(h1, r::encode_join(room2, r::Role::Host), 1000, o2);
+        o2.clear();
+        c2.on_datagram(h2, r::encode_join(room2, r::Role::Host), 1000 + 1000, o2);
+        CHECK(!o2.empty() && status_of(o2[0]) == int(r::Status::RoomTaken));  // still sending: a second copy
+        o2.clear();
+        c2.on_datagram(other, r::encode_join(room2, r::Role::Host), 1000 + r::RelayCore::kRebindMs + 500, o2);
+        CHECK(!o2.empty() && status_of(o2[0]) == int(r::Status::RoomTaken));  // another address: not yet
+        o2.clear();
+        c2.on_datagram(h2, r::encode_join(room2, r::Role::Host), 1000 + r::RelayCore::kRebindMs + 500, o2);
+        CHECK(!o2.empty() && status_of(o2[0]) == int(r::Status::Ok));  // same address, quiet: takes it
+    }
     core.on_datagram(x, r::encode_join(room, r::Role::Guest), t, out);
     CHECK(out.size() == 1 && status_of(out[0]) == int(r::Status::RoomFull));
     out.clear();

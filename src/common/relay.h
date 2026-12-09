@@ -135,6 +135,11 @@ public:
     };
 
     static constexpr uint32_t kSlotTimeoutMs = 15000;
+    // 12-09 (Alice, T-Mobile): a mobile network moved the player to another port; the old place from the
+    // same address stayed theirs for 15 s ("someone else is hosting"). Quiet this long + same address =
+    // the same player: the new port takes the place at once. A second live copy keeps sending, so it is
+    // still refused.
+    static constexpr uint32_t kRebindMs = 3000;
     static constexpr size_t kMaxRooms = 4096;
     static constexpr int kMaxHostedPerIp = 8;  // one address cannot take every room
     static constexpr double kPacketsPerSecond = 400;  // ~20 Hz state + reliable bursts

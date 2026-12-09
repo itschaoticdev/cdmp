@@ -408,7 +408,8 @@ void RelayCore::join(const Endpoint& from, const RoomId& id, const JoinReq& req,
 
     if (want_host) {
         Slot& h = room.slots[kHostSlot];
-        if (h.used && now_ms - h.last_ms < kSlotTimeoutMs) {
+        const bool rebind = h.used && h.ep.ip == from.ip && now_ms - h.last_ms >= kRebindMs;
+        if (h.used && now_ms - h.last_ms < kSlotTimeoutMs && !rebind) {
             uint32_t& logged = taken_logged_ms_[key];
             if (logged == 0 || now_ms - logged >= 60000) {
                 logged = now_ms ? now_ms : 1;
@@ -427,7 +428,8 @@ void RelayCore::join(const Endpoint& from, const RoomId& id, const JoinReq& req,
             }
         } else {
             notify(room, kHostSlot, false, out, /*v2_only=*/true);  // the old host is gone
-            event(std::format("room {}: host {} went quiet, replaced", tag_of(key), h.ep.str()));
+            event(std::format("room {}: host {} went quiet, replaced{}", tag_of(key), h.ep.str(),
+                              rebind ? " (same address: its network changed the port)" : ""));
         }
         event(std::format("room {}: hosted by {} (v{})", tag_of(key), from.str(), req.version));
         room.max_guests = req.version == kVersionRooms ? req.max_guests : 1;
@@ -445,7 +447,8 @@ void RelayCore::join(const Endpoint& from, const RoomId& id, const JoinReq& req,
             pick = i;
             break;
         }
-        if (stale < 0 && now_ms - s.last_ms >= kSlotTimeoutMs) stale = i;
+        if (stale < 0 && (now_ms - s.last_ms >= kSlotTimeoutMs || (s.ep.ip == from.ip && now_ms - s.last_ms >= kRebindMs)))
+            stale = i;
     }
     if (pick < 0) pick = stale;
     if (pick >= 0 && req.version == kVersion) {
