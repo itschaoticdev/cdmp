@@ -12,6 +12,7 @@
 #include <cstring>
 #include <format>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -406,6 +407,44 @@ void load_troc_names(uintptr_t base) {
     }
 }
 
+// 12-10: game 1.0.0.3999 has no RTTI, so the walk above names nothing (sungwoo's first 0.5.60 session:
+// "0 message types resolved", injection off). Then the port's own table (troc_names.inc, from the
+// build's message catalog) names them - each row only if the game has an instance with that opcode and
+// kind, so a table that does not fit this game still leaves the opcode check below failing.
+struct PortRow {
+    uint16_t op;
+    uint32_t kind;
+    const char* name;
+};
+constexpr PortRow kPortTable[] = {
+#include "mod/net/troc_names.inc"
+};
+
+size_t load_port_table(uintptr_t base) {
+    std::set<uint64_t> live;
+    for (uintptr_t a = base + off::kTrocInstancesBegin; a < base + off::kTrocInstancesEnd; a += 8) {
+        auto vt = game::read_ptr(a);
+        if (!vt || *vt < base || *vt >= base + 0x10000000) continue;
+        auto kind = game::read<uint32_t>(a + off::kTroc_Kind);
+        auto op = game::read<uint16_t>(a + off::kTroc_Opcode);
+        if (!kind || !op || *op < 1000 || *op > 9999) continue;
+        if (*kind != 1 && *kind != 2 && *kind != 4 && *kind != 0x7FFFFFFE) continue;
+        live.insert((static_cast<uint64_t>(*op) << 32) | *kind);
+        a += 0x80;  // the rest of this 0x90-byte instance
+    }
+    size_t used = 0;
+    for (const PortRow& r : kPortTable) {
+        const uint64_t key = (static_cast<uint64_t>(r.op) << 32) | r.kind;
+        if (!live.count(key)) continue;
+        g_name_by_opcode.emplace(r.op, r.name);
+        g_trocs[key] = TrocInfo{r.name, r.kind};
+        ++used;
+    }
+    log::info("Sniffer: no RTTI in this game build; the port's message table names {} of its {} messages "
+              "({} instances in the game)", used, std::size(kPortTable), live.size());
+    return used;
+}
+
 const std::string& name_for(uint16_t op) {
     static const std::string unknown = "?";
     auto it = g_name_by_opcode.find(op);
@@ -702,6 +741,7 @@ bool sniffer_install(const std::wstring& dir, HANDLE stop, bool record) {
     }
 
     load_troc_names(base);
+    if (g_trocs.empty()) load_port_table(base);
     log::info("Sniffer: {} message types resolved from the game ({} opcodes)", g_trocs.size(),
               g_name_by_opcode.size());
 
