@@ -8,6 +8,10 @@
 
 namespace cdmp::game::build_3999 {
 
+// CrimsonDesert.exe 1.0.0.3999 (Steam build 27279318, PE 0x6B196C20, 12-09). Ported OFFLINE from 3850
+// (docs/research/port-3999.md): RTTI stripped, about half the message ids renumbered (all mapped), one
+// used layout changed (DoFrameEventReq entries 685 -> 720 B), the mod's struct offsets checked per class
+// (tools/port/field_diff.py: all kept). Below, the 3850 notes:
 // CrimsonDesert.exe 1.0.0.3850 (Steam build 27031466, depot manifest 2026-11-30). Ported
 // OFFLINE from 3840 (docs/research/port-3850.md: small hotfix, all messages + layouts same).
 // 3840 itself was ported from 3460 and
