@@ -895,23 +895,21 @@ void mirror_hotkey_loop(uint32_t delay_ms) {
 // with its start-up). There it waits until the player has been in the world
 // for a few seconds, when Streamline is settled.
 // 12-09: the probe device is on the software adapter (DARKL's NVIDIA driver faulted on a graphics-card one).
-// If no frame comes through those hooks in 20 s, the next start goes back to the graphics card (the flag file).
-std::wstring overlay_gpu_flag() { return dir_of(module_path(g_self)) + L"cdmp_overlay_gpu_probe.flag"; }
-
+// 0.5.59: it finds the very same functions as a graphics-card probe (Azero273: Present at dxgi+0x?A830, vtable
+// +0x?94A8 in 40 sessions either way), so a slow first frame is no reason to go back to the graphics card
+// (0.5.56-0.5.58 did, with a flag file; that file is now ignored). Some setups (frame generation) send no frame
+// through DXGI's Present for many minutes - only noted.
 void install_overlay_now() {
-    const bool warp_first = GetFileAttributesW(overlay_gpu_flag().c_str()) == INVALID_FILE_ATTRIBUTES;
-    if (!render::install(render::hud_draw, warp_first) || !render::used_warp()) return;
+    if (!render::install(render::hud_draw, true)) return;
     CloseHandle(CreateThread(
         nullptr, 0,
         [](LPVOID) -> DWORD {
-            for (int i = 0; i < 40 && !stop_requested(500); ++i) {
+            for (int i = 0; i < 120 && !stop_requested(500); ++i) {
                 if (render::status().presents > 0) return 0;
             }
-            if (stop_requested()) return 0;
-            log::warn("Overlay: no frame came through the hooks found with the software adapter in 20 s; the next "
-                      "game start uses the graphics card for it");
-            HANDLE f = CreateFileW(overlay_gpu_flag().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
-            if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+            if (!stop_requested())
+                log::info("Overlay: no frame through its hooks yet after 60 s (some setups, e.g. frame generation, "
+                          "start sending them later)");
             return 0;
         },
         nullptr, 0, nullptr));
