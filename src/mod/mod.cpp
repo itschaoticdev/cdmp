@@ -1096,6 +1096,28 @@ DWORD WINAPI worker(LPVOID) {
     try {
         const bool in_game = log_process_info();
         const Config cfg = load_config(dir + L"cdmp.ini");
+        // 12-10 (LA Luka): two Crimson Desert processes started within a second of each other, both with the
+        // mod and the same cdmp.ini: both joined the same room as the same player, and each saw the other's
+        // marker as an unclean exit. The second game on this PC stays offline and says so.
+        bool second_game = false;
+        if (in_game) {
+            static HANDLE s_instance = CreateMutexW(nullptr, FALSE, L"Local\\CDMP-CrimsonDesert-Game");
+            second_game = s_instance && GetLastError() == ERROR_ALREADY_EXISTS;
+            if (second_game) {
+                log::warn("Start-up: Crimson Desert is already running on this PC with the mod; this second copy "
+                          "stays offline (close one of them)");
+                CloseHandle(CreateThread(
+                    nullptr, 0,
+                    [](LPVOID) -> DWORD {
+                        MessageBoxW(nullptr,
+                                    L"Crimson Desert is already running on this PC.\n\nThis second copy of the game "
+                                    L"stays offline so the two do not get in each other's way. Close one of them.",
+                                    L"Crimson Desert Multiplayer", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
+                        return 0;
+                    },
+                    nullptr, 0, nullptr));
+            }
+        }
         {
             live_log::Settings ls;
             ls.enabled = cfg.report_live_log;
@@ -1204,7 +1226,7 @@ DWORD WINAPI worker(LPVOID) {
                                          0, nullptr);
         }
 
-        if (cfg.net_enabled) run_network(cfg, local);
+        if (cfg.net_enabled && !second_game) run_network(cfg, local);
     } catch (const std::exception& e) {
         log::error("Unhandled exception in worker: {}", e.what());
     } catch (...) {
