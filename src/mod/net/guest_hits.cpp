@@ -1,3 +1,4 @@
+#include "mod/game/offsets.h"
 #include "mod/net/guest_hits.h"
 
 #include <windows.h>
@@ -28,17 +29,17 @@ namespace {
 
 using Bytes = std::vector<uint8_t>;
 
-constexpr uint16_t kOpDoFrameEventReq = 3090;
-constexpr uint16_t kOpAttackTargetAck = 2437;           // +0 target | +4 attacker | +8 flags | +0x24 attack hash
-constexpr uint16_t kOpApplyActionRestrictionAck = 2267;  // 77 B: +0 target | +0x24 instance | +0x38 hash | +0x49 source
-constexpr uint16_t kOpOnPostBuffDamagedAck = 2424;       // +0 target | +4 attacker | +0x0C u32 damage x1000
-constexpr uint16_t kOpNotifyHandleFatalAck = 2492;       // +0 key | +4 by
-constexpr uint16_t kOpApplyBuffAck = 2989;  // 77 B: +0 holder | +4 buff | +0x14 instance | +0x18 source |
+constexpr uint16_t kOpDoFrameEventReq = 2606;
+constexpr uint16_t kOpAttackTargetAck = 2692;           // +0 target | +4 attacker | +8 flags | +0x24 attack hash
+constexpr uint16_t kOpApplyActionRestrictionAck = 2147;  // 77 B: +0 target | +0x24 instance | +0x38 hash | +0x49 source
+constexpr uint16_t kOpOnPostBuffDamagedAck = 2517;       // +0 target | +4 attacker | +0x0C u32 damage x1000
+constexpr uint16_t kOpNotifyHandleFatalAck = 2813;       // +0 key | +4 by
+constexpr uint16_t kOpApplyBuffAck = 2872;  // 77 B: +0 holder | +4 buff | +0x14 instance | +0x18 source |
                                             // +0x1C holder | +0x29 source position | +0x39/+0x41 server ms
-constexpr uint16_t kOpVaryStatCheatReq = 2611;           // u32 key | u32 stat | u8 mode | i32 delta | u8 | u8
-constexpr uint16_t kOpKillCheatReq = 2303;               // u32 key | u32 option
-constexpr uint16_t kOpDieByRunOutFatalReq = 2576;        // u32 key
-constexpr uint16_t kOpAttackByCollisionReq = 2927;  // u32 victim | u32 attacker | u32 0 | vec3 point | vec3 dir |
+constexpr uint16_t kOpVaryStatCheatReq = 2657;           // u32 key | u32 stat | u8 mode | i32 delta | u8 | u8
+constexpr uint16_t kOpKillCheatReq = 2590;               // u32 key | u32 option
+constexpr uint16_t kOpDieByRunOutFatalReq = 2645;        // u32 key
+constexpr uint16_t kOpAttackByCollisionReq = 2244;  // u32 victim | u32 attacker | u32 0 | vec3 point | vec3 dir |
                                                     // u32 ProjectileInfo | u32 0 (44 B)
 // The collision of a captured native kill (105149, t = 495.8); with our player
 // as its owner it takes 7 HP and the death counts as a normal one (live test X2:
@@ -57,7 +58,7 @@ constexpr uint32_t kStatHP = 0x000F4240;
 constexpr uint32_t kPuppetPlayer = 0xA010F001;
 constexpr size_t kAarSize = 77;
 constexpr size_t kBuffSize = 77;
-constexpr size_t kTargetEntry = 665;  // DoFrameEventReq target entry size
+constexpr size_t kTargetEntry = cdmp::game::build_3999::kFrameEventEntry;  // DoFrameEventReq target entry size (game/offsets.h)
 constexpr size_t kAccessor = 0x1F7;   // FrameEventAccessor: u8 type | u8 slot | u32 hash | u16 id | u32 frame
 constexpr size_t kFirstEntry = 0x203;
 constexpr size_t kGuestHitSize = 17;  // u32 copy | u32 action hash | u32 frame | u8 accessor type | i32 base x1000
@@ -533,6 +534,14 @@ void guest_hits_observe_c2s(const uint8_t* packet, size_t size) {
     if (!own || u32_at(p + 1) != own) return;
     const uint64_t act = act_of(p);
     const auto targets = targets_of(p, n);
+    // 12-10: the entry size is read from the parser (685 on 3850, 720 on 3999), never seen in a capture: the
+    // first blows of a session say whether the last entry really starts with an actor key.
+    static std::atomic<int> s_shown{0};
+    if (s_shown.fetch_add(1) < 5) {
+        const uint32_t last = u32_at(p + n - kTargetEntry);
+        log::info("Piece 4: our blow DoFrameEventReq {} B, entry {} B: last entry key 0x{:08X} ({}), {} target(s) found",
+                  n, kTargetEntry, last, keys::is_actor_key(last) ? "an actor key" : "NOT an actor key", targets.size());
+    }
     std::lock_guard lock(g_mutex);
     g_pending.push_back({act, targets, now_ms()});
     while (g_pending.size() > 32) g_pending.pop_front();

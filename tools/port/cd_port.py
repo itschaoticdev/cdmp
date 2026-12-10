@@ -167,7 +167,7 @@ def rtti_name(img, vt):
     return (name or None), off
 
 
-def port_vtable(old, new, vt):
+def port_vtable_rtti(old, new, vt):
     name, off = rtti_name(old, vt)
     if not name: return None, "no RTTI at vtable-8 in OLD"
     data = bytes(new.img)
@@ -180,6 +180,19 @@ def port_vtable(old, new, vt):
             if len(refs) == 1: return refs[0] + 8, f"RTTI {name.decode(errors='replace')} off {off}"
             if refs: return None, f"RTTI {name.decode(errors='replace')}: {len(refs)} vtables"
     return None, f"RTTI {name.decode(errors='replace')} not in NEW"
+
+
+def port_vtable(old, new, vt):
+    """RTTI first; then (no RTTI in OLD) constructor code refs; then (12-10, game 1.0.0.3999 stripped
+    RTTI) the slot functions."""
+    nv, how = port_vtable_rtti(old, new, vt)
+    if nv is not None: return nv, how
+    if how.startswith("no RTTI"):
+        nv, why = port_global(old, new, vt)
+        if nv is not None: return nv, f"no RTTI; by code refs: {why}"
+        how = f"no RTTI; by code refs: {why}"
+    nv, why = port_vtable_slots(old, new, vt)
+    return nv, f"{how}; {why}"
 
 
 def in_code(img, rva):
@@ -265,14 +278,6 @@ def main():
             rows.append((k, v, None, "verify in game", "not an address")); continue
         if k.startswith(VTABLE_PREFIX):
             nv, how = port_vtable(old, new, v); kind = "vtable"
-            if nv is None and how.startswith("no RTTI"):
-                # No RTTI (camera, physics object): constructors still `lea` the vtable.
-                nv, why = port_global(old, new, v)
-                how = f"no RTTI; by code refs: {why}"
-            if nv is None:
-                # 12-09: game 1.0.0.3999 has (almost) no RTTI left: by its slot functions.
-                nv, why = port_vtable_slots(old, new, v)
-                how = f"{how}; {why}"
         elif k in heads or k in FUNCS:
             nv, how = port_function(old, new, v); kind = "function"
         else:

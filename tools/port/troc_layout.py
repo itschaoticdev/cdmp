@@ -32,6 +32,9 @@ CFG = {
  # 3850: every 3840 entry carried with port_literals (unique prologue / site, same offsets).
  '3850': dict(read=(0x16CE230, 0x2C),
               alloc={0x4CF175C: 'rdx', 0x4CF1750: 'rdx', 0x4CF1C60: 'rdx', 0x4CF13FC: 'rcx', 0x4CF14C4: 'rcx'}),
+ # 3999 (12-10): carried from 3850 with port_literals (unique prologues / sites, same offsets).
+ '3999': dict(read=(0x16F9890, 0x2C),
+              alloc={0x4D2CB0C: 'rdx', 0x4D2CB00: 'rdx', 0x4D2D010: 'rdx', 0x4D2C7AC: 'rcx', 0x4D2C874: 'rcx'}),
 }
 if sys.argv[1] == '--diff':
     a, b = json.load(open(sys.argv[2])), json.load(open(sys.argv[3]))

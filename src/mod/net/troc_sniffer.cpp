@@ -42,7 +42,7 @@ std::mutex g_enemy_delivery_mutex;
 std::map<uint32_t, EnemyDelivery> g_enemy_delivery;
 
 void note_enemy_delivery(uint32_t key, bool move, const uint8_t* payload, size_t size) {
-    const size_t ts_at = move ? cdmp::game::build_3850::kMoveTs : cdmp::game::build_3850::kActionTs + 1;
+    const size_t ts_at = move ? cdmp::game::build_3999::kMoveTs : cdmp::game::build_3999::kActionTs + 1;
     if (ts_at + 8 > size) return;
     uint64_t ts;
     std::memcpy(&ts, payload + ts_at, 8);
@@ -65,7 +65,7 @@ void note_enemy_delivery(uint32_t key, bool move, const uint8_t* payload, size_t
 
 namespace cdmp::net {
 namespace {
-namespace off = game::build_3850;
+namespace off = game::build_3999;
 
 enum class Dir : uint8_t { ClientToServer = 1, ServerToClient = 2 };
 
@@ -180,7 +180,7 @@ thread_local bool t_posting = false;
 // LoadingCompleteAck (S>C 2762), nothing of ours goes in either way: they
 // wait in their queues (analisis-ia2/P5: the horse copy's action went in
 // mid-load; both of Shadow's crashes were in the tunnel). At most 120 s.
-constexpr uint16_t kOpGameLoadingStartReq = 2804, kOpLoadingCompleteAck = 2381;
+constexpr uint16_t kOpGameLoadingStartReq = 2804, kOpLoadingCompleteAck = 2471;
 constexpr uint64_t kAfterLoadingMs = 1500, kMaxLoadingMs = 120000;
 std::atomic<bool> g_loading{false};
 std::atomic<uint64_t> g_loading_start_ms{0}, g_loading_done_ms{0};

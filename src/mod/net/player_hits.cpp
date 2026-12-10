@@ -1,3 +1,4 @@
+#include "mod/game/offsets.h"
 #include "mod/net/player_hits.h"
 
 #include <windows.h>
@@ -27,12 +28,12 @@ namespace {
 
 using Bytes = std::vector<uint8_t>;
 
-constexpr uint16_t kOpDoFrameEventReq = 3090;
-constexpr uint16_t kOpVaryHPAck = 2202;
-constexpr uint16_t kOpVaryStatByAccInputReq = 2971;
-constexpr uint16_t kOpAttackTargetAck = 2437;            // +0 target | +4 attacker
-constexpr uint16_t kOpApplyActionRestrictionAck = 2267;  // 77 B: +0 target | +0x24 instance | +0x49 source
-constexpr uint16_t kOpApplyBuffAck = 2989;               // 77 B: +0 holder | +4 buff | +0x14 instance |
+constexpr uint16_t kOpDoFrameEventReq = 2606;
+constexpr uint16_t kOpVaryHPAck = 2352;
+constexpr uint16_t kOpVaryStatByAccInputReq = 2764;
+constexpr uint16_t kOpAttackTargetAck = 2692;            // +0 target | +4 attacker
+constexpr uint16_t kOpApplyActionRestrictionAck = 2147;  // 77 B: +0 target | +0x24 instance | +0x49 source
+constexpr uint16_t kOpApplyBuffAck = 2872;               // 77 B: +0 holder | +4 buff | +0x14 instance |
                                                          // +0x18 source | +0x1C holder | +0x29 source pos |
                                                          // +0x39/+0x41 server ms
 constexpr size_t kBatchSize = 77;
@@ -46,7 +47,7 @@ constexpr size_t kHitBaseSize = 16;
 constexpr uint8_t kHitHasTemplates = 1, kHitStaggers = 2;
 constexpr uint32_t kStatHP = 0x000F4240;
 constexpr uint32_t kPuppetPlayer = 0xA010F001;
-constexpr size_t kTargetEntry = 665;     // DoFrameEventReq target entry size
+constexpr size_t kTargetEntry = cdmp::game::build_3999::kFrameEventEntry;  // DoFrameEventReq target entry size (game/offsets.h)
 constexpr size_t kAccessor = 0x1F7;      // FrameEventAccessor: u8 type | ...
 constexpr size_t kAccessorHash = 0x1F9;  // type 0: u8 type | u8 slot | u32 action hash
 constexpr size_t kFirstEntry = 0x203;
@@ -179,7 +180,7 @@ void replace_u32(Bytes& v, uint32_t from, uint32_t to) {
     }
 }
 
-// Target entries are at the end: len - k*665, each starting with its key.
+// Target entries are at the end: len - k*kTargetEntry, each starting with its key.
 std::vector<uint32_t> targets_of(const uint8_t* p, size_t n) {
     std::vector<uint32_t> out;
     for (size_t k = 1; k <= 30 && n >= k * kTargetEntry + kFirstEntry; ++k) {

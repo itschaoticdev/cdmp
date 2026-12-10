@@ -22,7 +22,8 @@ for r in csv.DictReader(open(table, encoding="utf-8")):
 bad = checked = 0
 def check(where, name, op):
     global bad, checked
-    real = by_name.get(name)
+    # 12-10: kOpAttackTargetAck / kOpAttackerAck are PostProcessAttackResult_* in the table (never checked before)
+    real = by_name.get(name, by_name.get("PostProcessAttackResult_" + name))
     if real is None:
         return  # not a message name (or not in this table): nothing to compare
     checked += 1

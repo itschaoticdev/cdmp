@@ -1,3 +1,4 @@
+#include "mod/game/offsets.h"
 #include "mod/net/native_suppress.h"
 
 #include <windows.h>
@@ -32,26 +33,26 @@ using Bytes = std::vector<uint8_t>;
 using enemy_load::Verdict;
 
 constexpr uint16_t kOpActorLoadDataAck = 2005;
-constexpr uint16_t kOpRemoveActorAck = 2157;  // 04 | u32 0 | u8 reason | n x u32 key
-constexpr uint16_t kOpNotifyHandleDeadAck = 3073;  // 19 B: dead | killer | reason
-constexpr uint16_t kOpAttackTargetAck = 2437;      // u32 target | u32 attacker | ...
-constexpr uint16_t kOpUpdateFactionRelationDataAck = 2849;
+constexpr uint16_t kOpRemoveActorAck = 2514;  // 04 | u32 0 | u8 reason | n x u32 key
+constexpr uint16_t kOpNotifyHandleDeadAck = 2664;  // 19 B: dead | killer | reason
+constexpr uint16_t kOpAttackTargetAck = 2692;      // u32 target | u32 attacker | ...
+constexpr uint16_t kOpUpdateFactionRelationDataAck = 2488;
 // The server's messages about a held native, given back behind its load
 // (fase5 §5.5; key at +0, apariencia-estado-coop.md §3): the latest of each,
 // buffs in order.
-constexpr uint16_t kOpVaryHPAck = 2202;               // 92 B
-constexpr uint16_t kOpApplyBuffAck = 2989;            // 77 B
-constexpr uint16_t kOpUnapplyBuffAck = 2484;          // 77 B
-constexpr uint16_t kOpChangeMoveSessionIDAck = 2465;  // 16 B
-constexpr uint16_t kOpUpdateElementalAck = 2883;      // 118 B
+constexpr uint16_t kOpVaryHPAck = 2352;               // 92 B
+constexpr uint16_t kOpApplyBuffAck = 2872;            // 77 B
+constexpr uint16_t kOpUnapplyBuffAck = 2696;          // 77 B
+constexpr uint16_t kOpChangeMoveSessionIDAck = 2206;  // 16 B
+constexpr uint16_t kOpUpdateElementalAck = 2800;      // 118 B
 constexpr size_t kMaxStatePerKey = 32;
 // Client->server: a native of ours fights us.
-constexpr uint16_t kOpCurrentTargetChangeReq = 2842;  // u32 actor | u32 target | ...
-constexpr uint16_t kOpDoFrameEventReq = 3090;         // 04 | u32 attacker | ... | 665-byte target entries
-constexpr uint16_t kOpChangeBattleStateReq = 2445;    // u32 actor | u8 state
+constexpr uint16_t kOpCurrentTargetChangeReq = 3142;  // u32 actor | u32 target | ...
+constexpr uint16_t kOpDoFrameEventReq = 2606;         // 04 | u32 attacker | ... | kFrameEventEntry-byte target entries
+constexpr uint16_t kOpChangeBattleStateReq = 2784;    // u32 actor | u8 state
 // 04 | u32 NPC | u16: the NPC is about to get its weapon (a type-7 gimmick
 // whose load names it; pendiente-3g §1.5).
-constexpr uint16_t kOpOnDemandEquipDockingGimmickSpawnReq = 2627;
+constexpr uint16_t kOpOnDemandEquipDockingGimmickSpawnReq = 2512;
 
 constexpr uint8_t kReasonFar = 25;          // the server's own "far away"
 constexpr uint8_t kReasonLoadScreen = 19;   // everything goes
@@ -1045,11 +1046,11 @@ void suppress_observe_c2s(const uint8_t* packet, size_t size) {
         if (!g_natives.count(k)) return;
         if (g_battle.size() < kMaxSmallSet || g_battle.count(k)) g_battle[k] = {p[4], now};
         if (p[4] != 0) g_fought[k] = now;
-    } else if (op == kOpDoFrameEventReq && n >= 0x203 + 665 && p[0] == 0x04) {
+    } else if (op == kOpDoFrameEventReq && n >= 0x203 + cdmp::game::build_3999::kFrameEventEntry && p[0] == 0x04) {
         if (!own) return;
         bool at_us = false;
-        for (size_t k = 1; k <= 30 && n >= k * 665 + 0x203; ++k) {
-            const uint32_t t = u32_at(p + n - k * 665);
+        for (size_t k = 1; k <= 30 && n >= k * cdmp::game::build_3999::kFrameEventEntry + 0x203; ++k) {
+            const uint32_t t = u32_at(p + n - k * cdmp::game::build_3999::kFrameEventEntry);
             if (!keys::is_actor_key(t)) break;
             at_us = at_us || t == own;
         }

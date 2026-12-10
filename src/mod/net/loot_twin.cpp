@@ -1,3 +1,4 @@
+#include "mod/game/offsets.h"
 #include "mod/net/loot_twin.h"
 
 #include <windows.h>
@@ -28,24 +29,24 @@ namespace {
 using Bytes = std::vector<uint8_t>;
 
 constexpr uint16_t kOpActorLoadDataAck = 2005;
-constexpr uint16_t kOpDoFrameEventReq = 3090;              // u8 4 | u32 attacker | ... | 665-byte targets at the end
-constexpr uint16_t kOpSpawnCharacterCheatReq = 2151;       // u32 variant | u32 0 | vec3 | u8 spawn reason
-constexpr uint16_t kOpKillCheatReq = 2303;                 // u32 victim | u32 option (0 = dies at once)
-constexpr uint16_t kOpNotifyHandleDeadAck = 3073;          // u32 dead | ...
-constexpr uint16_t kOpLootDropCharacterRewardListAck = 2164;  // u8 4 | u32 dead | n x 37 B
-constexpr uint16_t kOpRemoveLootableAck = 2527;            // u32 dead | u32 player
-constexpr uint16_t kOpInteractionPreemptionStepReq = 2641;  // u32 who | u32 target | ... (25 B)
-constexpr uint16_t kOpInteractionDoStepReq = 2526;          // u32 who | u32 target | ... (16 B)
-constexpr uint16_t kOpInteractionPreemptionStepSuccessAck = 3168;  // u32 who | the 25 B (target at +8)
-constexpr uint16_t kOpInteractionPreemptionStepFailAck = 2929;     // u32 who | u32 target | ... | u32 error at +12
-constexpr uint16_t kOpLootingDropFromDeadBodyReq = 2998;            // u32 dead | u8 | u8 (botin-invitado.md §1.4)
+constexpr uint16_t kOpDoFrameEventReq = 2606;              // u8 4 | u32 attacker | ... | targets at the end (kFrameEventEntry B each)
+constexpr uint16_t kOpSpawnCharacterCheatReq = 2241;       // u32 variant | u32 0 | vec3 | u8 spawn reason
+constexpr uint16_t kOpKillCheatReq = 2590;                 // u32 victim | u32 option (0 = dies at once)
+constexpr uint16_t kOpNotifyHandleDeadAck = 2664;          // u32 dead | ...
+constexpr uint16_t kOpLootDropCharacterRewardListAck = 2345;  // u8 4 | u32 dead | n x 37 B
+constexpr uint16_t kOpRemoveLootableAck = 2898;            // u32 dead | u32 player
+constexpr uint16_t kOpInteractionPreemptionStepReq = 2877;  // u32 who | u32 target | ... (25 B)
+constexpr uint16_t kOpInteractionDoStepReq = 3134;          // u32 who | u32 target | ... (16 B)
+constexpr uint16_t kOpInteractionPreemptionStepSuccessAck = 3063;  // u32 who | the 25 B (target at +8)
+constexpr uint16_t kOpInteractionPreemptionStepFailAck = 3119;     // u32 who | u32 target | ... | u32 error at +12
+constexpr uint16_t kOpLootingDropFromDeadBodyReq = 2956;            // u32 dead | u8 | u8 (botin-invitado.md §1.4)
 constexpr uint32_t kErrInteractionCondition = 0x2569C661;          // eErrNoInteractionTargetConditionCheckFail
 constexpr uint64_t kRescueWaitMs = 3000;
-constexpr uint16_t kOpInteractionDoStepSuccessAck = 2612;          // u32 player | the 16 B (target at +8)
-constexpr uint16_t kOpAttackerAck = 3174;           // PostProcessAttackResult_AttackerAck: u32 attacker | u32 target
-constexpr uint16_t kOpRemoveActorAck = 2157;        // 04 | u32 0 | u8 reason | n x u32 key
+constexpr uint16_t kOpInteractionDoStepSuccessAck = 2494;          // u32 player | the 16 B (target at +8)
+constexpr uint16_t kOpAttackerAck = 2288;           // PostProcessAttackResult_AttackerAck: u32 attacker | u32 target
+constexpr uint16_t kOpRemoveActorAck = 2514;        // 04 | u32 0 | u8 reason | n x u32 key
 constexpr uint8_t kSpawnReasonCheat = 33;
-constexpr size_t kTargetEntry = 665, kFirstEntry = 0x203;
+constexpr size_t kTargetEntry = cdmp::game::build_3999::kFrameEventEntry, kFirstEntry = 0x203;
 
 // The guest earns loot from a copy it hit lately, close to it; a few at most.
 constexpr uint64_t kHitWindowMs = 30000;

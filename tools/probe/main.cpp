@@ -31,7 +31,7 @@ using probe::Process;
 
 namespace {
 
-constexpr uint32_t kKnownTimestamp = cdmp::game::build_3850::kPeTimestamp;
+constexpr uint32_t kKnownTimestamp = cdmp::game::build_3999::kPeTimestamp;
 
 void usage() {
     std::puts(
@@ -475,7 +475,7 @@ int cmd_vtables(const Process& p, const Args& a) {
 // back (docs/research/port-3460.md). Also looks for the two values the
 // offline port could not find: the physics vtable and the client FieldTime.
 int cmd_report(const Process& p) {
-    namespace off = cdmp::game::build_3850;
+    namespace off = cdmp::game::build_3999;
     FILE* file = nullptr;
     if (fopen_s(&file, "cdmp_report.txt", "w") != 0) file = nullptr;
     auto out = [&](const std::string& s) {
@@ -591,8 +591,8 @@ int cmd_report(const Process& p) {
     struct Msg { const char* name; uint64_t inst; uint16_t op; };
     // Instance RVAs for 1.0.0.3840, from docs/research/troc_messages_3840.csv
     // (they were left on older builds' values before: "MISMATCH" false alarms).
-    for (const Msg& m : {Msg{"MoveActorReq", 0x70DEA10, off::kOpMoveActorReq}, Msg{"MoveActorAck", 0x70C00C0, off::kOpMoveActorAck},
-                         Msg{"ActorLoadDataAck", 0x70D3520, off::kOpActorLoadDataAck}, Msg{"SetFieldTimeReq", 0x70E1440, off::kOpSetFieldTimeReq}}) {
+    for (const Msg& m : {Msg{"MoveActorReq", 0x6ED8BB0, off::kOpMoveActorReq}, Msg{"MoveActorAck", 0x6EBA0C0, off::kOpMoveActorAck},
+                         Msg{"ActorLoadDataAck", 0x6ECD5B0, off::kOpActorLoadDataAck}, Msg{"SetFieldTimeReq", 0x6EDB5E0, off::kOpSetFieldTimeReq}}) {
         const uint32_t op = p.read<uint32_t>(base + m.inst + off::kTroc_Opcode).value_or(0);
         out(std::format("{:28s} {} opcode {} {}\n", m.name, p.rtti_name(base + m.inst), op, op == m.op ? "OK" : "MISMATCH"));
     }
