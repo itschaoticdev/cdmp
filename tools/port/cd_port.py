@@ -182,6 +182,58 @@ def port_vtable(old, new, vt):
     return None, f"RTTI {name.decode(errors='replace')} not in NEW"
 
 
+def in_code(img, rva):
+    return any(a <= rva < b for a, b in img.code)
+
+
+def port_vtable_slots(old, new, vt, max_slots=400, need=4):
+    """No RTTI to go by (game 1.0.0.3999 stripped almost all of it): the vtable is the one
+    8-aligned array in NEW whose slots point at the NEW copies of OLD's slot functions.
+    Slot functions are ported by masked prologue; ambiguous ones (tiny thunks) are wildcards."""
+    import numpy as np
+    slots = []
+    for i in range(max_slots):
+        p = old.u64(vt + 8 * i) - old.base
+        if not in_code(old, p): break
+        slots.append(p)
+    if len(slots) < 2: return None, f"slots: only {len(slots)} code pointers in OLD"
+    if not hasattr(new, "_q"):
+        new._q = np.frombuffer(bytes(new.img[: len(new.img) // 8 * 8]), dtype="<u8")
+    q = new._q
+
+    def arrays(items):
+        i0, f0 = items[0]
+        cand = np.nonzero(q == np.uint64(new.base + f0))[0] - i0
+        return [int(c) for c in cand
+                if c >= 0 and all(c + i < len(q) and int(q[c + i]) == new.base + f for i, f in items[1:])]
+
+    # Candidates from the first matched slots; then every matched slot votes (a slot changed by the patch,
+    # or a wrongly matched thunk, costs one vote instead of the whole vtable).
+    known, cands = {}, []
+    for i, fn in enumerate(slots):
+        nf, _ = port_function(old, new, fn)
+        if nf is None: continue
+        known[i] = nf
+        if len(known) == need:
+            cands = arrays(sorted(known.items()))
+            if not cands: return None, f"slots: no array matches the first {need} slot functions"
+    if len(known) < need: return None, f"slots: only {len(known)} of {len(slots)} slot functions found in NEW"
+    score = sorted(((sum(1 for i, f in known.items() if c + i < len(q) and int(q[c + i]) == new.base + f), c)
+                    for c in cands), reverse=True)
+    best, c = score[0]
+    second = score[1][0] if len(score) > 1 else 0
+    if best >= 0.85 * len(known) and best - second >= 3:
+        return c * 8, f"slots: {best} of {len(known)} matched slot functions agree (next best {second})"
+    # A tie (two classes that differ only in slots we could not match): the constructors' `lea` of the
+    # vtable decides, if it names one of the tied arrays.
+    tied = [x for sc, x in score if sc == best]
+    if best >= 0.85 * len(known):
+        g, why = port_global(old, new, vt)
+        if g is not None and g % 8 == 0 and g // 8 in tied:
+            return g, f"slots: {len(tied)} arrays tie at {best}/{len(known)}; code refs pick one ({why})"
+    return None, f"slots: best array {best}/{len(known)}, next {second} - not clear"
+
+
 def parse_offsets(path):
     src = open(path, encoding="utf-8").read()
     vals = dict((m.group(1), int(m.group(2), 0)) for m in
@@ -217,6 +269,10 @@ def main():
                 # No RTTI (camera, physics object): constructors still `lea` the vtable.
                 nv, why = port_global(old, new, v)
                 how = f"no RTTI; by code refs: {why}"
+            if nv is None:
+                # 12-09: game 1.0.0.3999 has (almost) no RTTI left: by its slot functions.
+                nv, why = port_vtable_slots(old, new, v)
+                how = f"{how}; {why}"
         elif k in heads or k in FUNCS:
             nv, how = port_function(old, new, v); kind = "function"
         else:
