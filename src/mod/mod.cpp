@@ -840,6 +840,29 @@ void mirror_hotkey_loop(uint32_t delay_ms) {
 // machiats 12-04 21:56, 86 ms after; the run before installed fine: a race
 // with its start-up). There it waits until the player has been in the world
 // for a few seconds, when Streamline is settled.
+// 12-09: the probe device is on the software adapter (DARKL's NVIDIA driver faulted on a graphics-card one).
+// If no frame comes through those hooks in 20 s, the next start goes back to the graphics card (the flag file).
+std::wstring overlay_gpu_flag() { return dir_of(module_path(g_self)) + L"cdmp_overlay_gpu_probe.flag"; }
+
+void install_overlay_now() {
+    const bool warp_first = GetFileAttributesW(overlay_gpu_flag().c_str()) == INVALID_FILE_ATTRIBUTES;
+    if (!render::install(render::hud_draw, warp_first) || !render::used_warp()) return;
+    CloseHandle(CreateThread(
+        nullptr, 0,
+        [](LPVOID) -> DWORD {
+            for (int i = 0; i < 40 && !stop_requested(500); ++i) {
+                if (render::status().presents > 0) return 0;
+            }
+            if (stop_requested()) return 0;
+            log::warn("Overlay: no frame came through the hooks found with the software adapter in 20 s; the next "
+                      "game start uses the graphics card for it");
+            HANDLE f = CreateFileW(overlay_gpu_flag().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+            if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+            return 0;
+        },
+        nullptr, 0, nullptr));
+}
+
 void install_overlay_when_in_world() {
     constexpr uint64_t kSettledMs = 8000;
     game::PlayerReader reader;
@@ -857,7 +880,7 @@ void install_overlay_when_in_world() {
         if (stop_requested()) return;
     }
     log::info("Overlay: in the world for {} s, installing it now", kSettledMs / 1000);
-    render::install(render::hud_draw);
+    install_overlay_now();
 }
 
 // Hooks are installed only once the game is fully up: installing the overlay
@@ -904,7 +927,7 @@ DWORD WINAPI late_init(LPVOID param) {
                 nullptr, 0, [](LPVOID) -> DWORD { install_overlay_when_in_world(); return 0; }, nullptr, 0,
                 nullptr));
         } else {
-            render::install(render::hud_draw);
+            install_overlay_now();
         }
     }
     if (init->combat_tests && sniffer_ok) {

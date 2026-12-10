@@ -422,7 +422,13 @@ HRESULT STDMETHODCALLTYPE hk_resize1(IDXGISwapChain3* sc, UINT count, UINT w, UI
 
 // Builds a throwaway device + swap chain just to learn the vtable addresses
 // of DXGI's swap chain class and D3D12's command queue class.
-bool find_vtables(void**& swapchain_vtable, void**& queue_vtable) {
+// 12-09 (DARKL, twice in 287 installs): a throwaway device on the graphics card, made while the game renders,
+// faulted in the NVIDIA driver (nvwgf2umx.dll) 0.2-1.3 s later; once the game crashed. Both classes come from
+// Windows' own dxgi.dll / d3d12core.dll whatever the adapter, so the software (WARP) adapter gives the same
+// vtables without touching the driver. warp_first=false: the graphics card first (the old way).
+bool g_warp_used = false;
+
+bool find_vtables(void**& swapchain_vtable, void**& queue_vtable, bool warp_first) {
     HINSTANCE inst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof wc;
@@ -439,11 +445,17 @@ bool find_vtables(void**& swapchain_vtable, void**& queue_vtable) {
         ComPtr<ID3D12CommandQueue> queue;
         ComPtr<IDXGISwapChain1> swapchain;
         if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
-            if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
+            auto try_warp = [&] {
                 ComPtr<IDXGIAdapter> warp;
-                if (SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))))
-                    D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device));
-            }
+                if (SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))) &&
+                    SUCCEEDED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))))
+                    g_warp_used = true;
+            };
+            g_warp_used = false;
+            if (warp_first) try_warp();
+            if (!device && FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))) &&
+                !warp_first)
+                try_warp();
         }
         D3D12_COMMAND_QUEUE_DESC qd{};
         qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
@@ -471,12 +483,15 @@ bool find_vtables(void**& swapchain_vtable, void**& queue_vtable) {
 
 }  // namespace
 
-bool install(DrawFn draw) {
+bool install(DrawFn draw, bool warp_first) {
     InitializeCriticalSection(&g_render_cs);
     g_draw = draw;
 
     void** sc_vtable = nullptr;
-    if (!find_vtables(sc_vtable, g_queue_vtable)) {
+    const bool found = find_vtables(sc_vtable, g_queue_vtable, warp_first);
+    log::info("Overlay: probe device on {}", g_warp_used ? "the software (WARP) adapter - the graphics driver is not touched"
+                                                         : "the graphics card");
+    if (!found) {
         log::error("Overlay: could not create the dummy D3D12 swap chain");
         note({}, "dummy swap chain failed");
         return false;
@@ -506,6 +521,8 @@ bool install(DrawFn draw) {
               reinterpret_cast<uintptr_t>(sc_vtable));
     return true;
 }
+
+bool used_warp() { return g_warp_used; }
 
 Status status() {
     std::lock_guard lock(g_status_mutex);

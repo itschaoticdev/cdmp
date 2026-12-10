@@ -16,7 +16,9 @@ namespace cdmp::render {
 // game's present thread. width/height are the back buffer size.
 using DrawFn = void (*)(float width, float height);
 
-bool install(DrawFn draw);
+bool install(DrawFn draw, bool warp_first = true);
+// The probe device was the software (WARP) adapter.
+bool used_warp();
 
 struct Status {
     bool installed = false;
