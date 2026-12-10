@@ -4,6 +4,7 @@
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -81,6 +82,59 @@ void log_other_mods() {
 
 std::wstring module_path(HMODULE module);
 std::string narrow(const std::wstring& w);
+
+// 12-09 (DARKL): after adding QuestsToDo.asi (their 20th mod) the game closed at the title screen four times in a
+// row, with no fault of ours, and they kept restarting. Runs that ended uncleanly before the world are counted
+// (cdmp_prestart_fails.txt); on the 3rd in a row (and every 5th after) a message names the newest other .asi in
+// the game folder - the usual cause. Reaching the world, or a clean exit, resets the count.
+void check_prestart_crashes(const std::wstring& dir, const std::string& previous_exit) {
+    const std::wstring file = dir + L"cdmp_prestart_fails.txt";
+    int n = 0;
+    if (previous_exit.find(", not in world") != std::string::npos) {
+        if (FILE* f = _wfopen(file.c_str(), L"r")) {
+            if (std::fscanf(f, "%d", &n) != 1) n = 0;
+            std::fclose(f);
+        }
+        ++n;
+    }
+    if (FILE* f = _wfopen(file.c_str(), L"w")) {
+        std::fprintf(f, "%d\n", n);
+        std::fclose(f);
+    }
+    if (n < 3 || (n != 3 && n % 5 != 0)) return;
+    // The newest other .asi (by its last change) in the game folder.
+    std::wstring newest;
+    FILETIME newest_t{};
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"*.asi").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (_wcsicmp(fd.cFileName, L"cdmp.asi") == 0) continue;
+            if (newest.empty() || CompareFileTime(&fd.ftLastWriteTime, &newest_t) > 0) {
+                newest = fd.cFileName;
+                newest_t = fd.ftLastWriteTime;
+            }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    log::warn("Start-up: the game closed before reaching the world {} times in a row (no fault of the mod logged); "
+              "the newest other mod here is {}", n, newest.empty() ? std::string("(none)") : narrow(newest));
+    if (newest.empty()) return;
+    auto* text = new std::wstring(
+        L"Crimson Desert closed before reaching the world the last " + std::to_wstring(n) +
+        L" times.\n\nThe newest mod in the game folder is " + newest +
+        L". A mod added recently is the usual cause: move it out of the bin64 folder and start the game again.\n\n"
+        L"(Crimson Desert Multiplayer)");
+    CloseHandle(CreateThread(
+        nullptr, 0,
+        [](LPVOID p) -> DWORD {
+            std::unique_ptr<std::wstring> t(static_cast<std::wstring*>(p));
+            MessageBoxW(nullptr, t->c_str(), L"Crimson Desert Multiplayer",
+                        MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
+            return 0;
+        },
+        text, 0, nullptr));
+}
 
 // The file is a CDMP build (every version since 0.3 logs this banner).
 bool is_cdmp_file(const std::wstring& path) {
@@ -1039,6 +1093,7 @@ DWORD WINAPI worker(LPVOID) {
     const std::string previous_exit = last_exit::begin(
         dir, std::format("{} (build {:08X}{})", CDMP_VERSION, kModBuild, CDMP_BUILD_DIRTY ? "+" : ""));
     if (!previous_exit.empty()) log::warn("Last exit: {}", previous_exit);
+    check_prestart_crashes(dir, previous_exit);
 
     try {
         const bool in_game = log_process_info();
