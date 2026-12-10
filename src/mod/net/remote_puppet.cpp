@@ -2497,6 +2497,7 @@ bool queue_first_action(const proto::SpawnInfo& info, const float pos[3], uint64
 }
 
 void puppet_note_pre_action(const proto::GameEvent& ev) { note_pre_action(ev); }
+bool puppet_is_ride_action(uint32_t action) { return is_ride_action(action); }
 
 void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t delay_ms) {
     note_pre_action(ev);

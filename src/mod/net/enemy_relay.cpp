@@ -1622,6 +1622,7 @@ RateLimit g_load_rate{3.0, 2.0};
 
 // Log lines the other side can trigger at will: the first 20, then 1 in 100.
 bool log_turn(uint64_t& n) { return n++ < 20 || n % 100 == 0; }
+uint64_t g_ride_dropped_logged = 0;
 uint64_t g_first_action_logged = 0, g_refused_logged = 0, g_odd_control_logged = 0, g_bad_pos_logged = 0, g_removed_logged = 0,
          g_died_logged = 0;
 
@@ -1866,6 +1867,12 @@ bool check_spawn(uint32_t copy, const Bytes& spawn, Bytes& load, Bytes& action, 
             why = std::format("its action {} is of actor 0x{:08X}", at / kStartActionReqSize, u32_at(one.data()));
             return false;
         }
+        // 12-09: a riding action needs the mount, which a copy never has (the game reads it: exe+0xBDC6F4).
+        if (puppet_is_ride_action(u32_at(one.data() + 0x04)) || puppet_is_ride_action(u32_at(one.data() + 0x08)) ||
+            puppet_is_ride_action(u32_at(one.data() + off::kActionLowerNew))) {
+            why = "it is riding (its actions need the mount)";
+            return false;
+        }
         replace_all(one, proto::kSelfMarker, own);  // its target may be us
         scrub_message(kOpStartActionReq, one, copy, own);
         for (size_t i = 4; i + 4 <= one.size(); ++i) {
@@ -2046,6 +2053,15 @@ void enemy_on_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t de
             return;
         }
         if (!g_copies.count(u32_at(req.data())) || !untranslate(req)) return;
+        // 12-09 (LA Luka + Alice): a mounted NPC's riding action (lower 0x26107D3C) on its copy, which has no
+        // horse here: the game read the missing mount (exe+0xBDC6F4 reading 0x4). Its copy keeps its last action.
+        if (op == kOpStartActionReq && req.size() >= off::kActionLowerNew + 4 &&
+            (puppet_is_ride_action(u32_at(req.data() + 0x04)) || puppet_is_ride_action(u32_at(req.data() + 0x08)) ||
+             puppet_is_ride_action(u32_at(req.data() + off::kActionLowerNew)))) {
+            if (log_turn(g_ride_dropped_logged))
+                log::info("Enemy relay: riding action of copy 0x{:08X} left out (no mount copy here)", u32_at(req.data()));
+            return;
+        }
         scrub_message(op, req, u32_at(req.data()), capture_own_player_key());
         if (op == kOpAttackTargetAck || op == kOpApplyActionRestrictionAck) {
             puppet_inject_s2c(op, req, delay_ms);  // hit reaction, in step with its actions
