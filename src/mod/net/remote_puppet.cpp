@@ -2443,31 +2443,68 @@ Bytes g_pre_action;            // the other player's latest StartAction (their o
 uint64_t g_pre_action_ms = 0;
 std::atomic<uint64_t> g_first_actions{0};
 
+// 0.5.67: and their latest WALKING one (no parent, no riding id on any layer). Since 0.5.52 every ride-follow
+// reload loaded the copy with their last action, which while they ride hangs on a horse we show no copy of
+// (lower 0x89E58B60, upper 0xC6DDF6E0 ... not in kRideActions): the copy was at the map origin 4 s after
+// 9 of 10 follow reloads (laurence + machiats 12-09 0.5.52-0.5.55, Black 12-11 0.5.65 on 4014; 0 of 10
+// before 0.5.52). While they ride the copy loads with their last walking action instead.
+Bytes g_pre_walk_action;       // under g_pre_action_mutex
+uint64_t g_pre_walk_ms = 0;
+
+bool action_rides(const Bytes& a) {
+    const uint32_t parent = u32_at(a, off::kActionParent);
+    return (parent != 0xFFFFFFFFu && parent != 0) || is_ride_action(u32_at(a, 0x04)) ||
+           is_ride_action(u32_at(a, 0x08)) || is_ride_action(u32_at(a, off::kActionLowerNew));
+}
+
 void note_pre_action(const proto::GameEvent& ev) {
     if (ev.kind != proto::EventKind::StartAction || ev.payload.size() != off::kActionSize) return;
     const uint32_t key = u32_at(ev.payload, 0);
     if (!keys::is_class(key, keys::kClassPlayer) || is_puppet_key(key)) return;
+    const bool rides = action_rides(ev.payload);
     std::lock_guard lock(g_pre_action_mutex);
     g_pre_action = ev.payload;
     g_pre_action_ms = steady_ms();
+    if (!rides && (u32_at(ev.payload, 0x08) != 0 || u32_at(ev.payload, off::kActionLowerNew) != 0)) {
+        g_pre_walk_action = ev.payload;
+        g_pre_walk_ms = g_pre_action_ms;
+    }
 }
 
 // Right behind the copy's load: its first action. False when none is known (the guards stay the net).
 bool queue_first_action(const proto::SpawnInfo& info, const float pos[3], uint64_t at) {
-    Bytes act;
-    uint64_t seen = 0;
+    Bytes act, walk;
+    uint64_t seen = 0, walk_seen = 0;
     {
         std::lock_guard lock(g_pre_action_mutex);
         act = g_pre_action;
         seen = g_pre_action_ms;
+        walk = g_pre_walk_action;
+        walk_seen = g_pre_walk_ms;
     }
     if (act.size() != off::kActionSize || u32_at(act, 0) != info.player_key) return false;
     // A riding action with no horse copy is what froze copies before (puppet_event leaves those out):
-    // not as the first one either - the guards cover the wait for a walking one.
-    if (is_ride_action(u32_at(act, 0x04)) || is_ride_action(u32_at(act, 0x08)) ||
-        is_ride_action(u32_at(act, off::kActionLowerNew))) {
-        log::info("Puppet: the other player's last action is a riding one - not used as the copy's first action");
-        return false;
+    // not as the first one either. Their last walking action stands in (0.5.67); with none, the guards
+    // cover the wait for one.
+    const bool following = g_ride_following.load(std::memory_order_relaxed);
+    if (following || action_rides(act)) {
+        static uint32_t told = 0;
+        if (walk.size() == off::kActionSize && u32_at(walk, 0) == info.player_key) {
+            if (told++ < 10) {
+                log::info("Puppet: the other player rides (last action upper 0x{:08X} lower 0x{:08X}, parent "
+                          "0x{:08X}{}): the copy loads with their last walking action instead (seen {} s ago)",
+                          u32_at(act, 0x08), u32_at(act, off::kActionLowerNew), u32_at(act, off::kActionParent),
+                          following ? ", ride follow on" : "", (steady_ms() - walk_seen) / 1000);
+            }
+            act = std::move(walk);
+            seen = walk_seen;
+        } else {
+            if (told++ < 10) {
+                log::info("Puppet: the other player's last action is a riding one and no walking one is known - "
+                          "not used as the copy's first action");
+            }
+            return false;
+        }
     }
     // Neither layer names an action: nothing to load with (the guards cover the wait).
     if (u32_at(act, 0x08) == 0 && u32_at(act, off::kActionLowerNew) == 0) {
