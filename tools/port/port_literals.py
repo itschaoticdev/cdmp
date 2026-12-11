@@ -61,7 +61,31 @@ def port_site(old, new, of, nf, ostarts, nstarts, rva):
             same = "same offset" if hits[0] - nstart == rva - fn[0] else f"offset +0x{rva - fn[0]:X} -> +0x{hits[0] - nstart:X}"
             return hits[0], f"+0x{rva - fn[0]:X} in 0x{fn[0]:X} -> 0x{nstart:X} ({how}); site {len(pat)} B unique, {same}"
         if not hits: return None, f"site bytes ({len(pat)} B) not found in new function 0x{nstart:X}"
+    # 12-11 (1.0.0.4014): the same instruction run occurs twice in an unchanged function. When the whole
+    # function (same size) is byte-identical except rel32 / RIP displacements and image-relative dwords that
+    # moved by exactly the function's own shift (switch-table displacements + the jump table after the code),
+    # the site at the same offset is the one.
+    size = fn[1] - fn[0]
+    if nfn[1] - nfn[0] == size and nstart + (rva - fn[0]) in hits and identical_moved(old, new, fn[0], nstart, size):
+        return nstart + (rva - fn[0]), (f"+0x{rva - fn[0]:X} in 0x{fn[0]:X} -> 0x{nstart:X} ({how}); site repeats, "
+                                         f"whole function ({size} B) identical but for its own +0x{nstart - fn[0]:X} shift, same offset")
     return None, "site still ambiguous inside the new function"
+
+
+def identical_moved(old, new, a, b, size):
+    pat, msk = cp.masked(old, a, size)
+    o, n = bytes(old.img[a:a + size]), bytes(new.img[b:b + size])
+    delta = (b - a) & 0xFFFFFFFF
+    i = 0
+    while i < size:
+        if o[i] == n[i] or (i < len(msk) and not msk[i]):
+            i += 1; continue
+        for k in range(max(0, i - 3), i + 1):
+            if k + 4 <= size and (int.from_bytes(n[k:k + 4], "little") - int.from_bytes(o[k:k + 4], "little")) & 0xFFFFFFFF == delta:
+                i = k + 4; break
+        else:
+            return False
+    return True
 
 
 def main():
