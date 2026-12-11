@@ -59,6 +59,12 @@ struct OwnLife {
     uint32_t deaths = 0, revives = 0, self_revives = 0;
 };
 OwnLife capture_own_life();
+// Kills our player made (VaryHPAck to 0 with us as the source) and, of those, the ones the
+// other player's blow made (guest_hits: their blows go in as ours). Hunting contest.
+struct Kills {
+    uint32_t ours = 0, theirs_here = 0;
+};
+Kills capture_kills();
 // Our last walking MoveActorReq (head + zeros, as the other side receives it); empty if none yet.
 std::vector<uint8_t> capture_own_walking_move();
 // 0.5.52: send our last StartAction again (right after our character): the other side loads our copy

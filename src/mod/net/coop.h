@@ -20,6 +20,7 @@
 #include "common/protocol.h"
 #include "common/quick_chat.h"
 #include "common/revive.h"
+#include "common/minigames.h"
 
 namespace cdmp::net {
 
@@ -154,6 +155,19 @@ private:
     uint32_t revive_hint_ms_ = 0;
     void update_revive(bool connected, uint32_t now_ms);
     void on_revive(const std::vector<uint8_t>& bytes, uint32_t now_ms);
+    // Minigames (minigames.h): Ctrl+7 rock-paper-scissors, Ctrl+8 hunting contest, Ctrl+9 hide and seek.
+    minigames::Rps rps_;
+    minigames::Hunt hunt_;
+    minigames::HideSeek hide_;
+    uint32_t hunt_credit_ = 0;        // kills of ours made on their enemies (they tell us)
+    uint32_t kills_theirs_seen_ = 0;  // capture_kills().theirs_here already credited
+    uint32_t hunt_shown_ms_ = 0, hide_shown_ms_ = 0;
+    bool send_game(const minigames::Msg& m, uint32_t now_ms);
+    std::string partner_or(const char* fallback) const;
+    bool minigame_keys(uint32_t pressed, uint32_t now_ms);
+    void end_minigame(uint32_t seq, const std::string& line);
+    void update_minigames(bool connected, uint32_t now_ms);
+    void on_game(const std::vector<uint8_t>& bytes, uint32_t now_ms);
 
     // The other player as a pin on our map (puppet_map_pin).
     bool map_pin_;

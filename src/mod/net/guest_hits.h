@@ -34,6 +34,8 @@ void guest_hits_set_finish_arrow(bool on);
 // [coop] enemy_hp_scale (common/coop_scaling.h): an enemy of ours that the
 // other player is fighting takes damage / k. 1 = off.
 void guest_hits_set_hp_scale(float k);
+// The other player's blow was applied to this enemy of ours in the last 3 s (any thread).
+bool guest_hits_partner_blow_recent(uint32_t enemy);
 // cdmp_learnt.txt (learnt_store.cpp): what our attacks do and the enemies'
 // defence. Learnt whether or not co-op hits are on, so playing alone counts too.
 void guest_hits_learnt_get(LearntCombat& out);

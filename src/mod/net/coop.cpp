@@ -369,17 +369,24 @@ void CoopLink::update_quick_chat(bool connected, uint32_t now_ms) {
     if (!connected && race_.on) race_.on = false;
     if (!quick_chat_) return;
     update_race(now_ms);
-    // Ctrl+1..4 = kMessages, Ctrl+5 = ping our spot, Ctrl+6 = race to the last ping. Edges only; only
-    // while the game is in front (GetAsyncKeyState sees keys pressed in any window).
+    update_minigames(connected, now_ms);
+    // Ctrl+1..4 = kMessages, Ctrl+5 = ping our spot, Ctrl+6 = race to the last ping, Ctrl+7/8/9/0 =
+    // minigames.h. Edges only; only while the game is in front (GetAsyncKeyState sees keys pressed in
+    // any window).
     uint32_t down = 0;
     if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) && game_window_in_front()) {
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < 9; ++i) {
             if (GetAsyncKeyState('1' + i) & 0x8000) down |= 1u << i;
         }
+        if (GetAsyncKeyState('0') & 0x8000) down |= 1u << 9;
     }
     const uint32_t pressed = down & ~chat_keys_down_;
     chat_keys_down_ = down;
     if (!pressed || !connected || now_ms - chat_sent_ms_ < 750) return;
+    if (minigame_keys(pressed, now_ms)) {
+        chat_sent_ms_ = now_ms;
+        return;
+    }
     quick_chat::Msg m;
     std::string mine;
     const std::string their = partner_.empty() ? std::string("their") : partner_ + "'s";
@@ -417,6 +424,250 @@ void CoopLink::update_quick_chat(bool connected, uint32_t now_ms) {
         render::hud_notice(render::NoticeSlot::Chat, mine, false, 6000, true);
     }
     log::info("Co-op: quick chat sent: {}", mine);
+}
+
+// ---- Minigames (minigames.h) ----------------------------------------------------------------
+
+bool CoopLink::send_game(const minigames::Msg& m, uint32_t now_ms) {
+    return session_.send_reliable(proto::RelKind::Game, minigames::encode(m), now_ms);
+}
+
+std::string CoopLink::partner_or(const char* fallback) const {
+    return partner_.empty() ? std::string(fallback) : partner_;
+}
+
+// Ctrl+7..0, and Ctrl+1..3 while a rock-paper-scissors round waits for our pick. True = handled.
+bool CoopLink::minigame_keys(uint32_t pressed, uint32_t now_ms) {
+    using minigames::Type;
+    const uint32_t seq = now_ms | 1u;
+    const std::string who = partner_or("the other player");
+    if (rps_.open && !rps_.mine && (pressed & 0x7)) {
+        const uint8_t p = (pressed & 1) ? 1 : (pressed & 2) ? 2 : 3;
+        rps_.pick(p);
+        send_game({Type::RpsPick, p, rps_.seq, 0, 0.0f}, now_ms);
+        render::hud_notice(render::NoticeSlot::Chat,
+                           std::format("You picked {}. Waiting for {}...", minigames::rps_name(p), who), false, 4000,
+                           true);
+        return true;
+    }
+    if (pressed & 0x40) {  // Ctrl+7
+        rps_.start(seq, now_ms);
+        send_game({Type::RpsStart, 0, seq, 0, 0.0f}, now_ms);
+        render::hud_notice(render::NoticeSlot::Chat, "Rock-paper-scissors! Ctrl+1 Rock, Ctrl+2 Paper, Ctrl+3 Scissors",
+                           false, 6000, true);
+        log::info("Co-op: game: we started rock-paper-scissors");
+        return true;
+    }
+    if (pressed & 0x80) {  // Ctrl+8
+        if (hunt_.on) {
+            render::hud_notice(render::NoticeSlot::Chat, "A hunting contest is already on (Ctrl+0 calls it off)", true,
+                               4000, true);
+            return true;
+        }
+        hunt_.start(seq, now_ms, minigames::kHuntSeconds, capture_kills().ours);
+        hunt_credit_ = 0;
+        hunt_shown_ms_ = now_ms;
+        send_game({Type::HuntStart, 0, seq, minigames::kHuntSeconds, 0.0f}, now_ms);
+        render::hud_notice(render::NoticeSlot::Chat,
+                           std::format("Hunting contest: most kills in {} minutes wins. GO!", minigames::kHuntSeconds / 60),
+                           false, 6000, true);
+        log::info("Co-op: game: we started a hunting contest");
+        return true;
+    }
+    if (pressed & 0x100) {  // Ctrl+9: we seek
+        hide_.start(seq, true, now_ms);
+        hide_shown_ms_ = 0;
+        send_game({Type::HideStart, 0, seq, 0, 0.0f}, now_ms);
+        render::hud_notice(render::NoticeSlot::Chat,
+                           std::format("Hide and seek: you seek. {} hides for 30 s: close your eyes!", who), false,
+                           6000, true);
+        log::info("Co-op: game: we started hide and seek (we seek)");
+        return true;
+    }
+    if (pressed & 0x200) {  // Ctrl+0
+        const uint32_t s = hide_.on ? hide_.seq : hunt_.on ? hunt_.seq : 0;
+        if (!s) return true;
+        send_game({Type::Cancel, 0, s, 0, 0.0f}, now_ms);
+        end_minigame(s, "You called the game off");
+        return true;
+    }
+    return false;
+}
+
+void CoopLink::end_minigame(uint32_t seq, const std::string& line) {
+    bool ended = false;
+    if (hide_.on && hide_.seq == seq) hide_.on = false, ended = true;
+    if (hunt_.on && hunt_.seq == seq) hunt_.on = false, ended = true;
+    if (!ended) return;
+    puppet_marks_set_hidden(false);
+    render::hud_notice(render::NoticeSlot::Chat, line, false, 6000, true);
+    log::info("Co-op: game: {}", line);
+}
+
+void CoopLink::update_minigames(bool connected, uint32_t now_ms) {
+    using minigames::Type;
+    if (!connected) {
+        rps_.open = false;
+        hunt_.on = false;
+        hide_.on = false;
+        puppet_marks_set_hidden(false);
+        return;
+    }
+    const std::string who = partner_or("The other player");
+    if (rps_.timed_out(now_ms)) {
+        render::hud_notice(render::NoticeSlot::Chat, "Rock-paper-scissors: time's up, no result", true, 4000, true);
+    }
+    if (const auto r = rps_.result()) {
+        const std::string line =
+            std::format("{} vs {}: {}  (score {}-{}{})", minigames::rps_name(rps_.mine), minigames::rps_name(rps_.theirs),
+                        *r > 0 ? "YOU WIN!" : *r < 0 ? who + " wins" : "a tie", rps_.wins, rps_.losses,
+                        rps_.ties ? std::format(", {} ties", rps_.ties) : std::string());
+        render::hud_notice(render::NoticeSlot::Chat, line, false, 8000, true);
+        log::info("Co-op: game: rock-paper-scissors: {}", line);
+    }
+    // Hunting contest: our kills (theirs on our enemies are sent to them as theirs).
+    const auto kills = capture_kills();
+    if (kills.theirs_here != kills_theirs_seen_) {
+        const uint32_t credit = kills.theirs_here - kills_theirs_seen_;
+        kills_theirs_seen_ = kills.theirs_here;
+        if (hunt_.on && hunt_.seconds_left(now_ms) > 0) {
+            send_game({Type::HuntScore, 1, hunt_.seq, credit, 0.0f}, now_ms);  // a = 1: credit for them
+        }
+    }
+    if (hunt_.on) {
+        const uint32_t ours = kills.ours + hunt_credit_;
+        if (hunt_.on_kills(ours, now_ms)) {
+            send_game({Type::HuntScore, 0, hunt_.seq, hunt_.mine, 0.0f}, now_ms);
+            render::hud_notice(render::NoticeSlot::Chat,
+                               std::format("Kill! You {} - {} {}  ({} s left)", hunt_.mine, hunt_.theirs, who,
+                                           hunt_.seconds_left(now_ms)),
+                               false, 4000, true);
+        } else if (hunt_.seconds_left(now_ms) > 0 && now_ms - hunt_shown_ms_ >= 30000) {
+            hunt_shown_ms_ = now_ms;
+            render::hud_notice(render::NoticeSlot::Chat,
+                               std::format("Hunt: you {} - {} {}  ({} s left)", hunt_.mine, hunt_.theirs, who,
+                                           hunt_.seconds_left(now_ms)),
+                               false, 4000, true);
+        }
+        if (const auto r = hunt_.result(now_ms)) {
+            const std::string line = std::format("Hunting contest over: you {} - {} {}. {}", hunt_.mine, hunt_.theirs,
+                                                 who, *r > 0 ? "YOU WIN!" : *r < 0 ? who + " wins" : "A tie");
+            render::hud_notice(render::NoticeSlot::Chat, line, false, 10000, true);
+            log::info("Co-op: game: {}", line);
+            hunt_credit_ = 0;
+        }
+    }
+    // Hide and seek.
+    puppet_marks_set_hidden(hide_.hide_marks(now_ms));
+    if (!hide_.on) return;
+    const uint32_t own = capture_own_player_key();
+    const auto at = own ? game::actor_world_position(own) : std::nullopt;
+    float distance = -1.0f;
+    if (const auto& rs = session_.remote_state(); rs && at) {
+        const float dx = at->x - rs->pos.x, dy = at->y - rs->pos.y, dz = at->z - rs->pos.z;
+        distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    const auto phase = hide_.phase(now_ms);
+    const uint32_t since = now_ms - hide_.start_ms;
+    if (phase == minigames::HideSeek::Phase::Hiding) {
+        const uint32_t left = (minigames::kHideMs - since + 999) / 1000;
+        if (now_ms - hide_shown_ms_ >= 5000) {
+            hide_shown_ms_ = now_ms;
+            render::hud_notice(render::NoticeSlot::Chat,
+                               hide_.seeker ? std::format("{} is hiding... {} s", who, left)
+                                            : std::format("HIDE! {} comes looking in {} s", who, left),
+                               false, 3000, true);
+        }
+        return;
+    }
+    if (!hide_.seeking_announced) {
+        hide_.seeking_announced = true;
+        hide_shown_ms_ = now_ms;
+        render::hud_notice(render::NoticeSlot::Chat,
+                           hide_.seeker ? std::format("Go find {}! 3 minutes", who)
+                                        : std::format("{} is looking for you now. Stay hidden for 3 minutes!", who),
+                           false, 5000, true);
+    }
+    if (hide_.found(distance, now_ms)) {
+        const float t = hide_.seek_seconds(now_ms);
+        send_game({Type::HideFound, 0, hide_.seq, 0, t}, now_ms);
+        end_minigame(hide_.seq, std::format("Found {} in {:.0f} s! YOU WIN!", who, t));
+        return;
+    }
+    if (hide_.timed_out(now_ms)) {
+        end_minigame(hide_.seq, hide_.seeker ? std::format("Time's up: {} stayed hidden and wins", who)
+                                             : std::string("Time's up: you stayed hidden. YOU WIN!"));
+        return;
+    }
+    if (hide_.seeker && distance >= 0.0f && now_ms - hide_shown_ms_ >= 20000) {
+        hide_shown_ms_ = now_ms;
+        const char* h = hide_.hint(distance);
+        const uint32_t left = (minigames::kHideMs + minigames::kSeekMs - since) / 1000;
+        render::hud_notice(render::NoticeSlot::Chat,
+                           *h ? std::format("{}! ({} s left)", h, left)
+                              : std::format("{:.0f} m away ({} s left)", distance, left),
+                           false, 4000, true);
+    }
+}
+
+void CoopLink::on_game(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
+    using minigames::Type;
+    const auto m = minigames::decode(bytes);
+    if (!m) return;
+    const std::string who = partner_or("The other player");
+    switch (m->type) {
+        case Type::RpsStart:
+            if (rps_.start(m->seq, now_ms)) {
+                render::hud_notice(render::NoticeSlot::Chat,
+                                   who + ": rock-paper-scissors! Ctrl+1 Rock, Ctrl+2 Paper, Ctrl+3 Scissors", false,
+                                   6000, true);
+            }
+            return;
+        case Type::RpsPick:
+            rps_.their_pick(m->seq, m->a);
+            if (rps_.open && rps_.seq == m->seq && !rps_.mine) {
+                render::hud_notice(render::NoticeSlot::Chat, who + " has picked. Your turn: Ctrl+1/2/3", false, 4000, true);
+            }
+            return;
+        case Type::HuntStart:
+            if (hunt_.on && hunt_.seq >= m->seq) return;
+            hunt_.start(m->seq, now_ms, m->n, capture_kills().ours);
+            hunt_credit_ = 0;
+            hunt_shown_ms_ = now_ms;
+            render::hud_notice(render::NoticeSlot::Chat,
+                               std::format("{} started a hunting contest: most kills in {} minutes. GO!", who, m->n / 60),
+                               false, 6000, true);
+            log::info("Co-op: game: '{}' started a hunting contest", who);
+            return;
+        case Type::HuntScore:
+            if (!hunt_.on || hunt_.seq != m->seq) return;
+            if (m->a == 1) {  // our blow killed one of their enemies: our kill
+                hunt_credit_ += m->n;
+                return;
+            }
+            if (m->n > hunt_.theirs) {
+                hunt_.their_score(m->seq, m->n);
+                render::hud_notice(render::NoticeSlot::Chat,
+                                   std::format("{} got a kill! You {} - {} {}", who, hunt_.mine, hunt_.theirs, who),
+                                   false, 4000, true);
+            }
+            return;
+        case Type::HideStart:
+            hide_.start(m->seq, false, now_ms);
+            hide_shown_ms_ = 0;
+            render::hud_notice(render::NoticeSlot::Chat,
+                               std::format("Hide and seek: {} seeks. HIDE! You have 30 s", who), false, 6000, true);
+            log::info("Co-op: game: '{}' started hide and seek (we hide)", who);
+            return;
+        case Type::HideFound:
+            if (hide_.on && hide_.seq == m->seq && !hide_.seeker) {
+                end_minigame(m->seq, std::format("{} found you in {:.0f} s", who, m->f));
+            }
+            return;
+        case Type::Cancel:
+            end_minigame(m->seq, who + " called the game off");
+            return;
+    }
 }
 
 void CoopLink::update_race(uint32_t now_ms) {
@@ -641,6 +892,7 @@ void CoopLink::update_map_pin(bool connected, uint32_t now_ms) {
             where = rs->pos;
         }
     }
+    if (puppet_marks_hidden()) where.reset(), pin_wanted_ms_ = 0;  // hide and seek: no pin for the seeker
     if (where) pin_wanted_ms_ = now_ms;
     if (!where) {
         // Brief gaps (a missed position read) must not make it blink.
@@ -928,6 +1180,8 @@ void CoopLink::on_reliable(const ReliableChannel::Message& msg, uint32_t now_ms)
         on_chat(msg.bytes, now_ms);
     } else if (msg.kind == proto::RelKind::Revive) {
         on_revive(msg.bytes, now_ms);
+    } else if (msg.kind == proto::RelKind::Game) {
+        on_game(msg.bytes, now_ms);
     } else if (msg.kind == proto::RelKind::Loading) {
         const auto loading = PeerLoadWatch::decode(msg.bytes);
         if (!loading) return;

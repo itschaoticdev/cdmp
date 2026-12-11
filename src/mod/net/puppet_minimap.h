@@ -24,6 +24,10 @@ bool puppet_minimap_install(int table_offset);
 // but draws it only for a new copy (reload the puppet to see it).
 void puppet_minimap_set_offset(int table_offset);
 int puppet_minimap_offset();
+// Hide and seek (minigames.h): while on, the other player's copy gets no icon of ours (the
+// game decides, as for anyone), and coop/hud leave out their map pin and name tag.
+void puppet_marks_set_hidden(bool on);
+bool puppet_marks_hidden();
 // The icon (table offset, 0 = the game's) of the other player's enemy copies
 // when the game gives them none.
 void puppet_minimap_set_enemy_offset(int table_offset);

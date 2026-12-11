@@ -126,6 +126,7 @@ constexpr uint16_t kOpReviveAckOwn = 2563;            // u32 actor | u8 type | .
 constexpr uint16_t kOpReviveLoadingStartReq = 2937;   // our own checkpoint revive started
 constexpr uint16_t kOpGameLoadingStartReqOwn = 3125;
 std::atomic<uint32_t> g_own_deaths{0}, g_own_revives{0}, g_own_self_revives{0};
+std::atomic<uint32_t> g_kills_ours{0}, g_kills_theirs_here{0};  // minigames.h hunting contest
 constexpr uint16_t kOpVaryStatByAccInputReq = 2764;
 constexpr uint32_t kStatHP = 0x000F4240;
 
@@ -649,6 +650,7 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
         std::memcpy(&source, packet + 5 + 0x54, 4);
         if (keys::is_game_world_key(key) && stat == kStatHP) {
             std::optional<Bytes> event;
+            bool killed_by_us = false;
             {
                 std::lock_guard lock(g_actors_mutex);
                 if (g_has_hp.size() < 8192) g_has_hp.insert(key);
@@ -658,6 +660,7 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
                 e.hp_max = hp_max;
                 // Damage dealt by the local player: mirror it to the other world.
                 const uint32_t own = g_equip_key.load();
+                killed_by_us = own && source == own && hp <= 0 && before > 0;
                 if (own && source == own && hp < before && e.type && g_damage_enabled) {
                     Bytes b(proto::kDamageEventSize);
                     // Where it spawned (same in both worlds); else where it is.
@@ -674,6 +677,9 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
                     b[24] = killed;
                     event = std::move(b);
                 }
+            }
+            if (killed_by_us) {  // after g_actors_mutex: guest_hits takes its own lock
+                ++(guest_hits_partner_blow_recent(key) ? g_kills_theirs_here : g_kills_ours);
             }
             if (event) {
                 if (g_damage_sent++ < 100) {
@@ -898,6 +904,7 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
     }
 }
 
+Kills capture_kills() { return {g_kills_ours.load(), g_kills_theirs_here.load()}; }
 OwnLife capture_own_life() { return {g_own_deaths.load(), g_own_revives.load(), g_own_self_revives.load()}; }
 
 void capture_observe_c2s(const uint8_t* packet, size_t size) {

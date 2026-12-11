@@ -55,6 +55,10 @@ constexpr uint32_t kArrowProjectile = 0xF653A168;
 constexpr float kArrowLead = 1.5f, kArrowHeight = 1.2f;
 std::atomic<bool> g_finish_arrow{true};
 std::atomic<float> g_hp_scale{1.0f};
+// Enemies the other player's blow was applied to lately (own lock, taken alone): a kill of one
+// of them is theirs (the game names our player as the killer: their blows go in as ours).
+std::mutex g_partner_blow_mutex;
+std::map<uint32_t, uint64_t> g_partner_blow;
 // Enemy toughness (coop_scaling.h): our native blows to give back, and the
 // enemies the other player hit lately. g_mutex.
 struct GiveBack {
@@ -526,6 +530,12 @@ void guest_hits_on_gear_change() {
 void guest_hits_set_finish_arrow(bool on) { g_finish_arrow = on; }
 void guest_hits_set_hp_scale(float k) { g_hp_scale = coop_scaling::clamp_scale(k); }
 
+bool guest_hits_partner_blow_recent(uint32_t enemy) {
+    std::lock_guard lock(g_partner_blow_mutex);
+    const auto b = g_partner_blow.find(enemy);
+    return b != g_partner_blow.end() && now_ms() - b->second < 3000;
+}
+
 void guest_hits_set_enabled(bool on, bool stagger) {
     g_enabled = on;
     g_stagger = stagger;
@@ -801,6 +811,11 @@ void apply_hit(const proto::GameEvent& ev) {
     const int32_t damage = coop_scaling::guest_damage(
         no_damage ? 0 : std::max(1, static_cast<int32_t>(std::lround(std::min(base * factor, kMaxHitHp)))),
         g_hp_scale);
+    {
+        std::lock_guard lock(g_partner_blow_mutex);
+        g_partner_blow[enemy] = now;
+        if (g_partner_blow.size() > 256) std::erase_if(g_partner_blow, [&](const auto& b) { return now - b.second > 5000; });
+    }
     {
         std::lock_guard lock(g_mutex);
         g_guest_engaged[enemy] = now;

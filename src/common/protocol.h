@@ -107,8 +107,10 @@ enum class RelKind : uint8_t {
     Chat = 10,
     // revive.h: Down / Revive / Up for reviving the other player (0.5.70). Older builds drop it.
     Revive = 11,
+    // minigames.h: rock-paper-scissors, hunting contest, hide and seek (0.5.72). Older builds drop it.
+    Game = 12,
 };
-inline constexpr uint8_t kMaxRelKind = 11;  // newer kinds are acknowledged and dropped
+inline constexpr uint8_t kMaxRelKind = 12;  // newer kinds are acknowledged and dropped
 
 // In a sender's enemy messages, the receiver itself (the sender's copy of
 // the receiver, 0xA010F001 there; the receiver's own player key is not

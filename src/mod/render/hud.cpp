@@ -161,7 +161,7 @@ void hud_draw(float width, float height) {
     ImGui::SameLine();
     ImGui::TextDisabled("[F8]");
     const bool en = opt.english;
-    ImGui::TextDisabled(en ? "Ctrl+1..4 quick chat, Ctrl+5 ping your spot, Ctrl+6 race to the pin" : "Ctrl+1..4 chat rapido, Ctrl+5 marcar tu sitio, Ctrl+6 carrera al marcador");
+    ImGui::TextDisabled(en ? "Ctrl+1..4 quick chat, Ctrl+5 ping, Ctrl+6 race, Ctrl+7 rock-paper-scissors, Ctrl+8 hunt, Ctrl+9 hide & seek" : "Ctrl+1..4 chat rapido, Ctrl+5 marcar, Ctrl+6 carrera, Ctrl+7 piedra-papel-tijera, Ctrl+8 caza, Ctrl+9 escondite");
     for (const auto& n : notices) {
         if (n.text.empty()) continue;
         ImGui::TextColored(n.warn ? ImVec4(1, 0.7f, 0.25f, 1) : ImVec4(0.45f, 0.85f, 0.55f, 1), "%s", n.text.c_str());
@@ -211,7 +211,7 @@ void hud_draw(float width, float height) {
     if (d.remote) {
         const proto::Vec3 head{d.remote->pos.x, d.remote->pos.y + kHeadHeight, d.remote->pos.z};
         if (auto p = game::project(*cam, *cam_world, head, width, height)) {
-            draw_remote_marker(dl, *p, d, remote_distance);
+            if (!d.hide_remote_marker) draw_remote_marker(dl, *p, d, remote_distance);
         }
     }
 

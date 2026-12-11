@@ -19,6 +19,7 @@
 
 namespace cdmp::net {
 namespace {
+std::atomic<bool> g_marks_hidden{false};
 namespace off = game::build_4014;
 
 constexpr uint32_t kPuppetPlayer = 0xA010F001;
@@ -234,7 +235,7 @@ void __fastcall minimap_icon(void* comp, uint16_t* icon, uint16_t* sub, uint8_t*
         if (!is_enemy_copy(actor)) note_npc_icon(given);
         return;
     }
-    if (offset == 0 || actor != kPuppetPlayer) {
+    if (offset == 0 || actor != kPuppetPlayer || g_marks_hidden.load(std::memory_order_relaxed)) {
         g_hook.call<void>(comp, icon, sub, a, b);
         return;
     }
@@ -267,6 +268,11 @@ void __fastcall minimap_icon(void* comp, uint16_t* icon, uint16_t* sub, uint8_t*
 }
 
 }  // namespace
+
+void puppet_marks_set_hidden(bool on) {
+    if (g_marks_hidden.exchange(on) != on) log::info("Minimap: the other player's marks {}", on ? "hidden (hide and seek)" : "shown again");
+}
+bool puppet_marks_hidden() { return g_marks_hidden.load(std::memory_order_relaxed); }
 
 bool puppet_minimap_install(int table_offset) {
     if (table_offset == 0) return false;

@@ -655,6 +655,7 @@ void run_network(const Config& cfg, LocalSource& local) {
             }
             if (coop) hud.enemy_zone = net::suppress_hud_text();
             if (coop) hud.peer_loading = coop->peer_loading_name();
+            hud.hide_remote_marker = net::puppet_marks_hidden();
             {
                 // Traffic of the last second (F8 panel).
                 const auto& w = traffic->last_second();

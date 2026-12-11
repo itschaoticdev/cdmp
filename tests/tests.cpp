@@ -32,6 +32,7 @@
 #include "common/quick_chat.h"
 #include "common/coop_scaling.h"
 #include "common/revive.h"
+#include "common/minigames.h"
 #include "common/learnt_file.h"
 #include "common/live_log_format.h"
 #include "common/math3d.h"
@@ -1420,6 +1421,7 @@ void test_enemy_zone_machine() {
 #include "quick_chat_tests.inc"
 #include "coop_scaling_tests.inc"
 #include "revive_tests.inc"
+#include "minigames_tests.inc"
 #include "character_no_tests.inc"
 #include "copy_place_tests.inc"
 #include "live_log_tests.inc"
@@ -1475,6 +1477,7 @@ int main() {
     test_quick_chat();
     test_coop_scaling();
     test_revive();
+    test_minigames();
     test_layout_camera_search();
     test_live_scrub();
     test_live_clean_and_json();
