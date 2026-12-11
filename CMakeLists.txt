@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CrimsonDesertMultiplayer VERSION 0.5.67 LANGUAGES CXX)
+project(CrimsonDesertMultiplayer VERSION 0.5.68 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build with MSVC for x64 (the game is 64-bit Windows only). Use scripts/build.ps1.")
@@ -97,6 +97,7 @@ add_library(cdmp_mod SHARED
     src/mod/log.cpp
     src/mod/config.cpp
     src/mod/crash_log.cpp
+    src/mod/freeze_watch.cpp
     src/mod/last_exit.cpp
     src/mod/save_backup_task.cpp
     src/mod/live_log.cpp

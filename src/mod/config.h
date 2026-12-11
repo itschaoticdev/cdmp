@@ -163,6 +163,8 @@ struct Config {
     // 11-29: on by default); the log says so at start, with how to turn it
     // off. The log has their player name; room codes are removed.
     bool report_live_log = true;
+    // [report] freeze_watch: a stop in frames is logged with where the game was (freeze_watch.h).
+    bool report_freeze_watch = true;
 
     // [update] auto: a newer cdmp.asi for this game build is downloaded,
     // checked against the signed update list and used from the next start

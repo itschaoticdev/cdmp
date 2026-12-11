@@ -29,5 +29,8 @@ struct Status {
     std::string last_error;
 };
 Status status();
+// Cheap reads for the freeze watch: Present calls so far, and the id of the thread making them (0 = none yet).
+uint64_t presents();
+uint32_t present_thread();
 
 }  // namespace cdmp::render

@@ -19,6 +19,7 @@
 #include "common/udp.h"
 #include "mod/config.h"
 #include "mod/crash_log.h"
+#include "mod/freeze_watch.h"
 #include "mod/last_exit.h"
 #include "mod/live_log.h"
 #include "mod/room_announce.h"
@@ -223,6 +224,7 @@ HMODULE g_self = nullptr;
 HANDLE g_thread = nullptr;
 HANDLE g_stop = nullptr;
 HANDLE g_late_thread = nullptr;
+bool g_freeze_watch = true;  // [report] freeze_watch (0.5.68)
 
 bool stop_requested(DWORD wait_ms = 0) {
     return WaitForSingleObject(g_stop, wait_ms) == WAIT_OBJECT_0;
@@ -958,6 +960,7 @@ void install_overlay_now() {
         }
     }
     if (!installed) return;
+    if (g_freeze_watch) freeze_watch_start(g_stop);
     CloseHandle(CreateThread(
         nullptr, 0,
         [](LPVOID) -> DWORD {
@@ -1259,6 +1262,7 @@ DWORD WINAPI worker(LPVOID) {
         const bool overlay_allowed =
             in_game || GetEnvironmentVariableW(L"CDMP_TEST_OVERLAY", nullptr, 0) > 0;
         const bool overlay = overlay_allowed && cfg.overlay_enabled;
+        g_freeze_watch = cfg.report_freeze_watch;
         const bool sniffer = in_game && cfg.sniffer_enabled;
         if (in_game && !cfg.overlay_enabled) log::info("Overlay disabled in cdmp.ini");
         if (in_game && !cfg.sniffer_enabled) log::info("Sniffer disabled in cdmp.ini");

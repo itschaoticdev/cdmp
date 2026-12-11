@@ -59,6 +59,7 @@ DrawFn g_draw = nullptr;
 CRITICAL_SECTION g_render_cs;
 std::atomic<bool> g_disabled{false};
 std::atomic<uint64_t> g_presents{0};
+std::atomic<uint32_t> g_present_tid{0};  // the thread that presents (freeze watch)
 std::atomic<uint64_t> g_frames{0};
 
 std::mutex g_status_mutex;
@@ -387,6 +388,7 @@ void before_resize(IDXGISwapChain* sc) {
 
 void present_common(IDXGISwapChain* sc, UINT flags) {
     g_presents.fetch_add(1, std::memory_order_relaxed);
+    g_present_tid.store(GetCurrentThreadId(), std::memory_order_relaxed);
     if (g_disabled || (flags & DXGI_PRESENT_TEST) || t_in_present) return;
     t_in_present = true;  // Present may call Present1 internally; draw once
     guarded_present(sc);
@@ -533,6 +535,9 @@ bool install(DrawFn draw, bool warp_first) {
 }
 
 bool used_warp() { return g_warp_used; }
+
+uint64_t presents() { return g_presents.load(std::memory_order_relaxed); }
+uint32_t present_thread() { return g_present_tid.load(std::memory_order_relaxed); }
 
 Status status() {
     std::lock_guard lock(g_status_mutex);

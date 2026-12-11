@@ -267,6 +267,7 @@ Config load_config(const std::wstring& ini_path) {
         if (!v.empty()) c.coop_minimap_icon = static_cast<int>(std::wcstol(v.c_str(), nullptr, 0));
     }
     c.report_live_log = read_uint(ini_path, L"report", L"live_log", 1) != 0;
+    c.report_freeze_watch = read_uint(ini_path, L"report", L"freeze_watch", 1) != 0;
     c.update_auto = read_uint(ini_path, L"update", L"auto", 1) != 0;
     return c;
 }
