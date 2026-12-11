@@ -8,6 +8,7 @@
 //           minimap icon are hidden from you), then you have 3 minutes to get within 6 m of them.
 //   Ctrl+0  calls off a hunt or hide and seek.
 // Each game is named by a sequence number (the starter's clock): messages of another round are ignored.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -24,8 +25,15 @@ enum class Type : uint8_t {
     HideStart = 4,  // seq (the sender seeks)
     HideFound = 5,  // seq, f = seconds of seeking
     Cancel = 6,     // seq (a hunt or hide and seek)
+    Kill = 7,       // seq = 1, n = the sender's kills this session (kill feed, 0.5.73)
+    Stamina = 8,    // seq = 1, a = the sender's stamina in percent 0..100 (0.5.73)
+    DuelStart = 9,  // seq (0.5.73)
+    DuelHit = 10,   // seq, a = round, n = the blow's base HP x1000 (the hit player applies it)
+    DuelLost = 11,  // seq, a = round: the sender lost that round
+    FishStart = 12, // seq, n = seconds (fishing contest, 0.5.73)
+    FishScore = 13, // seq, n = the sender's points
 };
-inline constexpr uint8_t kLastType = static_cast<uint8_t>(Type::Cancel);
+inline constexpr uint8_t kLastType = static_cast<uint8_t>(Type::FishScore);
 
 struct Msg {
     Type type = Type::RpsStart;
@@ -68,10 +76,61 @@ inline std::optional<Msg> decode(const std::vector<uint8_t>& b) {
         case Type::HideFound:
             if (!std::isfinite(m.f) || m.f < 0.0f || m.f > 3600.0f) return std::nullopt;
             break;
+        case Type::Kill:
+            if (m.n > 1000000) return std::nullopt;
+            break;
+        case Type::Stamina:
+            if (m.a > 100) return std::nullopt;
+            break;
+        case Type::DuelHit:
+            if (m.a < 1 || m.a > 5 || m.n == 0 || m.n > 200000) return std::nullopt;
+            break;
+        case Type::DuelLost:
+            if (m.a < 1 || m.a > 5) return std::nullopt;
+            break;
+        case Type::FishStart:
+            if (m.n < 60 || m.n > 30 * 60) return std::nullopt;
+            break;
+        case Type::FishScore:
+            if (m.n > 100000) return std::nullopt;
+            break;
         default:
             break;
     }
     return m;
+}
+
+// ---- Kill feed ---------------------------------------------------------------------------------
+// The other player's kills, shown at most every kKillFeedMs as one line ("got 3 kills").
+inline constexpr uint32_t kKillFeedMs = 3000;
+struct KillFeed {
+    uint32_t total = 0;    // their kills this session (as far as we know)
+    uint32_t pending = 0;  // not shown yet
+    uint32_t shown_ms = 0;
+    void add(uint32_t n) {
+        total += n;
+        pending += n;
+    }
+    void set_total(uint32_t t) {
+        if (t > total) add(t - total);
+    }
+    // The count to show now (0 = nothing yet).
+    uint32_t take(uint32_t now_ms) {
+        if (!pending || (shown_ms && now_ms - shown_ms < kKillFeedMs)) return 0;
+        const uint32_t n = pending;
+        pending = 0;
+        shown_ms = now_ms;
+        return n;
+    }
+};
+
+// Stamina: send when it moved by kStaminaStep percent, at most every kStaminaMs.
+inline constexpr uint32_t kStaminaMs = 1000;
+inline constexpr int kStaminaStep = 3;
+inline bool stamina_worth_sending(int last_sent, int now_pct, uint32_t since_ms) {
+    if (since_ms < kStaminaMs) return false;
+    return last_sent < 0 || now_pct - last_sent >= kStaminaStep || last_sent - now_pct >= kStaminaStep ||
+           (now_pct != last_sent && (now_pct == 0 || now_pct == 100));
 }
 
 // ---- Rock-paper-scissors ----------------------------------------------------------------------
@@ -205,6 +264,80 @@ struct HideSeek {
         last_hint_m = distance_m;
         if (last < 0.0f || std::fabs(distance_m - last) < 5.0f) return "";
         return distance_m < last ? "Warmer" : "Colder";
+    }
+};
+
+// ---- Fishing contest: a Hunt counting fish points --------------------------------------------
+inline constexpr uint32_t kFishSeconds = 360;
+
+// ---- Duel (no deaths) --------------------------------------------------------------------------
+// Ctrl+- : best of 3. Each round: a 3 s countdown, then a fight until one player is down to 10 % HP
+// (the hit player's mod applies the blows to its own HP, clamped there: nobody dies), then 5 s and
+// both are healed to their HP at the round's start. Idea and damage scale: Co-op+ (coop_duel).
+inline constexpr uint32_t kDuelCountdownMs = 3000;
+inline constexpr uint32_t kDuelBetweenMs = 5000;
+inline constexpr int kDuelWinsNeeded = 2;
+
+// Damage (x1000) of a blow with this base on a player with this max HP, never below the 10 % floor
+// from `hp_now` (shadow HP x1000). 0 = nothing (already at the floor).
+inline int64_t duel_floor(int64_t hp_max) { return hp_max / 10; }
+inline int64_t duel_damage(int64_t base_x1000, int64_t hp_max, int64_t hp_now) {
+    if (hp_max <= 0 || base_x1000 <= 0) return 0;
+    const double base = base_x1000 / 1000.0;
+    double d = hp_max * (0.04 + base / 40.0 * 0.06);
+    d = std::clamp(d, hp_max / 50.0, hp_max / 4.0);
+    const int64_t room = hp_now - duel_floor(hp_max);
+    if (room <= 0) return 0;
+    return std::min<int64_t>(static_cast<int64_t>(d), room);
+}
+inline bool duel_down(int64_t hp_max, int64_t hp_now) { return hp_max > 0 && hp_now <= duel_floor(hp_max) + 500; }
+
+struct Duel {
+    enum class Phase { Off, Countdown, Fight, Between };
+    enum class Step { None, Go, NextRound, Over };
+    Phase phase = Phase::Off;
+    uint32_t seq = 0;
+    uint8_t round = 1;
+    int mine = 0, theirs = 0;  // rounds won
+    uint32_t phase_ms = 0;
+
+    bool on() const { return phase != Phase::Off; }
+    void start(uint32_t s, uint32_t now_ms) {
+        *this = Duel{};
+        phase = Phase::Countdown;
+        seq = s;
+        phase_ms = now_ms;
+    }
+    bool over() const { return mine >= kDuelWinsNeeded || theirs >= kDuelWinsNeeded; }
+    Step tick(uint32_t now_ms) {
+        if (phase == Phase::Countdown && now_ms - phase_ms >= kDuelCountdownMs) {
+            phase = Phase::Fight;
+            phase_ms = now_ms;
+            return Step::Go;
+        }
+        if (phase == Phase::Between && now_ms - phase_ms >= kDuelBetweenMs) {
+            if (over()) {
+                phase = Phase::Off;
+                return Step::Over;
+            }
+            ++round;
+            phase = Phase::Countdown;
+            phase_ms = now_ms;
+            return Step::NextRound;
+        }
+        return Step::None;
+    }
+    // A round ends (once): we lost it / they lost it.
+    bool lost(uint8_t r, uint32_t now_ms) { return end_round(r, now_ms, theirs); }
+    bool they_lost(uint8_t r, uint32_t now_ms) { return end_round(r, now_ms, mine); }
+
+private:
+    bool end_round(uint8_t r, uint32_t now_ms, int& winner) {
+        if (phase != Phase::Fight || r != round) return false;
+        ++winner;
+        phase = Phase::Between;
+        phase_ms = now_ms;
+        return true;
     }
 };
 

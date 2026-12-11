@@ -13,7 +13,7 @@ void test_minigames() {
         m.seq = 0;
         CHECK(!mg::decode(mg::encode(m)));
         auto b = mg::encode({mg::Type::Cancel, 0, 5, 0, 0.0f});
-        b[0] = 9;
+        b[0] = mg::kLastType + 1;
         CHECK(!mg::decode(b));
         CHECK(!mg::decode(std::vector<uint8_t>(13, 0)));
         CHECK(!mg::decode(mg::encode({mg::Type::HuntStart, 0, 5, 10, 0.0f})));   // too short a hunt
@@ -75,4 +75,57 @@ void test_minigames() {
         h.start(5, false, 0);
         CHECK(!h.hide_marks(1000) && !h.found(1.0f, mg::kHideMs + 1));
     }
+}
+
+void test_minigames_feed() {
+    namespace mg = cdmp::minigames;
+    mg::KillFeed f;
+    CHECK(f.take(0) == 0);
+    f.add(1);
+    CHECK(f.take(100) == 1);
+    f.add(1);
+    f.add(1);
+    CHECK(f.take(100 + mg::kKillFeedMs - 1) == 0);   // coalesced
+    CHECK(f.take(100 + mg::kKillFeedMs) == 2);
+    f.set_total(5);                                   // their own count says 5
+    CHECK(f.total == 5 && f.take(100 + 2 * mg::kKillFeedMs) == 2);
+    f.set_total(4);                                   // never backwards
+    CHECK(f.total == 5);
+    CHECK(mg::stamina_worth_sending(-1, 50, 1000));
+    CHECK(!mg::stamina_worth_sending(50, 51, 5000));
+    CHECK(mg::stamina_worth_sending(50, 47, 1000));
+    CHECK(!mg::stamina_worth_sending(50, 40, 999));
+    CHECK(mg::stamina_worth_sending(99, 100, 1000));  // full again
+    CHECK(mg::decode(mg::encode({mg::Type::Stamina, 80, 1, 0, 0.0f})));
+    CHECK(!mg::decode(mg::encode({mg::Type::Stamina, 101, 1, 0, 0.0f})));
+}
+
+void test_minigames_duel() {
+    namespace mg = cdmp::minigames;
+    const int64_t max = 1650000;  // 1650 HP
+    // a 28-hp blow: 4 % + 28/40*6 % = 8.2 % of max
+    CHECK(mg::duel_damage(28000, max, max) == static_cast<int64_t>(max * (0.04 + 28.0 / 40.0 * 0.06)));
+    CHECK(mg::duel_damage(1000, max, max) == static_cast<int64_t>(max * (0.04 + 1.0 / 40.0 * 0.06)));  // weakest blow ~4 %
+    CHECK(mg::duel_damage(200000, max, max) == max / 4);           // cap 25 %
+    CHECK(mg::duel_damage(28000, max, max / 10 + 5000) == 5000);   // never below 10 %
+    CHECK(mg::duel_damage(28000, max, max / 10) == 0);
+    CHECK(mg::duel_down(max, max / 10 + 400) && !mg::duel_down(max, max / 2));
+    CHECK(mg::duel_damage(28000, 0, max) == 0);
+    mg::Duel d;
+    d.start(7, 0);
+    CHECK(d.on() && d.phase == mg::Duel::Phase::Countdown);
+    CHECK(!d.lost(1, 100));                                         // not fighting yet
+    CHECK(d.tick(mg::kDuelCountdownMs) == mg::Duel::Step::Go);
+    CHECK(d.lost(1, 5000) && d.theirs == 1);
+    CHECK(!d.they_lost(1, 5001));                                   // the round ended already
+    CHECK(d.tick(5000 + mg::kDuelBetweenMs) == mg::Duel::Step::NextRound && d.round == 2);
+    d.tick(5000 + mg::kDuelBetweenMs + mg::kDuelCountdownMs);
+    CHECK(d.they_lost(2, 20000) && d.mine == 1);
+    d.tick(20000 + mg::kDuelBetweenMs);
+    d.tick(20000 + mg::kDuelBetweenMs + mg::kDuelCountdownMs);
+    CHECK(d.round == 3 && d.they_lost(3, 40000) && d.over());
+    CHECK(d.tick(40000 + mg::kDuelBetweenMs) == mg::Duel::Step::Over && !d.on());
+    CHECK(mg::decode(mg::encode({mg::Type::DuelHit, 2, 7, 28000, 0.0f})));
+    CHECK(!mg::decode(mg::encode({mg::Type::DuelHit, 0, 7, 28000, 0.0f})));
+    CHECK(mg::decode(mg::encode({mg::Type::FishStart, 0, 7, mg::kFishSeconds, 0.0f})));
 }

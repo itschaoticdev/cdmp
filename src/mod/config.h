@@ -100,6 +100,9 @@ struct Config {
     // The other player as a pin on the world map and minimap.
     bool coop_map_pin = true;
     bool coop_no_menu_pause = true;  // [coop] no_menu_pause: menus do not freeze the world while connected (0.5.70, on 0.5.71)
+    bool voice_enabled = true;      // [voice] enabled: push-to-talk through Steam (0.5.73)
+    int voice_ptt_key = 0x05;       // [voice] ptt_key: virtual-key code, 5 = Mouse 4 (VK_XBUTTON1)
+    float voice_volume = 1.0f;      // [voice] volume 0..2
     bool coop_partner_revive = true;  // [coop] partner_revive: hold E by a downed partner (0.5.70, on 0.5.71)
     bool coop_quick_chat = true;  // [coop] quick_chat: Ctrl+1..4 messages, Ctrl+5 ping (0.5.69)
     uint8_t coop_map_pin_shape = 4;    // 0-13 (the game's default pin: 4)

@@ -30,6 +30,7 @@
 #include "mod/game/safe_memory.h"
 #include "mod/log.h"
 #include "mod/net/menu_pause.h"
+#include "mod/net/voice_chat.h"
 #include "mod/net/coop.h"
 #include "mod/net/aggro_test.h"
 #include "mod/net/attack_probe.h"
@@ -519,6 +520,16 @@ void run_network(const Config& cfg, LocalSource& local) {
         coop->set_base_timeout(base_timeout);
         coop->set_save_backup(cfg.coop_save_backup);
     }
+    // Push-to-talk voice (voice_chat.h): only with a real other player and only in co-op.
+    std::unique_ptr<net::VoiceChat> voice;
+    if (coop && cfg.voice_enabled && (steam != nullptr || relay != nullptr)) {
+        net::VoiceConfig vc;
+        vc.ptt_vk = cfg.voice_ptt_key;
+        vc.volume = cfg.voice_volume;
+        voice = std::make_unique<net::VoiceChat>(vc);
+        if (voice->available()) coop->set_voice(voice.get());
+    }
+    bool voice_was_connected = false;
 
     const uint32_t state_interval = 1000 / cfg.send_rate_hz;
     uint32_t last_state = 0;
@@ -610,6 +621,16 @@ void run_network(const Config& cfg, LocalSource& local) {
 
         const uint32_t now = now_ms();
         session.tick(now);
+        if (voice && voice->available()) {
+            const bool connected = session.state() == ClientSession::State::Connected;
+            if (!connected && voice_was_connected) voice->reset();
+            voice_was_connected = connected;
+            HWND fg = GetForegroundWindow();
+            DWORD pid = 0;
+            if (fg) GetWindowThreadProcessId(fg, &pid);
+            voice->tick(now, connected, pid == GetCurrentProcessId(),
+                        [&](proto::GameEvent e) { session.send_event(std::move(e), now); });
+        }
         traffic->tick(now);
         if (traffic->take_long_ready() && (traffic->last_long().sent.packets || traffic->last_long().received.packets)) {
             log::info("Net: {}", traffic->log_line(now));
@@ -656,6 +677,11 @@ void run_network(const Config& cfg, LocalSource& local) {
             if (coop) hud.enemy_zone = net::suppress_hud_text();
             if (coop) hud.peer_loading = coop->peer_loading_name();
             hud.hide_remote_marker = net::puppet_marks_hidden();
+            if (coop) {
+                if (hud.local && hud.local->stamina_max > 0) coop->note_own_stamina(hud.local->stamina / hud.local->stamina_max);
+                hud.remote_stamina = coop->partner_stamina();
+                if (voice) hud.remote_talking = voice->partner_talking();
+            }
             {
                 // Traffic of the last second (F8 panel).
                 const auto& w = traffic->last_second();

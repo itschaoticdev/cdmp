@@ -75,6 +75,7 @@ constexpr uint32_t kHitRestrictions[] = {0x79156D1B, 0x67AE8750, 0xF931B81A, 0xF
 std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_react{false};   // [coop] player_hit_react
 std::atomic<bool> g_lethal{false};  // [coop] player_hit_lethal
+std::atomic<bool> g_duel{false};    // a duel is on: no enemy blow of theirs is lethal
 std::mutex g_mutex;
 
 uint32_t u32_at(const uint8_t* p) {
@@ -196,6 +197,28 @@ std::vector<uint32_t> targets_of(const uint8_t* p, size_t n) {
 int64_t hits_own_hp() {
     std::lock_guard lock(g_mutex);
     return g_own_hp;
+}
+
+int64_t hits_own_hp_max() {
+    std::lock_guard lock(g_mutex);
+    return g_own_hp_max;
+}
+
+void hits_set_duel(bool on) { g_duel = on; }
+
+bool hits_vary_own_hp(int64_t delta) {
+    const uint32_t own = capture_own_player_key();
+    if (!own || delta == 0) return false;
+    // VaryStatByAccInputReq: u32 key | u32 stat | i64 delta (x1000). At 0 HP it only knocks out.
+    Bytes pkt(5 + 16);
+    const uint16_t op = kOpVaryStatByAccInputReq, len = 16;
+    std::memcpy(pkt.data(), &op, 2);
+    pkt[2] = 0;
+    std::memcpy(pkt.data() + 3, &len, 2);
+    std::memcpy(pkt.data() + 5, &own, 4);
+    std::memcpy(pkt.data() + 9, &kStatHP, 4);
+    std::memcpy(pkt.data() + 13, &delta, 8);
+    return sniffer_inject_c2s(std::move(pkt));
 }
 
 void hits_set_react(bool on, bool lethal) {
@@ -594,7 +617,7 @@ void hits_on_event(const proto::GameEvent& ev) {
     // says "DevCheat" (pendiente-recompensas-progreso.md). Never from one
     // blow alone: it needs another blow shortly before.
     const bool lethal =
-        g_lethal && damage >= hp && g_last_applied_ms && now - g_last_applied_ms < kLethalAfterMs;
+        g_lethal && !g_duel && damage >= hp && g_last_applied_ms && now - g_last_applied_ms < kLethalAfterMs;
     damage = std::min(damage, hp - 1000);
     if (damage <= 0 && !lethal) return;
     g_last_applied_ms = now;

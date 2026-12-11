@@ -127,6 +127,21 @@ constexpr uint16_t kOpReviveLoadingStartReq = 2937;   // our own checkpoint revi
 constexpr uint16_t kOpGameLoadingStartReqOwn = 3125;
 std::atomic<uint32_t> g_own_deaths{0}, g_own_revives{0}, g_own_self_revives{0};
 std::atomic<uint32_t> g_kills_ours{0}, g_kills_theirs_here{0};  // minigames.h hunting contest
+// Fishing contest (minigames.h, 0.5.73): a kept fish = AddItemToInventoryAck 2374, body +0 u8 4,
+// +1 u32 owner, +5/+6 reason bytes 0F 0D, +20 u32 item key, +26 u64 stack (Co-op+'s 3446 capture;
+// layout unchanged on 4014 by the parser). Points: river 1, sea 2, legendary 5 (Co-op+'s table).
+constexpr uint16_t kOpAddItemToInventoryAck = 2374;
+std::atomic<uint32_t> g_fish_caught{0}, g_fish_points{0};
+std::atomic<uint32_t> g_fish_odd_log{0};
+uint32_t fish_points(uint32_t item) {
+    static constexpr uint32_t kLegend[] = {29501, 29503, 29504, 29505, 29506, 29507, 29508, 29509, 29513, 1001293};
+    static constexpr uint32_t kSea[] = {29603, 29604, 29605, 29607, 29608, 29609};
+    for (uint32_t k : kLegend) if (k == item) return 5;
+    for (uint32_t k : kSea) if (k == item) return 2;
+    if ((item >= 29800 && item <= 29899) || item == 1001241) return 1;
+    if (item >= 29500 && item <= 29899) return 1;  // a fish key not in the table: 1 (logged)
+    return 0;
+}
 constexpr uint16_t kOpVaryStatByAccInputReq = 2764;
 constexpr uint32_t kStatHP = 0x000F4240;
 
@@ -689,6 +704,25 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
             }
         }
     }
+    if (op == kOpAddItemToInventoryAck && size >= 5 + 34 && packet[5] == 4) {
+        uint32_t owner = 0, item = 0;
+        uint64_t stack = 0;
+        std::memcpy(&owner, packet + 5 + 1, 4);
+        std::memcpy(&item, packet + 5 + 20, 4);
+        std::memcpy(&stack, packet + 5 + 26, 8);
+        if (const uint32_t pts = fish_points(item); pts && stack > 0 && stack < 100) {
+            const bool caught = packet[5 + 5] == 0x0F && packet[5 + 6] == 0x0D;
+            const uint32_t own = capture_own_player_key();
+            if (caught && (!own || owner == own)) {
+                g_fish_caught += static_cast<uint32_t>(stack);
+                g_fish_points += pts * static_cast<uint32_t>(stack);
+                log::info("Capture: we caught a fish (item {}, x{}, {} point(s))", item, stack, pts);
+            } else if (g_fish_odd_log++ < 10) {
+                log::info("Capture: fish item {} x{} came with reason {:02X} {:02X} (owner 0x{:08X}): not counted as caught",
+                          item, stack, packet[5 + 5], packet[5 + 6], owner);
+            }
+        }
+    }
     if (op == kOpPrepareSequencerAck && size >= 5 + 35) {
         uint32_t stage = 0, hash = 0;
         uint64_t seq = 0;
@@ -904,6 +938,7 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
     }
 }
 
+Fish capture_fish() { return {g_fish_caught.load(), g_fish_points.load()}; }
 Kills capture_kills() { return {g_kills_ours.load(), g_kills_theirs_here.load()}; }
 OwnLife capture_own_life() { return {g_own_deaths.load(), g_own_revives.load(), g_own_self_revives.load()}; }
 

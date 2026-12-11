@@ -4,6 +4,9 @@
 // and drives the other player's character (remote_puppet.h) from theirs.
 // Lives on the network thread (run_network in mod.cpp).
 
+#include <atomic>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -56,6 +59,7 @@ public:
     void set_delay_floor(uint32_t floor_ms) { delay_.configure(floor_ms, delay_cap_); }
     void set_quick_chat(bool on) { quick_chat_ = on; }
     void set_partner_revive(bool on) { revive_on_ = on; }
+    void set_voice(class VoiceChat* v) { voice_ = v; }
     // The session's normal timeout; raised while the other player loads (peer_loading.h).
     void set_base_timeout(uint32_t ms) { peer_load_.set_base_timeout(ms); }
     // [coop] save_backup: copy the save folder at the first connection of this game session.
@@ -63,6 +67,14 @@ public:
     // The other player's name while their game loads ("" otherwise), for the overlay.
     std::string peer_loading_name() const { return peer_load_.peer_loading() ? partner_ : std::string(); }
     uint32_t playout_delay_ms() const { return delay_ms_; }
+    // Stamina (minigames.h Type::Stamina): ours from the HUD loop (0..1), theirs for the name tag (-1 = unknown).
+    void note_own_stamina(float fraction) {
+        own_stamina_pct_ = fraction >= 0.0f ? static_cast<int>(std::lround(std::min(fraction, 1.0f) * 100.0f)) : -1;
+    }
+    float partner_stamina() const {
+        const int p = partner_stamina_pct_.load();
+        return p < 0 ? -1.0f : p / 100.0f;
+    }
 
 private:
     bool accepts(proto::EventKind kind) const;
@@ -147,6 +159,7 @@ private:
     uint32_t race_pos_ms_ = 0;
     void update_race(uint32_t now_ms);
     // Revive your partner (revive.h, [coop] partner_revive).
+    class VoiceChat* voice_ = nullptr;  // push-to-talk (voice_chat.h); owned by mod.cpp
     bool revive_on_ = true;
     revive::DeadSide revive_dead_;
     revive::Reviver reviver_;
@@ -162,6 +175,25 @@ private:
     uint32_t hunt_credit_ = 0;        // kills of ours made on their enemies (they tell us)
     uint32_t kills_theirs_seen_ = 0;  // capture_kills().theirs_here already credited
     uint32_t hunt_shown_ms_ = 0, hide_shown_ms_ = 0;
+    // Kill feed and stamina (0.5.73).
+    minigames::KillFeed feed_;
+    uint32_t kills_ours_seen_ = 0;
+    bool kills_seeded_ = false;
+    uint32_t their_reported_ = 0;
+    std::atomic<int> own_stamina_pct_{-1};
+    std::atomic<int> partner_stamina_pct_{-1};
+    int stamina_sent_ = -1;
+    // Duel and fishing contest (0.5.73).
+    minigames::Duel duel_;
+    minigames::Hunt fish_;
+    uint32_t fish_shown_ms_ = 0;
+    int64_t duel_start_hp_ = 0, duel_shadow_hp_ = 0, duel_seen_hp_ = 0;  // x1000
+    void duel_begin();
+    void duel_heal();
+    void duel_finish();
+    void update_duel(uint32_t now_ms);
+    void on_duel_hit(uint8_t round, uint32_t base, uint32_t now_ms);
+    uint32_t stamina_sent_ms_ = 0;
     bool send_game(const minigames::Msg& m, uint32_t now_ms);
     std::string partner_or(const char* fallback) const;
     bool minigame_keys(uint32_t pressed, uint32_t now_ms);

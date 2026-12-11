@@ -72,13 +72,15 @@ void draw_remote_marker(ImDrawList* dl, const game::ScreenPoint& p, const HudDat
     const ImVec2 c(p.x, p.y);
     dl->AddCircleFilled(c, 7.0f, kShadow);
     dl->AddCircleFilled(c, 5.0f, kAccent);
-    const std::string name = d.peer_name.empty() ? (g_options.english ? "Player 2" : "Jugador 2") : d.peer_name;
+    std::string name = d.peer_name.empty() ? (g_options.english ? "Player 2" : "Jugador 2") : d.peer_name;
+    if (d.remote_talking) name += g_options.english ? "  (talking)" : "  (hablando)";
     const ImVec2 size = ImGui::CalcTextSize(name.c_str());
     text_shadowed(dl, ImVec2(c.x - size.x / 2, c.y - 28), IM_COL32_WHITE, name.c_str());
     if (d.remote->health_max > 0) {
         draw_bar(dl, ImVec2(c.x, c.y - 12), 70, d.remote->health / d.remote->health_max,
                  IM_COL32(90, 200, 90, 255));
     }
+    if (d.remote_stamina >= 0.0f) draw_bar(dl, ImVec2(c.x, c.y - 6), 70, d.remote_stamina, IM_COL32(230, 190, 60, 255));
     char dist[32];
     std::snprintf(dist, sizeof dist, "%.0f m", distance);
     const ImVec2 ds = ImGui::CalcTextSize(dist);
@@ -161,7 +163,7 @@ void hud_draw(float width, float height) {
     ImGui::SameLine();
     ImGui::TextDisabled("[F8]");
     const bool en = opt.english;
-    ImGui::TextDisabled(en ? "Ctrl+1..4 quick chat, Ctrl+5 ping, Ctrl+6 race, Ctrl+7 rock-paper-scissors, Ctrl+8 hunt, Ctrl+9 hide & seek" : "Ctrl+1..4 chat rapido, Ctrl+5 marcar, Ctrl+6 carrera, Ctrl+7 piedra-papel-tijera, Ctrl+8 caza, Ctrl+9 escondite");
+    ImGui::TextDisabled(en ? "Ctrl+1..4 quick chat, Ctrl+5 ping, Ctrl+6 race, Ctrl+7 rock-paper-scissors, Ctrl+8 hunt, Ctrl+9 hide & seek, Ctrl+- duel, Ctrl+= fishing" : "Ctrl+1..4 chat rapido, Ctrl+5 marcar, Ctrl+6 carrera, Ctrl+7 piedra-papel-tijera, Ctrl+8 caza, Ctrl+9 escondite, Ctrl+- duelo, Ctrl+= pesca");
     for (const auto& n : notices) {
         if (n.text.empty()) continue;
         ImGui::TextColored(n.warn ? ImVec4(1, 0.7f, 0.25f, 1) : ImVec4(0.45f, 0.85f, 0.55f, 1), "%s", n.text.c_str());

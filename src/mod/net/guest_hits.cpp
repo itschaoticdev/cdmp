@@ -55,6 +55,12 @@ constexpr uint32_t kArrowProjectile = 0xF653A168;
 constexpr float kArrowLead = 1.5f, kArrowHeight = 1.2f;
 std::atomic<bool> g_finish_arrow{true};
 std::atomic<float> g_hp_scale{1.0f};
+// Duel (minigames.h): the game never lists the other player's copy as a target of our blows
+// (a friendly actor here), so our blows near it count (Co-op+'s idea): one per 350 ms, only
+// attacks known to hurt. g_mutex.
+std::atomic<bool> g_duel_on{false};
+std::deque<int32_t> g_duel_out;  // base HP x1000 of each blow
+uint64_t g_duel_last_ms = 0;
 // Enemies the other player's blow was applied to lately (own lock, taken alone): a kill of one
 // of them is theirs (the game names our player as the killer: their blows go in as ours).
 std::mutex g_partner_blow_mutex;
@@ -85,6 +91,7 @@ constexpr double kDefaultBase = 13.0;  // median base of the table (pieza4-captu
 // - HP per blow: about twice the strongest measured base (56 HP) x the
 //   highest defence factor seen; their base (their gear) above it is cut;
 constexpr double kMaxHitHp = 120.0;
+constexpr float kDuelReachM = 3.5f;  // duel: our blow counts when the other player's copy is this close (flat)
 // - their copy must be by the enemy: melee 15 m (8 m reach + both copies'
 //   playout lag, ~0.6 s at a sprint), arrows (accessor type 1) 80 m; plus
 //   twice the test offset [coop] offset_m (their copy is offset here, and the
@@ -530,6 +537,19 @@ void guest_hits_on_gear_change() {
 void guest_hits_set_finish_arrow(bool on) { g_finish_arrow = on; }
 void guest_hits_set_hp_scale(float k) { g_hp_scale = coop_scaling::clamp_scale(k); }
 
+void guest_hits_set_duel(bool on) {
+    g_duel_on = on;
+    std::lock_guard lock(g_mutex);
+    g_duel_out.clear();
+}
+
+std::vector<int32_t> guest_hits_take_duel_blows() {
+    std::lock_guard lock(g_mutex);
+    std::vector<int32_t> out(g_duel_out.begin(), g_duel_out.end());
+    g_duel_out.clear();
+    return out;
+}
+
 bool guest_hits_partner_blow_recent(uint32_t enemy) {
     std::lock_guard lock(g_partner_blow_mutex);
     const auto b = g_partner_blow.find(enemy);
@@ -564,9 +584,29 @@ void guest_hits_observe_c2s(const uint8_t* packet, size_t size) {
         log::info("Piece 4: our blow DoFrameEventReq {} B, entry {} B: last entry key 0x{:08X} ({}), {} target(s) found",
                   n, kTargetEntry, last, keys::is_actor_key(last) ? "an actor key" : "NOT an actor key", targets.size());
     }
+    static std::atomic<int> s_copy_target{0};
+    for (uint32_t t : targets) {
+        if (t == kPuppetPlayer && s_copy_target.fetch_add(1) < 3) {
+            log::info("Duel: the game lists the other player's copy as a target of our blow (attack {})", act_text(act));
+        }
+    }
+    std::optional<proto::Vec3> duel_at, duel_them;
+    if (g_duel_on.load(std::memory_order_relaxed)) {
+        duel_at = game::actor_world_position(own);
+        duel_them = puppet_position();
+    }
     std::lock_guard lock(g_mutex);
     g_pending.push_back({act, targets, now_ms()});
     while (g_pending.size() > 32) g_pending.pop_front();
+    if (duel_at && duel_them && now_ms() - g_duel_last_ms >= 350) {
+        const float dx = duel_at->x - duel_them->x, dy = duel_at->y - duel_them->y, dz = duel_at->z - duel_them->z;
+        double base = learnt_base_locked(act);
+        if (base <= 0) base = seed_base(act);
+        if (base > 0 && std::fabs(dy) < 2.0f && dx * dx + dz * dz <= kDuelReachM * kDuelReachM && g_duel_out.size() < 16) {
+            g_duel_last_ms = now_ms();
+            g_duel_out.push_back(static_cast<int32_t>(std::lround(std::min(base, kMaxHitHp) * 1000)));
+        }
+    }
     for (uint32_t target : targets) {
         if (!g_enabled || !is_enemy_copy_key(target)) continue;
         // A copy of the other player's enemy: tell them. Our own base for this

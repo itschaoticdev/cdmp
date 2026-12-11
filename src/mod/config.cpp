@@ -228,6 +228,10 @@ Config load_config(const std::wstring& ini_path) {
     c.coop_map_pin = read_uint(ini_path, L"coop", L"map_pin", 1) != 0;
     c.coop_quick_chat = read_uint(ini_path, L"coop", L"quick_chat", 1) != 0;
     c.coop_partner_revive = read_uint(ini_path, L"coop", L"partner_revive", 1) != 0;
+    c.voice_enabled = read_uint(ini_path, L"voice", L"enabled", 1) != 0;
+    c.voice_ptt_key = static_cast<int>(read_uint(ini_path, L"voice", L"ptt_key", 0x05));
+    if (c.voice_ptt_key <= 0 || c.voice_ptt_key > 0xFE) c.voice_ptt_key = 0x05;
+    c.voice_volume = read_float(ini_path, L"voice", L"volume", 1.0f, 0.0f, 2.0f);
     c.coop_no_menu_pause = read_uint(ini_path, L"coop", L"no_menu_pause", 1) != 0;
     c.coop_enemies_target_copy = read_uint(ini_path, L"coop", L"enemies_target_copy", 0) != 0;
     c.coop_guest_hits = read_uint(ini_path, L"coop", L"guest_hits", 0) != 0;

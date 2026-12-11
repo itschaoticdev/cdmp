@@ -38,6 +38,11 @@ void hits_set_enabled(bool on);
 void hits_set_react(bool on, bool lethal);
 // Our player's HP x1000 from its last VaryHPAck (-1 unknown).
 int64_t hits_own_hp();
+// Duels (minigames.h): our max HP (x1000, 0 = unknown), a change of our own HP through the generic
+// stat path (x1000; never kills), and the duel flag (enemy blows are never lethal during one).
+int64_t hits_own_hp_max();
+bool hits_vary_own_hp(int64_t delta);
+void hits_set_duel(bool on);
 // cdmp_learnt.txt (learnt_store.cpp): what the enemies' attacks do to us.
 // Learnt whether or not co-op hits are on, so playing alone counts too.
 void hits_learnt_get(LearntCombat& out);

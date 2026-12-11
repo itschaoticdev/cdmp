@@ -20,6 +20,7 @@
 #include "mod/net/enemy_relay.h"
 #include "mod/net/loot_twin.h"
 #include "mod/net/menu_pause.h"
+#include "mod/net/voice_chat.h"
 #include "mod/net/guest_hits.h"
 #include "mod/net/local_capture.h"
 #include "mod/net/native_suppress.h"
@@ -379,6 +380,8 @@ void CoopLink::update_quick_chat(bool connected, uint32_t now_ms) {
             if (GetAsyncKeyState('1' + i) & 0x8000) down |= 1u << i;
         }
         if (GetAsyncKeyState('0') & 0x8000) down |= 1u << 9;
+        if (GetAsyncKeyState(VK_OEM_MINUS) & 0x8000) down |= 1u << 10;  // Ctrl+- duel
+        if (GetAsyncKeyState(VK_OEM_PLUS) & 0x8000) down |= 1u << 11;   // Ctrl+= fishing contest
     }
     const uint32_t pressed = down & ~chat_keys_down_;
     chat_keys_down_ = down;
@@ -484,8 +487,41 @@ bool CoopLink::minigame_keys(uint32_t pressed, uint32_t now_ms) {
         log::info("Co-op: game: we started hide and seek (we seek)");
         return true;
     }
+    if (pressed & 0x400) {  // Ctrl+-: duel
+        if (duel_.on()) {
+            render::hud_notice(render::NoticeSlot::Chat, "A duel is already on (Ctrl+0 calls it off)", true, 4000, true);
+            return true;
+        }
+        duel_.start(seq, now_ms);
+        duel_begin();
+        send_game({Type::DuelStart, 0, seq, 0, 0.0f}, now_ms);
+        render::hud_notice(render::NoticeSlot::Chat,
+                           std::format("Duel with {}! Best of 3, nobody dies. Round 1 in 3...", who), false, 4000, true);
+        log::info("Co-op: game: we started a duel");
+        return true;
+    }
+    if (pressed & 0x800) {  // Ctrl+=: fishing contest
+        if (fish_.on) {
+            render::hud_notice(render::NoticeSlot::Chat, "A fishing contest is already on (Ctrl+0 calls it off)", true,
+                               4000, true);
+            return true;
+        }
+        fish_.start(seq, now_ms, minigames::kFishSeconds, capture_fish().points);
+        fish_shown_ms_ = now_ms;
+        send_game({Type::FishStart, 0, seq, minigames::kFishSeconds, 0.0f}, now_ms);
+        render::hud_notice(render::NoticeSlot::Chat,
+                           "Fishing contest: 6 minutes, keep your fish! River 1, sea 2, legendary 5 points. GO!", false,
+                           6000, true);
+        log::info("Co-op: game: we started a fishing contest");
+        return true;
+    }
     if (pressed & 0x200) {  // Ctrl+0
-        const uint32_t s = hide_.on ? hide_.seq : hunt_.on ? hunt_.seq : 0;
+        if (duel_.on()) {
+            send_game({Type::Cancel, 0, duel_.seq, 0, 0.0f}, now_ms);
+            end_minigame(duel_.seq, "You called the duel off");
+            return true;
+        }
+        const uint32_t s = hide_.on ? hide_.seq : hunt_.on ? hunt_.seq : fish_.on ? fish_.seq : 0;
         if (!s) return true;
         send_game({Type::Cancel, 0, s, 0, 0.0f}, now_ms);
         end_minigame(s, "You called the game off");
@@ -494,10 +530,34 @@ bool CoopLink::minigame_keys(uint32_t pressed, uint32_t now_ms) {
     return false;
 }
 
+void CoopLink::duel_begin() {
+    hits_set_duel(true);
+    guest_hits_set_duel(false);  // blows count from "Fight!"
+}
+
+void CoopLink::duel_heal() {
+    // Back to the round's starting HP (the generic stat path; never past max).
+    if (duel_start_hp_ > 0) {
+        const int64_t now_hp = std::min(duel_shadow_hp_, hits_own_hp() > 0 ? hits_own_hp() : duel_shadow_hp_);
+        if (duel_start_hp_ > now_hp) hits_vary_own_hp(duel_start_hp_ - now_hp);
+    }
+    duel_shadow_hp_ = duel_start_hp_;
+}
+
+void CoopLink::duel_finish() {
+    if (duel_.phase == minigames::Duel::Phase::Fight) duel_heal();
+    duel_.phase = minigames::Duel::Phase::Off;
+    guest_hits_set_duel(false);
+    hits_set_duel(false);
+    duel_start_hp_ = 0;
+}
+
 void CoopLink::end_minigame(uint32_t seq, const std::string& line) {
     bool ended = false;
     if (hide_.on && hide_.seq == seq) hide_.on = false, ended = true;
     if (hunt_.on && hunt_.seq == seq) hunt_.on = false, ended = true;
+    if (fish_.on && fish_.seq == seq) fish_.on = false, ended = true;
+    if (duel_.on() && duel_.seq == seq) duel_finish(), ended = true;
     if (!ended) return;
     puppet_marks_set_hidden(false);
     render::hud_notice(render::NoticeSlot::Chat, line, false, 6000, true);
@@ -510,10 +570,23 @@ void CoopLink::update_minigames(bool connected, uint32_t now_ms) {
         rps_.open = false;
         hunt_.on = false;
         hide_.on = false;
+        fish_.on = false;
+        if (duel_.on()) duel_finish();
         puppet_marks_set_hidden(false);
+        partner_stamina_pct_ = -1;
+        their_reported_ = 0;
+        stamina_sent_ = -1;
         return;
     }
     const std::string who = partner_or("The other player");
+    // Stamina for their name tag.
+    if (const int pct = own_stamina_pct_.load();
+        pct >= 0 && minigames::stamina_worth_sending(stamina_sent_, pct, now_ms - stamina_sent_ms_)) {
+        if (send_game({Type::Stamina, static_cast<uint8_t>(pct), 1, 0, 0.0f}, now_ms)) {
+            stamina_sent_ = pct;
+            stamina_sent_ms_ = now_ms;
+        }
+    }
     if (rps_.timed_out(now_ms)) {
         render::hud_notice(render::NoticeSlot::Chat, "Rock-paper-scissors: time's up, no result", true, 4000, true);
     }
@@ -527,9 +600,26 @@ void CoopLink::update_minigames(bool connected, uint32_t now_ms) {
     }
     // Hunting contest: our kills (theirs on our enemies are sent to them as theirs).
     const auto kills = capture_kills();
+    // Kill feed: ours go to them (their total); theirs made in our world we see here.
+    if (!kills_seeded_) {
+        kills_seeded_ = true;
+        kills_ours_seen_ = kills.ours;
+        kills_theirs_seen_ = kills.theirs_here;
+    }
+    if (kills.ours != kills_ours_seen_) {
+        kills_ours_seen_ = kills.ours;
+        send_game({Type::Kill, 0, 1, kills.ours, 0.0f}, now_ms);
+    }
+    if (const uint32_t n = feed_.take(now_ms); n && !hunt_.on) {
+        render::hud_notice(render::NoticeSlot::Chat,
+                           std::format("{} got {} ({} this session)", who, n == 1 ? std::string("a kill") : std::format("{} kills", n),
+                                       feed_.total),
+                           false, 3000, false);
+    }
     if (kills.theirs_here != kills_theirs_seen_) {
         const uint32_t credit = kills.theirs_here - kills_theirs_seen_;
         kills_theirs_seen_ = kills.theirs_here;
+        feed_.add(credit);
         if (hunt_.on && hunt_.seconds_left(now_ms) > 0) {
             send_game({Type::HuntScore, 1, hunt_.seq, credit, 0.0f}, now_ms);  // a = 1: credit for them
         }
@@ -555,6 +645,30 @@ void CoopLink::update_minigames(bool connected, uint32_t now_ms) {
             render::hud_notice(render::NoticeSlot::Chat, line, false, 10000, true);
             log::info("Co-op: game: {}", line);
             hunt_credit_ = 0;
+        }
+    }
+    update_duel(now_ms);
+    // Fishing contest (a Hunt over fish points).
+    if (fish_.on) {
+        if (fish_.on_kills(capture_fish().points, now_ms)) {
+            send_game({Type::FishScore, 0, fish_.seq, fish_.mine, 0.0f}, now_ms);
+            render::hud_notice(render::NoticeSlot::Chat,
+                               std::format("Fish! You {} - {} {}  ({} s left)", fish_.mine, fish_.theirs, who,
+                                           fish_.seconds_left(now_ms)),
+                               false, 4000, true);
+        } else if (fish_.seconds_left(now_ms) > 0 && now_ms - fish_shown_ms_ >= 60000) {
+            fish_shown_ms_ = now_ms;
+            render::hud_notice(render::NoticeSlot::Chat,
+                               std::format("Fishing: you {} - {} {} points  ({} s left)", fish_.mine, fish_.theirs,
+                                           who, fish_.seconds_left(now_ms)),
+                               false, 4000, true);
+        }
+        if (const auto r = fish_.result(now_ms)) {
+            const std::string line = std::format("Fishing contest over: you {} - {} {} points. {}", fish_.mine,
+                                                 fish_.theirs, who,
+                                                 *r > 0 ? "YOU WIN!" : *r < 0 ? who + " wins" : "A tie");
+            render::hud_notice(render::NoticeSlot::Chat, line, false, 10000, true);
+            log::info("Co-op: game: {}", line);
         }
     }
     // Hide and seek.
@@ -607,6 +721,61 @@ void CoopLink::update_minigames(bool connected, uint32_t now_ms) {
                            *h ? std::format("{}! ({} s left)", h, left)
                               : std::format("{:.0f} m away ({} s left)", distance, left),
                            false, 4000, true);
+    }
+}
+
+void CoopLink::update_duel(uint32_t now_ms) {
+    using minigames::Type;
+    if (!duel_.on()) return;
+    const std::string who = partner_or("The other player");
+    const auto step = duel_.tick(now_ms);
+    if (step == minigames::Duel::Step::Go) {
+        duel_start_hp_ = hits_own_hp();
+        duel_shadow_hp_ = duel_start_hp_;
+        duel_seen_hp_ = duel_start_hp_;
+        guest_hits_set_duel(true);
+        render::hud_notice(render::NoticeSlot::Chat, std::format("Round {}: FIGHT!", duel_.round), false, 2500, true);
+    } else if (step == minigames::Duel::Step::NextRound) {
+        render::hud_notice(render::NoticeSlot::Chat,
+                           std::format("Round {} in 3...  (you {} - {} {})", duel_.round, duel_.mine, duel_.theirs, who),
+                           false, 3000, true);
+    } else if (step == minigames::Duel::Step::Over) {
+        const bool won = duel_.mine > duel_.theirs;
+        const std::string line = std::format("Duel over: you {} - {} {}. {}", duel_.mine, duel_.theirs, who,
+                                             won ? "YOU WIN!" : who + " wins");
+        duel_finish();
+        render::hud_notice(render::NoticeSlot::Chat, line, false, 10000, true);
+        log::info("Co-op: game: {}", line);
+        return;
+    }
+    if (duel_.phase != minigames::Duel::Phase::Fight) return;
+    // The server's HP when it changes (enemies, regen, our applied blows): the shadow follows it.
+    if (const int64_t hp = hits_own_hp(); hp > 0 && hp != duel_seen_hp_) {
+        duel_seen_hp_ = hp;
+        duel_shadow_hp_ = hp;
+    }
+    for (const int32_t base : guest_hits_take_duel_blows()) {
+        send_game({Type::DuelHit, duel_.round, duel_.seq, static_cast<uint32_t>(base), 0.0f}, now_ms);
+    }
+}
+
+void CoopLink::on_duel_hit(uint8_t round, uint32_t base, uint32_t now_ms) {
+    using minigames::Type;
+    if (duel_.phase != minigames::Duel::Phase::Fight || round != duel_.round) return;
+    const int64_t max = hits_own_hp_max();
+    const int64_t dmg = minigames::duel_damage(base, max, duel_shadow_hp_);
+    if (dmg > 0 && hits_vary_own_hp(-dmg)) duel_shadow_hp_ -= dmg;
+    if (minigames::duel_down(max, duel_shadow_hp_)) {
+        const std::string who = partner_or("The other player");
+        send_game({Type::DuelLost, duel_.round, duel_.seq, 0, 0.0f}, now_ms);
+        duel_heal();
+        duel_.lost(duel_.round, now_ms);
+        guest_hits_set_duel(false);
+        render::hud_notice(render::NoticeSlot::Chat,
+                           std::format("{} wins round {}  (you {} - {} {})", who, duel_.round, duel_.mine,
+                                       duel_.theirs, who),
+                           true, 4000, true);
+        log::info("Co-op: game: duel round {} lost", duel_.round);
     }
 }
 
@@ -666,6 +835,53 @@ void CoopLink::on_game(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
             return;
         case Type::Cancel:
             end_minigame(m->seq, who + " called the game off");
+            return;
+        case Type::Kill:
+            if (m->n > their_reported_) feed_.add(m->n - their_reported_);
+            their_reported_ = m->n;
+            return;
+        case Type::Stamina:
+            partner_stamina_pct_ = m->a;
+            return;
+        case Type::DuelStart:
+            if (duel_.on() && duel_.seq >= m->seq) return;
+            if (duel_.on()) duel_finish();
+            duel_.start(m->seq, now_ms);
+            duel_begin();
+            render::hud_notice(render::NoticeSlot::Chat,
+                               std::format("{} challenges you to a duel! Best of 3, nobody dies. Round 1 in 3...", who),
+                               false, 4000, true);
+            log::info("Co-op: game: '{}' started a duel", who);
+            return;
+        case Type::DuelHit:
+            if (duel_.on() && duel_.seq == m->seq) on_duel_hit(m->a, m->n, now_ms);
+            return;
+        case Type::DuelLost:
+            if (duel_.on() && duel_.seq == m->seq && duel_.they_lost(m->a, now_ms)) {
+                duel_heal();
+                guest_hits_set_duel(false);
+                render::hud_notice(render::NoticeSlot::Chat,
+                                   std::format("You win round {}!  (you {} - {} {})", m->a, duel_.mine, duel_.theirs, who),
+                                   false, 4000, true);
+            }
+            return;
+        case Type::FishStart:
+            if (fish_.on && fish_.seq >= m->seq) return;
+            fish_.start(m->seq, now_ms, m->n, capture_fish().points);
+            fish_shown_ms_ = now_ms;
+            render::hud_notice(render::NoticeSlot::Chat,
+                               std::format("{} started a fishing contest: {} minutes, keep your fish! River 1, sea 2, "
+                                           "legendary 5 points. GO!",
+                                           who, m->n / 60),
+                               false, 6000, true);
+            return;
+        case Type::FishScore:
+            if (fish_.on && fish_.seq == m->seq && m->n > fish_.theirs) {
+                fish_.their_score(m->seq, m->n);
+                render::hud_notice(render::NoticeSlot::Chat,
+                                   std::format("{} caught a fish! You {} - {} {}", who, fish_.mine, fish_.theirs, who),
+                                   false, 4000, true);
+            }
             return;
     }
 }
@@ -1049,6 +1265,10 @@ bool CoopLink::accepts(proto::RelKind kind) const {
 }
 
 void CoopLink::on_event(const proto::GameEvent& ev, uint32_t now_ms) {
+    if (ev.kind == proto::EventKind::Voice) {  // both roles talk
+        if (voice_) voice_->on_packet(ev.payload, now_ms);
+        return;
+    }
     if (!accepts(ev.kind)) {
         if (refused_by_role_++ % 500 == 0) {
             log::warn("Co-op: the other player sent something only the other role sends (kind {}); ignored "

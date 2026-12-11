@@ -1478,6 +1478,8 @@ int main() {
     test_coop_scaling();
     test_revive();
     test_minigames();
+    test_minigames_feed();
+    test_minigames_duel();
     test_layout_camera_search();
     test_live_scrub();
     test_live_clean_and_json();
