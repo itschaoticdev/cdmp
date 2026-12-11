@@ -46,8 +46,10 @@ constexpr uint8_t kSetCurrentTargetHead[] = {0x48, 0x8B, 0xC4, 0x4C, 0x89, 0x48,
 // (copia-objetivo-sin-ataques.md section 7). The entry is a 5-byte jmp into .xtls.
 // 1.0.0.3999 (12-10): not found yet (110 near-identical AICondition vtables, no RTTI, its vf1 a stub into
 // protected code): 0 = the head check fails and the aggro hook stays off ("NOT recognised"). 3850: 0x2618070.
-constexpr uintptr_t kCheckAIBattleType = 0;  // vf1 of the RTTI class (2976 0x22E0A30)
-constexpr uint8_t kCheckAIBattleTypeHead[] = {0xE9, 0x5B, 0x02, 0x10, 0x0B};
+// 0.5.64: back on for game 1.0.0.3999 (no RTTI). Found by the class's vtable: slot 2 = "mov eax, 0x1F1; ret"
+// (its class id), slot 1 = this jmp (tools/port/port_thunk_slot.py from 3850 0x2618070).
+constexpr uintptr_t kCheckAIBattleType = 0x2635660;  // vtable slot 1 thunk (AICondition_CheckAIBattleType, vtable 0x5E90D48)
+constexpr uint8_t kCheckAIBattleTypeHead[] = {0xE9, 0x3B, 0xAC, 0x90, 0x0A};
 
 SafetyHookInline g_is_targetable;
 SafetyHookInline g_battle_type;
