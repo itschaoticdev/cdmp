@@ -226,6 +226,7 @@ Config load_config(const std::wstring& ini_path) {
     c.coop_ride_follow = read_uint(ini_path, L"coop", L"ride_follow", 1) != 0;
     c.coop_damage = read_uint(ini_path, L"coop", L"damage", 0) != 0;
     c.coop_map_pin = read_uint(ini_path, L"coop", L"map_pin", 1) != 0;
+    c.coop_quick_chat = read_uint(ini_path, L"coop", L"quick_chat", 1) != 0;
     c.coop_enemies_target_copy = read_uint(ini_path, L"coop", L"enemies_target_copy", 0) != 0;
     c.coop_guest_hits = read_uint(ini_path, L"coop", L"guest_hits", 0) != 0;
     c.coop_guest_hit_stagger = read_uint(ini_path, L"coop", L"guest_hit_stagger", 0) != 0;

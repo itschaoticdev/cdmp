@@ -51,6 +51,7 @@ public:
     // Phase 1 (docs/PHASE1_ROBUST.md). The playout delay adapts between
     // floor_ms and the constructor's delay_ms (playout_delay.h).
     void set_delay_floor(uint32_t floor_ms) { delay_.configure(floor_ms, delay_cap_); }
+    void set_quick_chat(bool on) { quick_chat_ = on; }
     // The session's normal timeout; raised while the other player loads (peer_loading.h).
     void set_base_timeout(uint32_t ms) { peer_load_.set_base_timeout(ms); }
     // [coop] save_backup: copy the save folder at the first connection of this game session.
@@ -124,6 +125,15 @@ private:
     uint32_t ordered_out_ = 0;
     uint32_t ordered_in_ = 0;
     std::map<uint32_t, std::pair<proto::RelKind, std::vector<uint8_t>>> ordered_held_;
+
+    // Quick chat and pings (quick_chat.h, 0.5.69).
+    void update_quick_chat(bool connected, uint32_t now_ms);
+    void on_chat(const std::vector<uint8_t>& bytes, uint32_t now_ms);
+    bool quick_chat_ = true;
+    uint32_t chat_keys_down_ = 0;   // bit per hotkey, for edges
+    uint32_t chat_sent_ms_ = 0;     // last send (no flood: 1 per 750 ms)
+    uint32_t ping_owner_ = 0;       // our player key the ping pin hangs on (0 = none shown)
+    uint32_t ping_ms_ = 0;
 
     // The other player as a pin on our map (puppet_map_pin).
     bool map_pin_;

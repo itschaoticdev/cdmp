@@ -1,5 +1,7 @@
 #include "mod/net/coop.h"
 
+#include <windows.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -9,6 +11,9 @@
 #include <vector>
 
 #include "common/equip_state.h"
+#include "common/quick_chat.h"
+#include "mod/game/actor_lookup.h"
+#include "mod/render/hud.h"
 #include "mod/game/offsets.h"
 #include "mod/log.h"
 #include "mod/save_backup_task.h"
@@ -159,6 +164,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     if (!connected) partner_.clear();
     delay_ms_ = delay_.update(now_ms);
     update_map_pin(connected, now_ms);
+    update_quick_chat(connected, now_ms);
 
     // Our own events go out first: the enemy work below can take 100+ ms with
     // many copies, and everything collected before it waited that long (the
@@ -340,6 +346,75 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
         }
         remote_spawn_.reset();
     }
+}
+
+namespace {
+bool game_window_in_front() {
+    HWND fg = GetForegroundWindow();
+    DWORD pid = 0;
+    if (fg) GetWindowThreadProcessId(fg, &pid);
+    return pid == GetCurrentProcessId();
+}
+constexpr uint32_t kPingShowMs = 60000;
+}  // namespace
+
+void CoopLink::update_quick_chat(bool connected, uint32_t now_ms) {
+    if (ping_owner_ && (now_ms - ping_ms_ > kPingShowMs || !connected)) {
+        puppet_ping_pin(ping_owner_, std::nullopt);
+        ping_owner_ = 0;
+    }
+    if (!quick_chat_) return;
+    // Ctrl+1..4 = kMessages, Ctrl+5 = ping our spot. Edges only; only while the game is in front
+    // (GetAsyncKeyState sees keys pressed in any window).
+    uint32_t down = 0;
+    if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) && game_window_in_front()) {
+        for (int i = 0; i < 5; ++i) {
+            if (GetAsyncKeyState('1' + i) & 0x8000) down |= 1u << i;
+        }
+    }
+    const uint32_t pressed = down & ~chat_keys_down_;
+    chat_keys_down_ = down;
+    if (!pressed || !connected || now_ms - chat_sent_ms_ < 750) return;
+    quick_chat::Msg m;
+    std::string mine;
+    if (pressed & 0x10) {
+        const uint32_t own = capture_own_player_key();
+        const auto at = own ? game::actor_world_position(own) : std::nullopt;
+        if (!at) return;
+        m.kind = quick_chat::Kind::Ping;
+        m.pos = *at;
+        mine = "You pinged your spot on " + (partner_.empty() ? std::string("their") : partner_ + "'s") + " map";
+    } else {
+        for (uint8_t i = 0; i < quick_chat::kMessageCount; ++i) {
+            if (pressed & (1u << i)) { m.id = i; break; }
+        }
+        mine = std::string("You: ") + quick_chat::kMessages[m.id];
+    }
+    if (!session_.send_reliable(proto::RelKind::Chat, quick_chat::encode(m), now_ms)) return;
+    chat_sent_ms_ = now_ms;
+    render::hud_notice(render::NoticeSlot::Chat, mine, false, 6000, true);
+    log::info("Co-op: quick chat sent: {}", mine);
+}
+
+void CoopLink::on_chat(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
+    const auto m = quick_chat::decode(bytes);
+    if (!m) return;
+    const std::string who = partner_.empty() ? std::string("Other player") : partner_;
+    if (m->kind == quick_chat::Kind::Ping) {
+        const uint32_t own = capture_own_player_key();
+        if (own) {
+            if (ping_owner_ && ping_owner_ != own) puppet_ping_pin(ping_owner_, std::nullopt);
+            puppet_ping_pin(own, m->pos);
+            ping_owner_ = own;
+            ping_ms_ = now_ms;
+        }
+        render::hud_notice(render::NoticeSlot::Chat, who + " pinged a spot: look at your map", false, 8000, true);
+        log::info("Co-op: '{}' pinged ({:.0f}, {:.0f})", who, m->pos.x, m->pos.z);
+        return;
+    }
+    const std::string line = who + ": " + quick_chat::kMessages[m->id];
+    render::hud_notice(render::NoticeSlot::Chat, line, false, 8000, true);
+    log::info("Co-op: quick chat from '{}': {}", who, quick_chat::kMessages[m->id]);
 }
 
 void CoopLink::update_map_pin(bool connected, uint32_t now_ms) {
@@ -640,6 +715,8 @@ void CoopLink::on_reliable(const ReliableChannel::Message& msg, uint32_t now_ms)
         enemy_on_state(msg.bytes, delay_ms_);
     } else if (msg.kind == proto::RelKind::EnemyZone) {
         on_enemy_zone(msg.bytes, now_ms);
+    } else if (msg.kind == proto::RelKind::Chat) {
+        on_chat(msg.bytes, now_ms);
     } else if (msg.kind == proto::RelKind::Loading) {
         const auto loading = PeerLoadWatch::decode(msg.bytes);
         if (!loading) return;

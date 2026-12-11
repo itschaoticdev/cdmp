@@ -99,6 +99,7 @@ struct Config {
     bool coop_damage = false;
     // The other player as a pin on the world map and minimap.
     bool coop_map_pin = true;
+    bool coop_quick_chat = true;  // [coop] quick_chat: Ctrl+1..4 messages, Ctrl+5 ping (0.5.69)
     uint8_t coop_map_pin_shape = 4;    // 0-13 (the game's default pin: 4)
     uint8_t coop_map_pin_colour = 14;  // 0-14 (the game's default pin: 14)
     // The other player's icon on the minimap: offset in the game's icon

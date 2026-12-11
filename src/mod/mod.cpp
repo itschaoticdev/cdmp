@@ -513,6 +513,7 @@ void run_network(const Config& cfg, LocalSource& local) {
         // A real other player (Steam or relay): each side only takes what the other role sends.
         coop->set_strict_roles(steam != nullptr || relay != nullptr);
         coop->set_delay_floor(cfg.coop_delay_floor_ms);
+        coop->set_quick_chat(cfg.coop_quick_chat);
         coop->set_base_timeout(base_timeout);
         coop->set_save_backup(cfg.coop_save_backup);
     }

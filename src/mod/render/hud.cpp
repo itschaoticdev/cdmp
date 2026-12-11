@@ -31,6 +31,7 @@ struct Notice {
     std::string text;
     bool warn = false;
     ULONGLONG since = 0;  // GetTickCount64 when set
+    unsigned banner_ms = kNoticeBannerMs;
 };
 Notice g_notices[kNoticeSlots];
 
@@ -42,8 +43,9 @@ void draw_notice_banners(const Notice (&notices)[kNoticeSlots], float width) {
     const ULONGLONG now = GetTickCount64();
     float y = 14;
     for (const auto& n : notices) {
-        if (n.text.empty() || now - n.since > kNoticeBannerMs) continue;
-        const std::string line = "CDMP: " + n.text;
+        if (n.text.empty() || now - n.since > n.banner_ms) continue;
+        const bool chat = &n == &notices[static_cast<int>(NoticeSlot::Chat)];
+        const std::string line = chat ? n.text : "CDMP: " + n.text;
         const ImVec2 size = ImGui::CalcTextSize(line.c_str());
         const ImVec2 a((width - size.x) / 2 - 12, y), b((width + size.x) / 2 + 12, y + size.y + 10);
         dl->AddRectFilled(a, b, IM_COL32(15, 15, 15, 215), 4.0f);
@@ -95,13 +97,14 @@ void hud_update(HudData data) {
     g_data = std::move(data);
 }
 
-void hud_notice(NoticeSlot slot, std::string text, bool warn) {
+void hud_notice(NoticeSlot slot, std::string text, bool warn, unsigned banner_ms, bool force_banner) {
     std::lock_guard lock(g_mutex);
     auto& n = g_notices[static_cast<int>(slot)];
-    if (n.text == text && n.warn == warn) return;  // same message: keep its banner time
+    if (!force_banner && n.text == text && n.warn == warn) return;  // same message: keep its banner time
     n.text = std::move(text);
     n.warn = warn;
     n.since = GetTickCount64();
+    n.banner_ms = banner_ms;
 }
 
 void hud_draw(float width, float height) {
@@ -158,6 +161,7 @@ void hud_draw(float width, float height) {
     ImGui::SameLine();
     ImGui::TextDisabled("[F8]");
     const bool en = opt.english;
+    ImGui::TextDisabled(en ? "Ctrl+1..4 quick chat, Ctrl+5 ping your spot" : "Ctrl+1..4 chat rapido, Ctrl+5 marcar tu sitio");
     for (const auto& n : notices) {
         if (n.text.empty()) continue;
         ImGui::TextColored(n.warn ? ImVec4(1, 0.7f, 0.25f, 1) : ImVec4(0.45f, 0.85f, 0.55f, 1), "%s", n.text.c_str());
