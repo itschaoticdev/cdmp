@@ -30,6 +30,8 @@
 #include "common/move_parent.h"
 #include "common/jump_confirm.h"
 #include "common/quick_chat.h"
+#include "common/coop_scaling.h"
+#include "common/revive.h"
 #include "common/learnt_file.h"
 #include "common/live_log_format.h"
 #include "common/math3d.h"
@@ -1416,6 +1418,8 @@ void test_enemy_zone_machine() {
 #include "move_parent_tests.inc"
 #include "jump_confirm_tests.inc"
 #include "quick_chat_tests.inc"
+#include "coop_scaling_tests.inc"
+#include "revive_tests.inc"
 #include "character_no_tests.inc"
 #include "copy_place_tests.inc"
 #include "live_log_tests.inc"
@@ -1469,6 +1473,8 @@ int main() {
     test_move_parent();
     test_jump_confirm();
     test_quick_chat();
+    test_coop_scaling();
+    test_revive();
     test_layout_camera_search();
     test_live_scrub();
     test_live_clean_and_json();

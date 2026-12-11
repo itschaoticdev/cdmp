@@ -29,6 +29,7 @@
 #include "mod/game/player_reader.h"
 #include "mod/game/safe_memory.h"
 #include "mod/log.h"
+#include "mod/net/menu_pause.h"
 #include "mod/net/coop.h"
 #include "mod/net/aggro_test.h"
 #include "mod/net/attack_probe.h"
@@ -514,6 +515,7 @@ void run_network(const Config& cfg, LocalSource& local) {
         coop->set_strict_roles(steam != nullptr || relay != nullptr);
         coop->set_delay_floor(cfg.coop_delay_floor_ms);
         coop->set_quick_chat(cfg.coop_quick_chat);
+        coop->set_partner_revive(cfg.coop_partner_revive);
         coop->set_base_timeout(base_timeout);
         coop->set_save_backup(cfg.coop_save_backup);
     }
@@ -1228,6 +1230,8 @@ DWORD WINAPI worker(LPVOID) {
         if (in_game && cfg.coop_enabled) {
             net::enemy_set_auto(cfg.coop_enemy_auto && !cfg.coop_suppress_lab);
             net::guest_hits_set_finish_arrow(cfg.coop_finish_arrow);
+            net::guest_hits_set_hp_scale(cfg.coop_enemy_hp_scale);
+            if (cfg.coop_no_menu_pause) net::menu_pause_install();
             net::puppet_set_rope_lookup(cfg.dev_rope_piece_lookup);
             net::loot_set_enabled(cfg.coop_guest_loot && !cfg.net_role_host);
             net::puppet_minimap_set_enemy_offset(cfg.coop_enemy_minimap_icon);

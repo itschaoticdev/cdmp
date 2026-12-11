@@ -105,8 +105,10 @@ enum class RelKind : uint8_t {
     Loading = 9,
     // quick_chat.h: a ready-made message or a map ping (0.5.69). Older builds drop it.
     Chat = 10,
+    // revive.h: Down / Revive / Up for reviving the other player (0.5.70). Older builds drop it.
+    Revive = 11,
 };
-inline constexpr uint8_t kMaxRelKind = 10;  // newer kinds are acknowledged and dropped
+inline constexpr uint8_t kMaxRelKind = 11;  // newer kinds are acknowledged and dropped
 
 // In a sender's enemy messages, the receiver itself (the sender's copy of
 // the receiver, 0xA010F001 there; the receiver's own player key is not

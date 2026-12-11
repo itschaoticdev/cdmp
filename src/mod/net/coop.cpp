@@ -19,6 +19,7 @@
 #include "mod/save_backup_task.h"
 #include "mod/net/enemy_relay.h"
 #include "mod/net/loot_twin.h"
+#include "mod/net/menu_pause.h"
 #include "mod/net/guest_hits.h"
 #include "mod/net/local_capture.h"
 #include "mod/net/native_suppress.h"
@@ -165,6 +166,8 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     delay_ms_ = delay_.update(now_ms);
     update_map_pin(connected, now_ms);
     update_quick_chat(connected, now_ms);
+    update_revive(connected, now_ms);
+    menu_pause_set_active(connected);
 
     // Our own events go out first: the enemy work below can take 100+ ms with
     // many copies, and everything collected before it waited that long (the
@@ -363,12 +366,14 @@ void CoopLink::update_quick_chat(bool connected, uint32_t now_ms) {
         puppet_ping_pin(ping_owner_, std::nullopt);
         ping_owner_ = 0;
     }
+    if (!connected && race_.on) race_.on = false;
     if (!quick_chat_) return;
-    // Ctrl+1..4 = kMessages, Ctrl+5 = ping our spot. Edges only; only while the game is in front
-    // (GetAsyncKeyState sees keys pressed in any window).
+    update_race(now_ms);
+    // Ctrl+1..4 = kMessages, Ctrl+5 = ping our spot, Ctrl+6 = race to the last ping. Edges only; only
+    // while the game is in front (GetAsyncKeyState sees keys pressed in any window).
     uint32_t down = 0;
     if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) && game_window_in_front()) {
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < 6; ++i) {
             if (GetAsyncKeyState('1' + i) & 0x8000) down |= 1u << i;
         }
     }
@@ -377,13 +382,22 @@ void CoopLink::update_quick_chat(bool connected, uint32_t now_ms) {
     if (!pressed || !connected || now_ms - chat_sent_ms_ < 750) return;
     quick_chat::Msg m;
     std::string mine;
-    if (pressed & 0x10) {
+    const std::string their = partner_.empty() ? std::string("their") : partner_ + "'s";
+    if (pressed & 0x20) {
+        if (!last_ping_ms_ || now_ms - last_ping_ms_ > 10 * 60 * 1000) {
+            render::hud_notice(render::NoticeSlot::Chat, "Race: ping a spot first (Ctrl+5), then Ctrl+6", true, 5000, true);
+            return;
+        }
+        m.kind = quick_chat::Kind::RaceStart;
+        m.pos = last_ping_;
+        mine = "You started a race to the pin";
+    } else if (pressed & 0x10) {
         const uint32_t own = capture_own_player_key();
         const auto at = own ? game::actor_world_position(own) : std::nullopt;
         if (!at) return;
         m.kind = quick_chat::Kind::Ping;
         m.pos = *at;
-        mine = "You pinged your spot on " + (partner_.empty() ? std::string("their") : partner_ + "'s") + " map";
+        mine = "You pinged your spot on " + their + " map";
     } else {
         for (uint8_t i = 0; i < quick_chat::kMessageCount; ++i) {
             if (pressed & (1u << i)) { m.id = i; break; }
@@ -392,25 +406,220 @@ void CoopLink::update_quick_chat(bool connected, uint32_t now_ms) {
     }
     if (!session_.send_reliable(proto::RelKind::Chat, quick_chat::encode(m), now_ms)) return;
     chat_sent_ms_ = now_ms;
-    render::hud_notice(render::NoticeSlot::Chat, mine, false, 6000, true);
+    if (m.kind == quick_chat::Kind::Ping) {
+        last_ping_ = m.pos;
+        last_ping_ms_ = now_ms;
+    }
+    if (m.kind == quick_chat::Kind::RaceStart) {
+        race_.start(m.pos, now_ms);
+        race_count_shown_ = -1;
+    } else {
+        render::hud_notice(render::NoticeSlot::Chat, mine, false, 6000, true);
+    }
     log::info("Co-op: quick chat sent: {}", mine);
+}
+
+void CoopLink::update_race(uint32_t now_ms) {
+    if (!race_.on) return;
+    const std::string who = partner_.empty() ? std::string("The other player") : partner_;
+    const int32_t to_go = static_cast<int32_t>(race_.go_ms - now_ms);
+    if (to_go > 0) {
+        const int n = (to_go + 999) / 1000;
+        if (n != race_count_shown_) {
+            race_count_shown_ = n;
+            render::hud_notice(render::NoticeSlot::Chat, std::format("Race to the pin: {}", n), false, 1500, true);
+        }
+        return;
+    }
+    if (race_count_shown_ != 0) {
+        race_count_shown_ = 0;
+        render::hud_notice(render::NoticeSlot::Chat, "GO! Race to the pin on your map", false, 3000, true);
+        log::info("Co-op: race to the pin started ({:.0f}, {:.0f})", race_.target.x, race_.target.z);
+    }
+    if (now_ms - race_.go_ms > quick_chat::kRaceMaxMs) {
+        race_.on = false;
+        render::hud_notice(render::NoticeSlot::Chat, "Race over: time's up", true, 6000, true);
+        return;
+    }
+    if (race_.mine < 0.0f && now_ms - race_pos_ms_ >= 100) {
+        race_pos_ms_ = now_ms;
+        const uint32_t own = capture_own_player_key();
+        if (const auto at = own ? game::actor_world_position(own) : std::nullopt) {
+            if (const auto t = race_.step(*at, now_ms)) {
+                quick_chat::Msg d;
+                d.kind = quick_chat::Kind::RaceDone;
+                d.pos = {*t, 0.0f, 0.0f};
+                session_.send_reliable(proto::RelKind::Chat, quick_chat::encode(d), now_ms);
+                render::hud_notice(render::NoticeSlot::Chat,
+                                   race_.theirs >= 0.0f ? std::format("You reached the pin in {:.1f} s", *t)
+                                                        : std::format("You reached the pin first: {:.1f} s!", *t),
+                                   false, 6000, true);
+                log::info("Co-op: race: we reached the pin in {:.1f} s", *t);
+            } else if (now_ms - race_shown_ms_ >= 5000) {
+                race_shown_ms_ = now_ms;
+                const float dx = at->x - race_.target.x, dz = at->z - race_.target.z;
+                render::hud_notice(render::NoticeSlot::Chat,
+                                   std::format("Race: {:.0f} m to the pin", std::sqrt(dx * dx + dz * dz)), false, 4000,
+                                   true);
+            }
+        }
+    }
+    const std::string r = race_.result();
+    if (!r.empty()) {
+        const std::string line = r == "won"    ? std::format("You win the race! {:.1f} s vs {:.1f} s", race_.mine, race_.theirs)
+                                 : r == "lost" ? std::format("{} wins the race: {:.1f} s vs your {:.1f} s", who, race_.theirs, race_.mine)
+                                               : std::format("Race: a tie at {:.1f} s", race_.mine);
+        render::hud_notice(render::NoticeSlot::Chat, line, false, 10000, true);
+        log::info("Co-op: race result: {}", line);
+        race_.on = false;
+    }
+}
+
+void CoopLink::update_revive(bool connected, uint32_t now_ms) {
+    // Our own deaths and revives, counted by local_capture whether or not this is on.
+    const auto life = capture_own_life();
+    if (!life_seeded_) {
+        life_seeded_ = true;
+        life_deaths_ = life.deaths, life_revives_ = life.revives, life_self_ = life.self_revives;
+    }
+    const bool died = life.deaths != life_deaths_, revived = life.revives != life_revives_;
+    if (life.self_revives != life_self_) revive_dead_.on_self_revive();
+    life_deaths_ = life.deaths, life_revives_ = life.revives, life_self_ = life.self_revives;
+    if (died) {
+        const uint32_t seq = revive_dead_.on_dead(now_ms);
+        if (revive_on_ && connected) {
+            session_.send_reliable(proto::RelKind::Revive, revive::encode({revive::Type::Down, seq}), now_ms);
+        }
+    }
+    if (revived && revive_dead_.dead) {
+        revive_dead_.on_up();
+        if (revive_on_ && connected) {
+            session_.send_reliable(proto::RelKind::Revive, revive::encode({revive::Type::Up, revive_dead_.seq}),
+                                   now_ms);
+        }
+    }
+    if (!connected) {
+        reviver_.on_up();
+        return;
+    }
+    if (!revive_on_ || revive_dead_.dead) return;
+    // The other player is down: stand by their copy and hold E.
+    float distance = -1.0f;
+    const uint32_t own = capture_own_player_key();
+    const auto at = own ? game::actor_world_position(own) : std::nullopt;
+    if (const auto& rs = session_.remote_state(); rs && at) {
+        const float dx = at->x - rs->pos.x, dy = at->y - rs->pos.y, dz = at->z - rs->pos.z;
+        distance = std::sqrt(dx * dx + dy * dy + dz * dz) - std::fabs(puppet_offset_m());
+        if (distance < 0.0f) distance = 0.0f;
+    }
+    const bool key = (GetAsyncKeyState('E') & 0x8000) && game_window_in_front();
+    const std::string who = partner_.empty() ? std::string("the other player") : partner_;
+    using Step = revive::Reviver::Step;
+    switch (reviver_.step(distance, key, now_ms)) {
+        case Step::None: break;
+        case Step::OutOfRange:
+            if (now_ms - revive_hint_ms_ >= 8000) {
+                revive_hint_ms_ = now_ms;
+                render::hud_notice(render::NoticeSlot::Chat, who + " is down: go to them and hold E to revive", true,
+                                   5000, true);
+            }
+            break;
+        case Step::Prompt:
+            if (now_ms - revive_hint_ms_ >= 2000) {
+                revive_hint_ms_ = now_ms;
+                render::hud_notice(render::NoticeSlot::Chat, "Hold E to revive " + who, false, 2500, true);
+            }
+            break;
+        case Step::Holding:
+            if (now_ms - revive_hint_ms_ >= 250) {
+                revive_hint_ms_ = now_ms;
+                render::hud_notice(render::NoticeSlot::Chat,
+                                   std::format("Reviving {}... {:.0f}%", who, reviver_.progress() * 100.0f), false, 800,
+                                   true);
+            }
+            break;
+        case Step::Send:
+            session_.send_reliable(proto::RelKind::Revive,
+                                   revive::encode({revive::Type::Revive, reviver_.partner_seq}), now_ms);
+            render::hud_notice(render::NoticeSlot::Chat, "Revive sent to " + who, false, 4000, true);
+            log::info("Co-op: revive: we revived '{}' (death {})", who, reviver_.partner_seq);
+            break;
+    }
+}
+
+void CoopLink::on_revive(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
+    const auto m = revive::decode(bytes);
+    if (!m) return;
+    const std::string who = partner_.empty() ? std::string("The other player") : partner_;
+    switch (m->type) {
+        case revive::Type::Down:
+            reviver_.on_down(m->seq);
+            log::info("Co-op: revive: '{}' is down (death {})", who, m->seq);
+            return;
+        case revive::Type::Up:
+            if (reviver_.partner_down) render::hud_notice(render::NoticeSlot::Chat, who + " is back up", false, 4000, true);
+            reviver_.on_up();
+            return;
+        case revive::Type::Revive: {
+            if (!revive_on_) return;
+            const bool loading = sniffer_world_loading();
+            if (!revive_dead_.accept(m->seq, now_ms, loading)) {
+                log::info("Co-op: revive from '{}' for death {} ignored (dead {}, death {}, own revive {}, loading {})",
+                          who, m->seq, revive_dead_.dead, revive_dead_.seq, revive_dead_.self_reviving, loading);
+                return;
+            }
+            const uint32_t own = capture_own_player_key();
+            if (!own) return;
+            // ReviveReq{player, type 0, 1, 0, 0}: the game's own "Instant Revive".
+            std::vector<uint8_t> p(5 + 8, 0);
+            const uint16_t op = game::build_4014::kOpReviveReq, len = 8;
+            std::memcpy(p.data(), &op, 2);
+            std::memcpy(p.data() + 3, &len, 2);
+            std::memcpy(p.data() + 5, &own, 4);
+            p[10] = 1;
+            const bool ok = sniffer_inject_c2s(std::move(p));
+            render::hud_notice(render::NoticeSlot::Chat, who + " revived you!", false, 5000, true);
+            log::info("Co-op: revive: '{}' revived us (death {}): ReviveReq {}", who, m->seq, ok ? "sent" : "NOT sent");
+            return;
+        }
+    }
 }
 
 void CoopLink::on_chat(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
     const auto m = quick_chat::decode(bytes);
     if (!m) return;
     const std::string who = partner_.empty() ? std::string("Other player") : partner_;
-    if (m->kind == quick_chat::Kind::Ping) {
-        const uint32_t own = capture_own_player_key();
-        if (own) {
-            if (ping_owner_ && ping_owner_ != own) puppet_ping_pin(ping_owner_, std::nullopt);
-            puppet_ping_pin(own, m->pos);
-            ping_owner_ = own;
-            ping_ms_ = now_ms;
+    switch (m->kind) {
+        case quick_chat::Kind::Ping: {
+            const uint32_t own = capture_own_player_key();
+            if (own) {
+                if (ping_owner_ && ping_owner_ != own) puppet_ping_pin(ping_owner_, std::nullopt);
+                puppet_ping_pin(own, m->pos);
+                ping_owner_ = own;
+                ping_ms_ = now_ms;
+            }
+            last_ping_ = m->pos;
+            last_ping_ms_ = now_ms;
+            render::hud_notice(render::NoticeSlot::Chat, who + " pinged a spot: look at your map", false, 8000, true);
+            log::info("Co-op: '{}' pinged ({:.0f}, {:.0f})", who, m->pos.x, m->pos.z);
+            return;
         }
-        render::hud_notice(render::NoticeSlot::Chat, who + " pinged a spot: look at your map", false, 8000, true);
-        log::info("Co-op: '{}' pinged ({:.0f}, {:.0f})", who, m->pos.x, m->pos.z);
-        return;
+        case quick_chat::Kind::RaceStart:
+            race_.start(m->pos, now_ms);
+            race_count_shown_ = -1;
+            log::info("Co-op: '{}' started a race to ({:.0f}, {:.0f})", who, m->pos.x, m->pos.z);
+            return;
+        case quick_chat::Kind::RaceDone:
+            if (!race_.on) return;
+            race_.theirs = m->pos.x;
+            if (race_.mine < 0.0f) {
+                render::hud_notice(render::NoticeSlot::Chat,
+                                   std::format("{} reached the pin first: {:.1f} s", who, race_.theirs), true, 6000, true);
+            }
+            log::info("Co-op: race: '{}' reached the pin in {:.1f} s", who, race_.theirs);
+            return;
+        case quick_chat::Kind::Message:
+            break;
     }
     const std::string line = who + ": " + quick_chat::kMessages[m->id];
     render::hud_notice(render::NoticeSlot::Chat, line, false, 8000, true);
@@ -717,6 +926,8 @@ void CoopLink::on_reliable(const ReliableChannel::Message& msg, uint32_t now_ms)
         on_enemy_zone(msg.bytes, now_ms);
     } else if (msg.kind == proto::RelKind::Chat) {
         on_chat(msg.bytes, now_ms);
+    } else if (msg.kind == proto::RelKind::Revive) {
+        on_revive(msg.bytes, now_ms);
     } else if (msg.kind == proto::RelKind::Loading) {
         const auto loading = PeerLoadWatch::decode(msg.bytes);
         if (!loading) return;

@@ -117,6 +117,15 @@ std::atomic<uint32_t> g_last_attack_target{0};
 std::set<uint32_t> g_has_hp;  // under g_actors_mutex
 constexpr uint16_t kOpVaryHPAck = 2352;
 constexpr uint16_t kOpNotifyHandleDeadAck = 2664;
+// Weather sync research (0.5.70): each load starts random weather stages with
+// PrepareSequencerAck (stage key @19); log the distinct keys so the 4014 weather
+// stage list can be learnt from real sessions. Log only, nothing changes.
+constexpr uint16_t kOpPrepareSequencerAck = 2379;
+std::set<uint32_t> g_seq_keys_seen;  // g_mutex
+constexpr uint16_t kOpReviveAckOwn = 2563;            // u32 actor | u8 type | ...
+constexpr uint16_t kOpReviveLoadingStartReq = 2937;   // our own checkpoint revive started
+constexpr uint16_t kOpGameLoadingStartReqOwn = 3125;
+std::atomic<uint32_t> g_own_deaths{0}, g_own_revives{0}, g_own_self_revives{0};
 constexpr uint16_t kOpVaryStatByAccInputReq = 2764;
 constexpr uint32_t kStatHP = 0x000F4240;
 
@@ -674,11 +683,34 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
             }
         }
     }
-    if (op == kOpNotifyHandleDeadAck && size >= 5 + 4) {
+    if (op == kOpPrepareSequencerAck && size >= 5 + 35) {
+        uint32_t stage = 0, hash = 0;
+        uint64_t seq = 0;
+        std::memcpy(&seq, packet + 5 + 9, 8);
+        std::memcpy(&stage, packet + 5 + 19, 4);
+        std::memcpy(&hash, packet + 5 + 27, 4);
+        bool fresh = false;
+        {
+            std::lock_guard lock(g_mutex);
+            if (g_seq_keys_seen.size() < 400) fresh = g_seq_keys_seen.insert(stage).second;
+        }
+        if (fresh) {
+            log::info("Sequencer: stage 0x{:08X} started (seq {}, hash 0x{:08X}, {} B) [weather research]", stage, seq,
+                      hash, size - 5);
+        }
+    }
+    if ((op == kOpNotifyHandleDeadAck || op == kOpReviveAckOwn) && size >= 5 + 4) {
         uint32_t key = 0;
         std::memcpy(&key, packet + 5, 4);
-        std::lock_guard lock(g_actors_mutex);
-        if (auto it = g_enemies.find(key); it != g_enemies.end()) it->second.dead = true;
+        // Our own death and revive (revive.h): counters the co-op loop polls.
+        if (key && key == capture_own_player_key()) {
+            ++(op == kOpNotifyHandleDeadAck ? g_own_deaths : g_own_revives);
+            log::info("Capture: our player {}", op == kOpNotifyHandleDeadAck ? "died" : "was revived");
+        }
+        if (op == kOpNotifyHandleDeadAck) {
+            std::lock_guard lock(g_actors_mutex);
+            if (auto it = g_enemies.find(key); it != g_enemies.end()) it->second.dead = true;
+        }
     }
     for (const auto& r : off::kRelayedAcks) {
         if (r.op != op) continue;
@@ -866,6 +898,8 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
     }
 }
 
+OwnLife capture_own_life() { return {g_own_deaths.load(), g_own_revives.load(), g_own_self_revives.load()}; }
+
 void capture_observe_c2s(const uint8_t* packet, size_t size) {
     aggro_observe_c2s(packet, size);
     enemy_observe_c2s(packet, size);
@@ -875,9 +909,11 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
     loot_observe_c2s(packet, size);
     piece4_observe_c2s(packet, size);
     attack_probe_observe_c2s(packet, size);
-    if (size < 5 + 4) return;
+    if (size < 5) return;
     uint16_t op = 0;
     std::memcpy(&op, packet, 2);
+    if (op == kOpReviveLoadingStartReq || op == kOpGameLoadingStartReqOwn) ++g_own_self_revives;
+    if (size < 5 + 4) return;
     proto::EventKind kind;
     size_t expected = 0, ts_off = 0;
     if (op == off::kOpMoveActorReq) {

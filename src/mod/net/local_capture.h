@@ -53,6 +53,12 @@ void capture_note_in_world(bool in_world);
 uint32_t capture_horse_present();
 // Our own player actor's key (0xA01...), 0 until a save was loaded.
 uint32_t capture_own_player_key();
+// Counters of our own player's deaths (NotifyHandleDeadAck), revives
+// (ReviveAck) and own checkpoint-revive / loading requests (revive.h).
+struct OwnLife {
+    uint32_t deaths = 0, revives = 0, self_revives = 0;
+};
+OwnLife capture_own_life();
 // Our last walking MoveActorReq (head + zeros, as the other side receives it); empty if none yet.
 std::vector<uint8_t> capture_own_walking_move();
 // 0.5.52: send our last StartAction again (right after our character): the other side loads our copy

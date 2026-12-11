@@ -161,7 +161,7 @@ void hud_draw(float width, float height) {
     ImGui::SameLine();
     ImGui::TextDisabled("[F8]");
     const bool en = opt.english;
-    ImGui::TextDisabled(en ? "Ctrl+1..4 quick chat, Ctrl+5 ping your spot" : "Ctrl+1..4 chat rapido, Ctrl+5 marcar tu sitio");
+    ImGui::TextDisabled(en ? "Ctrl+1..4 quick chat, Ctrl+5 ping your spot, Ctrl+6 race to the pin" : "Ctrl+1..4 chat rapido, Ctrl+5 marcar tu sitio, Ctrl+6 carrera al marcador");
     for (const auto& n : notices) {
         if (n.text.empty()) continue;
         ImGui::TextColored(n.warn ? ImVec4(1, 0.7f, 0.25f, 1) : ImVec4(0.45f, 0.85f, 0.55f, 1), "%s", n.text.c_str());

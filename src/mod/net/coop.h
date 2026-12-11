@@ -18,6 +18,8 @@
 #include "common/peer_loading.h"
 #include "common/playout_delay.h"
 #include "common/protocol.h"
+#include "common/quick_chat.h"
+#include "common/revive.h"
 
 namespace cdmp::net {
 
@@ -52,6 +54,7 @@ public:
     // floor_ms and the constructor's delay_ms (playout_delay.h).
     void set_delay_floor(uint32_t floor_ms) { delay_.configure(floor_ms, delay_cap_); }
     void set_quick_chat(bool on) { quick_chat_ = on; }
+    void set_partner_revive(bool on) { revive_on_ = on; }
     // The session's normal timeout; raised while the other player loads (peer_loading.h).
     void set_base_timeout(uint32_t ms) { peer_load_.set_base_timeout(ms); }
     // [coop] save_backup: copy the save folder at the first connection of this game session.
@@ -134,6 +137,23 @@ private:
     uint32_t chat_sent_ms_ = 0;     // last send (no flood: 1 per 750 ms)
     uint32_t ping_owner_ = 0;       // our player key the ping pin hangs on (0 = none shown)
     uint32_t ping_ms_ = 0;
+    // Race to the pin (0.5.70): the finish is the last ping from either side.
+    proto::Vec3 last_ping_{};
+    uint32_t last_ping_ms_ = 0;
+    quick_chat::Race race_;
+    uint32_t race_shown_ms_ = 0;
+    int race_count_shown_ = -1;
+    uint32_t race_pos_ms_ = 0;
+    void update_race(uint32_t now_ms);
+    // Revive your partner (revive.h, [coop] partner_revive).
+    bool revive_on_ = false;
+    revive::DeadSide revive_dead_;
+    revive::Reviver reviver_;
+    uint32_t life_deaths_ = 0, life_revives_ = 0, life_self_ = 0;
+    bool life_seeded_ = false;
+    uint32_t revive_hint_ms_ = 0;
+    void update_revive(bool connected, uint32_t now_ms);
+    void on_revive(const std::vector<uint8_t>& bytes, uint32_t now_ms);
 
     // The other player as a pin on our map (puppet_map_pin).
     bool map_pin_;

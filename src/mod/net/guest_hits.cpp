@@ -19,6 +19,7 @@
 #include "mod/log.h"
 #include "mod/net/aggro_test.h"
 #include "mod/net/enemy_relay.h"
+#include "common/coop_scaling.h"
 #include "common/keys.h"
 #include "mod/net/local_capture.h"
 #include "mod/net/remote_puppet.h"
@@ -53,6 +54,16 @@ constexpr uint32_t kCollisionProjectile = 0xF2EE2678;
 constexpr uint32_t kArrowProjectile = 0xF653A168;
 constexpr float kArrowLead = 1.5f, kArrowHeight = 1.2f;
 std::atomic<bool> g_finish_arrow{true};
+std::atomic<float> g_hp_scale{1.0f};
+// Enemy toughness (coop_scaling.h): our native blows to give back, and the
+// enemies the other player hit lately. g_mutex.
+struct GiveBack {
+    uint32_t enemy;
+    double hp;
+};
+std::deque<GiveBack> g_give_back;
+std::map<uint32_t, uint64_t> g_guest_engaged;  // enemy -> the other player's last applied blow on it
+uint32_t g_give_back_log = 0;
 constexpr uint64_t kFinishFallbackMs = 600;  // no death by then: KillCheatReq (no XP, but dead)
 constexpr uint32_t kStatHP = 0x000F4240;
 constexpr uint32_t kPuppetPlayer = 0xA010F001;
@@ -513,6 +524,7 @@ void guest_hits_on_gear_change() {
 }
 
 void guest_hits_set_finish_arrow(bool on) { g_finish_arrow = on; }
+void guest_hits_set_hp_scale(float k) { g_hp_scale = coop_scaling::clamp_scale(k); }
 
 void guest_hits_set_enabled(bool on, bool stagger) {
     g_enabled = on;
@@ -581,7 +593,19 @@ void guest_hits_observe_s2c(const uint8_t* packet, size_t size) {
     switch (op) {
         case kOpAttackTargetAck: on_attack_target(p, n, own); break;
         case kOpApplyActionRestrictionAck: on_restriction(p, n, own); break;
-        case kOpOnPostBuffDamagedAck: on_damaged(p, n, own); break;
+        case kOpOnPostBuffDamagedAck:
+            // Our own native blow on an enemy the other player is fighting: give part of it back.
+            // Our injected VaryStatCheatReqs make no OnPostBuffDamagedAck (pieza4-capturas.md).
+            if (g_enabled && coop_scaling::active(g_hp_scale) && n >= 0x10 && u32_at(p + 4) == own) {
+                const uint32_t target = u32_at(p);
+                const auto e = g_guest_engaged.find(target);
+                if (e != g_guest_engaged.end() && now_ms() - e->second < coop_scaling::kFightWindowMs &&
+                    g_give_back.size() < 64) {
+                    g_give_back.push_back({target, u32_at(p + 0x0C) / 1000.0});
+                }
+            }
+            on_damaged(p, n, own);
+            break;
         case kOpNotifyHandleFatalAck:
             if (g_enabled) on_fatal(p, n);
             break;
@@ -599,6 +623,30 @@ std::vector<proto::GameEvent> guest_hits_take_events() {
         }
     }
     for (const auto& ev : due) apply_hit(ev);
+    std::deque<GiveBack> give;
+    {
+        std::lock_guard lock(g_mutex);
+        give.swap(g_give_back);
+    }
+    for (const auto& g : give) {
+        const int32_t back = coop_scaling::give_back(g.hp, g_hp_scale);
+        if (back <= 0) continue;
+        const auto st = capture_enemy_state(g.enemy);
+        if (st.dead || st.hp <= 1000 || !enemy_hostile_in_combat(g.enemy)) continue;  // dying or done: leave it
+        {
+            std::lock_guard lock(g_mutex);
+            if (g_finishing.count(g.enemy)) continue;
+        }
+        uint8_t b[15] = {};
+        std::memcpy(b, &g.enemy, 4);
+        std::memcpy(b + 4, &kStatHP, 4);
+        std::memcpy(b + 9, &back, 4);
+        const bool ok = sniffer_inject_c2s(packet(kOpVaryStatCheatReq, b, sizeof b));
+        if (g_give_back_log++ < 20) {
+            log::info("Piece 4: co-op toughness x{:.2f}: our blow of {:.1f} hp on 0x{:08X}, {} hp given back{}",
+                      g_hp_scale.load(), g.hp, g.enemy, back, ok ? "" : " (NOT sent)");
+        }
+    }
     std::lock_guard lock(g_mutex);
     // Network thread, every loop: lethal blows whose collision did not kill.
     for (auto it = g_finishing.begin(); it != g_finishing.end();) {
@@ -746,8 +794,17 @@ void apply_hit(const proto::GameEvent& ev) {
             base = kDefaultBase, source = "default";
         }
     }
-    const int32_t damage =
-        no_damage ? 0 : std::max(1, static_cast<int32_t>(std::lround(std::min(base * factor, kMaxHitHp))));
+    const int32_t damage = coop_scaling::guest_damage(
+        no_damage ? 0 : std::max(1, static_cast<int32_t>(std::lround(std::min(base * factor, kMaxHitHp)))),
+        g_hp_scale);
+    {
+        std::lock_guard lock(g_mutex);
+        g_guest_engaged[enemy] = now;
+        if (g_guest_engaged.size() > 256) {
+            std::erase_if(g_guest_engaged,
+                          [&](const auto& g) { return now - g.second >= coop_scaling::kFightWindowMs; });
+        }
+    }
     const bool lethal = damage > 0 && state.hp > 0 && static_cast<int64_t>(damage) * 1000 >= state.hp;
 
     bool ok = true;

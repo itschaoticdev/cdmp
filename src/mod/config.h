@@ -99,6 +99,8 @@ struct Config {
     bool coop_damage = false;
     // The other player as a pin on the world map and minimap.
     bool coop_map_pin = true;
+    bool coop_no_menu_pause = false;  // [coop] no_menu_pause: menus do not freeze the world while connected (0.5.70)
+    bool coop_partner_revive = false;  // [coop] partner_revive: hold E by a downed partner (0.5.70, off until tested)
     bool coop_quick_chat = true;  // [coop] quick_chat: Ctrl+1..4 messages, Ctrl+5 ping (0.5.69)
     uint8_t coop_map_pin_shape = 4;    // 0-13 (the game's default pin: 4)
     uint8_t coop_map_pin_colour = 14;  // 0-14 (the game's default pin: 14)
@@ -132,6 +134,8 @@ struct Config {
     bool coop_enemy_auto = true;
     // Host: the guest's lethal blows end with an arrow (normal death) instead of a collision.
     bool coop_finish_arrow = true;
+    // Enemies we own that the other player is fighting take damage / k (coop_scaling.h); 1 = off.
+    float coop_enemy_hp_scale = 1.0f;
     // The other player's tree hook names our own piece of that tree (calls a game function).
     bool dev_rope_piece_lookup = false;
     // Guest: loot from the host's enemies we help kill, via a twin on our server (loot_twin.h).

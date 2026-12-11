@@ -31,6 +31,9 @@ void guest_hits_set_enabled(bool on, bool stagger);
 // [coop] finish_arrow: a lethal blow of the other player ends with our usual
 // arrow (a normal death animation) instead of the old collision.
 void guest_hits_set_finish_arrow(bool on);
+// [coop] enemy_hp_scale (common/coop_scaling.h): an enemy of ours that the
+// other player is fighting takes damage / k. 1 = off.
+void guest_hits_set_hp_scale(float k);
 // cdmp_learnt.txt (learnt_store.cpp): what our attacks do and the enemies'
 // defence. Learnt whether or not co-op hits are on, so playing alone counts too.
 void guest_hits_learnt_get(LearntCombat& out);

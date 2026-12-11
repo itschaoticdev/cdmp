@@ -44,6 +44,7 @@ inline constexpr uint16_t kOpSetFieldTimeAck = 2840;  // u32 key | FieldTime(31)
 // AttackByCollisionReq: victim | attacker | u32 | vec3 point | vec3 dir | u32 projectile | u32
 // (44 B, same 7 fields on 3850 and 4014: troc_layout.py).
 inline constexpr uint16_t kOpAttackByCollisionReq = 2244;
+inline constexpr uint16_t kOpReviveReq = 2534;  // u32 player | u8 type | u8 | u8 | u8 (revive.h)
 inline constexpr uint16_t kOpVaryStatByAccInputReq = 2764;  // u32 key | u32 stat | i64 delta (16 B)
 
 // vtables (RVAs), used to validate every hop of the chain.
@@ -210,6 +211,10 @@ inline constexpr uint8_t kPinShapeCount = 14, kPinColourCount = 15;
 // component, u16* icon, u16* sub icon, u8* a, u8* b), void; component +0x08 =
 // actor. Icon keys come from a table of u16 at [[[[exe+root]]+8]+0x270].
 inline constexpr uintptr_t kMinimapIconDecide = 0xB8D2A0;
+// UI time scale (menu_pause.h): float(views) = the first open view's timeScale, 1.0 if none;
+// the frame's dt function multiplies the world's dt by it (2976: 0x35CD990, Together's research).
+inline constexpr uintptr_t kUiTimeScale = 0x3AA2720;
+inline constexpr uint8_t kUiTimeScaleHead[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48};
 inline constexpr uint8_t kMinimapIconDecideHead[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18, 0x55};
 inline constexpr uintptr_t kMinimapIconRoot = 0x70A6888;
 inline constexpr uintptr_t kMinimapIconRootAlt = 0x70A6890;  // used under a TLS flag
