@@ -475,6 +475,16 @@ bool find_vtables(void**& swapchain_vtable, void**& queue_vtable, bool warp_firs
                 ok = true;
             }
         }
+        if (!ok) {
+            // 0.5.65 (bruno 12-11, twice on game 1.0.0.4014 with Streamline): the swap chain failed and 2 ms
+            // later the game's render thread faulted in D3D12Core (reading 0x498) and the game crashed. Whatever
+            // took our queue / device on the way (Streamline wraps swap chain creation) may still point at them:
+            // on a failure nothing is released - a one-time leak of a software device and a hidden window.
+            (void)factory.Detach();
+            (void)device.Detach();
+            (void)queue.Detach();
+            return false;
+        }
         DestroyWindow(hwnd);
     }
     UnregisterClassW(wc.lpszClassName, inst);

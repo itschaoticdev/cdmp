@@ -899,8 +899,46 @@ void mirror_hotkey_loop(uint32_t delay_ms) {
 // +0x?94A8 in 40 sessions either way), so a slow first frame is no reason to go back to the graphics card
 // (0.5.56-0.5.58 did, with a flag file; that file is now ignored). Some setups (frame generation) send no frame
 // through DXGI's Present for many minutes - only noted.
+// 0.5.65 (bruno 12-11, twice in a row on game 1.0.0.4014): the overlay's probe swap chain failed and the game
+// crashed 2 ms later in D3D12Core. The overlay is a nicety, so on that PC it stays off for later runs:
+// cdmp_overlay_probe.txt is written before the probe and removed when it returns (if a run dies inside the probe,
+// the next run finds it); a failed probe writes cdmp_overlay_off.txt. Deleting that file tries again.
+std::wstring g_overlay_dir;
+
+void write_text_file(const std::wstring& path, const std::string& text) {
+    if (FILE* f = _wfopen(path.c_str(), L"w")) {
+        std::fputs(text.c_str(), f);
+        std::fclose(f);
+    }
+}
+
+bool file_exists(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
 void install_overlay_now() {
-    if (!render::install(render::hud_draw, true)) return;
+    const std::wstring off = g_overlay_dir + L"cdmp_overlay_off.txt";
+    const std::wstring probe = g_overlay_dir + L"cdmp_overlay_probe.txt";
+    if (!g_overlay_dir.empty() && file_exists(probe)) {
+        DeleteFileW(probe.c_str());
+        write_text_file(off, "The previous run ended while the overlay was being set up. The overlay (on-screen notices) "
+                             "stays off on this PC. Delete this file to try it again.\n");
+        log::warn("Overlay: the previous run ended while the overlay was being set up; it stays off on this PC");
+    }
+    if (!g_overlay_dir.empty() && file_exists(off)) {
+        log::warn("Overlay: off on this PC (its setup failed here before and the game crashed; delete "
+                  "cdmp_overlay_off.txt in the game's bin64 folder to try again). Co-op works without it.");
+        return;
+    }
+    if (!g_overlay_dir.empty()) write_text_file(probe, "overlay probe running\n");
+    const bool installed = render::install(render::hud_draw, true);
+    if (!g_overlay_dir.empty()) {
+        DeleteFileW(probe.c_str());
+        if (!installed && render::status().last_error == "dummy swap chain failed") {
+            write_text_file(off, "The overlay's probe swap chain failed on this PC (on one PC the game then crashed). "
+                                 "The overlay (on-screen notices) stays off here. Delete this file to try it again.\n");
+            log::warn("Overlay: setup failed on this PC; it stays off from the next start (co-op works without it)");
+        }
+    }
+    if (!installed) return;
     CloseHandle(CreateThread(
         nullptr, 0,
         [](LPVOID) -> DWORD {
@@ -971,6 +1009,7 @@ DWORD WINAPI late_init(LPVOID param) {
         });
         game::game_errors_install();  // drained by the sniffer's writer thread
     }
+    g_overlay_dir = init->dir;
     if (init->overlay) {
         if (init->in_game && GetModuleHandleW(L"sl.interposer.dll")) {
             log::info("Overlay: NVIDIA Streamline (DLSS) is in the game; the overlay goes in once you are in "
