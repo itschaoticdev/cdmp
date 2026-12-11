@@ -1,5 +1,5 @@
 #pragma once
-// Revive your partner (0.5.70, [coop] partner_revive, off by default):
+// Revive your partner (0.5.70, [coop] partner_revive, on by default since 0.5.71):
 // stand by the other player while they are down and hold E for 3 s. Their
 // own game then sends its server the game's own ReviveReq (the "Instant
 // Revive" pattern, ReviveReq{player, 0, 1, 0, 0}), so they stand up where

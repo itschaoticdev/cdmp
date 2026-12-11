@@ -227,8 +227,8 @@ Config load_config(const std::wstring& ini_path) {
     c.coop_damage = read_uint(ini_path, L"coop", L"damage", 0) != 0;
     c.coop_map_pin = read_uint(ini_path, L"coop", L"map_pin", 1) != 0;
     c.coop_quick_chat = read_uint(ini_path, L"coop", L"quick_chat", 1) != 0;
-    c.coop_partner_revive = read_uint(ini_path, L"coop", L"partner_revive", 0) != 0;
-    c.coop_no_menu_pause = read_uint(ini_path, L"coop", L"no_menu_pause", 0) != 0;
+    c.coop_partner_revive = read_uint(ini_path, L"coop", L"partner_revive", 1) != 0;
+    c.coop_no_menu_pause = read_uint(ini_path, L"coop", L"no_menu_pause", 1) != 0;
     c.coop_enemies_target_copy = read_uint(ini_path, L"coop", L"enemies_target_copy", 0) != 0;
     c.coop_guest_hits = read_uint(ini_path, L"coop", L"guest_hits", 0) != 0;
     c.coop_guest_hit_stagger = read_uint(ini_path, L"coop", L"guest_hit_stagger", 0) != 0;
@@ -238,7 +238,7 @@ Config load_config(const std::wstring& ini_path) {
     c.dev_time_sync_key = read_uint(ini_path, L"dev", L"time_sync_key", 0) != 0;
     c.coop_enemy_auto = read_uint(ini_path, L"coop", L"enemy_auto", 1) != 0;
     c.coop_finish_arrow = read_uint(ini_path, L"coop", L"finish_arrow", 1) != 0;
-    c.coop_enemy_hp_scale = read_float(ini_path, L"coop", L"enemy_hp_scale", 1.0f, 1.0f, 4.0f);
+    c.coop_enemy_hp_scale = read_float(ini_path, L"coop", L"enemy_hp_scale", 1.5f, 1.0f, 4.0f);
     c.dev_rope_piece_lookup = read_uint(ini_path, L"dev", L"rope_piece_lookup", 0) != 0;
     c.coop_guest_loot = read_uint(ini_path, L"coop", L"guest_loot", 0) != 0;
     c.dev_rope_bend = read_uint(ini_path, L"dev", L"rope_bend", 0) != 0;

@@ -1,5 +1,5 @@
 #pragma once
-// [coop] no_menu_pause (0.5.70, off by default): while co-op is connected the
+// [coop] no_menu_pause (0.5.70, on by default since 0.5.71): while co-op is connected the
 // game does not freeze when we open a menu (inventory, map, skills). Menus
 // slow the world through the UI time scale (the first open view's timeScale,
 // game function at kUiTimeScale), which the frame's dt is multiplied by: our

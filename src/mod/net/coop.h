@@ -146,7 +146,7 @@ private:
     uint32_t race_pos_ms_ = 0;
     void update_race(uint32_t now_ms);
     // Revive your partner (revive.h, [coop] partner_revive).
-    bool revive_on_ = false;
+    bool revive_on_ = true;
     revive::DeadSide revive_dead_;
     revive::Reviver reviver_;
     uint32_t life_deaths_ = 0, life_revives_ = 0, life_self_ = 0;

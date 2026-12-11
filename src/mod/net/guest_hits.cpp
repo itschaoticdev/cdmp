@@ -599,8 +599,12 @@ void guest_hits_observe_s2c(const uint8_t* packet, size_t size) {
             if (g_enabled && coop_scaling::active(g_hp_scale) && n >= 0x10 && u32_at(p + 4) == own) {
                 const uint32_t target = u32_at(p);
                 const auto e = g_guest_engaged.find(target);
+                // Not right after we injected the other player's blow on it: should that
+                // blow ever come back as a damage receipt, it must not be scaled twice.
+                const auto ch = g_cheated.find(target);
+                const bool just_cheated = ch != g_cheated.end() && now_ms() - ch->second < 300;
                 if (e != g_guest_engaged.end() && now_ms() - e->second < coop_scaling::kFightWindowMs &&
-                    g_give_back.size() < 64) {
+                    !just_cheated && g_give_back.size() < 64) {
                     g_give_back.push_back({target, u32_at(p + 0x0C) / 1000.0});
                 }
             }

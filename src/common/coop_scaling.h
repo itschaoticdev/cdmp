@@ -6,7 +6,7 @@
 // - divides the other player's blows (guest_hits apply_hit) by k, and
 // - gives back part of its own native blows with a positive VaryStatCheatReq
 //   (never past max HP).
-// 1.0 = off (the default).
+// 1.0 = off; 1.5 by default since 0.5.71.
 
 #include <algorithm>
 #include <cmath>
