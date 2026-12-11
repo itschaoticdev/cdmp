@@ -84,6 +84,9 @@ def fingerprint(image, vt, n_slots=12, length=48):
 old_vts = {c["name"][4:]: int(c["vtables"][0]["rva"], 16) for c in classes_old if c["name"].startswith("pa::TrocTr")}
 old_rows = sorted(csv.DictReader(open(old_cat)), key=lambda r: int(r["instance"], 16))
 old_list = [(r["name"], int(r["kind"], 16), fingerprint(old, old_vts[r["name"]])) for r in old_rows if r["name"] in old_vts]
+# 12-11 (1.0.0.4014): the message table did not move at all, but 96 messages' slot code was recompiled, so
+# their fingerprints differ. A NEW instance at the SAME address with the SAME (kind, opcode) is that message.
+old_at = [(int(r["instance"], 16), int(r["opcode"])) for r in old_rows if r["name"] in old_vts]
 lengths = sorted({len(fp) for _, _, fp in old_list})
 
 new_list = []
@@ -102,7 +105,9 @@ for r in sorted(inst):
 def ok(i, j):
     n_, k_, fp_ = old_list[i]
     r_, kn, vt_, fps = new_list[j]
-    return vt_ is not None and k_ == kn and fps.get(len(fp_)) == fp_
+    if vt_ is None or k_ != kn: return False
+    if old_at[i][0] == r_ and old_at[i][1] == struct.unpack_from("<I", img, r_ + 12)[0]: return True
+    return fps.get(len(fp_)) == fp_
 
 A, B = len(old_list), len(new_list)
 L = [[0] * (B + 1) for _ in range(A + 1)]
@@ -137,5 +142,5 @@ else:
     d_new["classes"].extend(fresh)
 json.dump(d_new, open(new_rtti, "w"), indent=1)
 print(f"{len(inst)} instances in NEW (OLD catalog {len(old_list)}): {len(pairs)} named by ordered slot-fingerprint "
-      f"alignment, {unnamed} unnamed (new messages), {len(gone)} OLD unmatched, {novt} without one own vtable; "
+      f"alignment (fingerprint or same address + id), {unnamed} unnamed (new messages), {len(gone)} OLD unmatched, {novt} without one own vtable; "
       f"{len(fresh)} classes added to {new_rtti}")
