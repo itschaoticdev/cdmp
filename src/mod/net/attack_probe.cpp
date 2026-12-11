@@ -21,7 +21,7 @@
 namespace cdmp::net {
 namespace {
 
-namespace off = game::build_3999;
+namespace off = game::build_4014;
 
 constexpr uint16_t kOpCurrentTargetChangeReq = 3142;  // u32 actor | u32 target | ...
 constexpr uint32_t kPuppetPlayer = 0xA010F001;

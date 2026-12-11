@@ -36,7 +36,7 @@
 
 namespace cdmp::net {
 namespace {
-namespace off = game::build_3999;
+namespace off = game::build_4014;
 using Bytes = std::vector<uint8_t>;
 
 // Fresh keys for the puppet. Real serials seen so far are below 0x1000, so
@@ -3514,7 +3514,7 @@ uint64_t rope_piece_of(uintptr_t base, const uint8_t* scene) {
     bool attached = false;
     g_rope_lookup_faulted = true;  // stays so if the game code below faults
     __try {
-        reinterpret_cast<Find>(base + 0x1AC2730)(mgr, att, scene);
+        reinterpret_cast<Find>(base + 0x1AC2800)(mgr, att, scene);
         attached = true;
         uintptr_t obj = 0;
         std::memcpy(&obj, att + 8, sizeof obj);
@@ -3535,7 +3535,7 @@ uint64_t rope_piece_of(uintptr_t base, const uint8_t* scene) {
         __try {
             const uintptr_t vt = base + 0x5D16500;  // ScopeAttacherBase, as the game leaves it
             std::memcpy(att, &vt, sizeof vt);
-            reinterpret_cast<Release>(base + 0x170F170)(att);
+            reinterpret_cast<Release>(base + 0x170F240)(att);
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             return ~0ull;
         }
@@ -3625,7 +3625,7 @@ bool bend_tree(uintptr_t base, uintptr_t copy, uintptr_t own, float copy_x, floa
         const float len = std::sqrt(dir[0] * dir[0] + dir[2] * dir[2]);
         if (!(len > 0.01f) || !std::isfinite(len)) return true;
         dir[0] /= len, dir[2] /= len;
-        reinterpret_cast<Bend>(base + 0x3965EA0)(tree, dir, strength);
+        reinterpret_cast<Bend>(base + 0x3965F70)(tree, dir, strength);
         // The rope's flex, as the local pull leaves it (arbol-cuerda-4 R2): visual only.
         *reinterpret_cast<float*>(comp + 0x4E0) = strength;
         *reinterpret_cast<float*>(comp + 0x4E4) = kBendPerSecond;
@@ -3691,7 +3691,7 @@ bool rope_effect(uintptr_t copy, bool hooked) {
 bool node_world(uintptr_t base, uintptr_t node, float out[3]) {
     using Get = void*(__fastcall*)(uintptr_t, void*);
     alignas(16) uint8_t xf[0x30] = {};
-    reinterpret_cast<Get>(base + 0x2AAC1A0)(node, xf);
+    reinterpret_cast<Get>(base + 0x2AAC270)(node, xf);
     float p[3];
     int16_t sx, sz;
     std::memcpy(p, xf + 0x1C, sizeof p);
@@ -3735,7 +3735,7 @@ bool rope_end(uintptr_t comp, uint8_t slot) {
         if (!is_copy) return true;  // ours: measured only
         std::memset(xf + 0x28, 0, 4);
         reinterpret_cast<Split>(base + 0x51C5D0)(xf);
-        reinterpret_cast<SetWorld>(base + 0x2AAD3A0)(o - 0x28, xf, 0, 1);
+        reinterpret_cast<SetWorld>(base + 0x2AAD470)(o - 0x28, xf, 0, 1);
         g_rope_end_sets.fetch_add(1, std::memory_order_relaxed);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {

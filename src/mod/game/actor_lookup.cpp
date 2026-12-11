@@ -10,7 +10,7 @@
 
 namespace cdmp::game {
 namespace {
-namespace off = build_3999;
+namespace off = build_4014;
 
 // Hash table of the ClientActorManager (same layout as the server's).
 constexpr uint32_t kManager_Table = 0x08;
@@ -165,7 +165,7 @@ std::string interp_diag(uint32_t key) {
 std::optional<proto::Quat> actor_world_rotation(uint32_t key) {
     auto actor = find_actor(key);
     if (!actor) return std::nullopt;
-    auto components = read_ptr(*actor + build_3999::kActor_ComponentTable);
+    auto components = read_ptr(*actor + build_4014::kActor_ComponentTable);
     if (!components) return std::nullopt;
     auto ts = read_ptr(*components + kComponents_TransformSync);
     if (!ts) return std::nullopt;

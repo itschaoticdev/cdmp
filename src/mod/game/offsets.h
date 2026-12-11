@@ -6,9 +6,9 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace cdmp::game::build_3999 {
+namespace cdmp::game::build_4014 {
 
-// CrimsonDesert.exe 1.0.0.3999 (Steam build 27279318, PE 0x6B196C20, 12-09). Ported OFFLINE from 3850
+// CrimsonDesert.exe 1.0.0.3999 (Steam build 27279318, PE 0x6B1B65C1, 12-09). Ported OFFLINE from 3850
 // (docs/research/port-3999.md): RTTI stripped, about half the message ids renumbered (all mapped), one
 // used layout changed (DoFrameEventReq entries 685 -> 720 B), the mod's struct offsets checked per class
 // (tools/port/field_diff.py: all kept). Below, the 3850 notes:
@@ -17,7 +17,7 @@ namespace cdmp::game::build_3999 {
 // 3840 itself was ported from 3460 and
 // 2976 (docs/research/port-3840.md); struct offsets carried from 3732 (tester-verified).
 // RVAs quoted in comments below are still the 2976 ones from the research.
-inline constexpr uint32_t kPeTimestamp = 0x6B196C20;
+inline constexpr uint32_t kPeTimestamp = 0x6B1B65C1;
 inline constexpr uintptr_t kImageBase = 0x140000000;  // fixed, no ASLR
 
 // Static globals (RVAs).
@@ -28,8 +28,8 @@ inline constexpr uintptr_t kStaticPlayerPos = 0x70B55E0;  // vec3 world pos (cro
 // threads, [kClientFrameClockMs] + [kClientFrameClockUs] / 1000 (cached per
 // frame; checked live against our Req timestamps); handlers add the server
 // offset [kClientClockBias].
-inline constexpr uintptr_t kClientClock = 0x16F0BD0;
-inline constexpr uint8_t kClientClockHead[] = {0x80, 0x3D, 0x2A, 0xCD, 0x8C, 0x05, 0x00, 0x75, 0x17};
+inline constexpr uintptr_t kClientClock = 0x16F0CA0;
+inline constexpr uint8_t kClientClockHead[] = {0x80, 0x3D, 0x5A, 0xCC, 0x8C, 0x05, 0x00, 0x75, 0x17};
 inline constexpr uintptr_t kClientFrameClockMs = 0x6FBD928;  // u64
 inline constexpr uintptr_t kClientFrameClockUs = 0x6FBD940;  // u64
 inline constexpr uintptr_t kClientClockBias = 0x70A6798;     // i64, set by ServerTimeInfoAck
@@ -203,7 +203,7 @@ inline constexpr uint8_t kPinShapeCount = 14, kPinColourCount = 15;
 // Minimap icon of an actor (mapa-minimapa.md §2, §4): 0x9E89C0(minimap
 // component, u16* icon, u16* sub icon, u8* a, u8* b), void; component +0x08 =
 // actor. Icon keys come from a table of u16 at [[[[exe+root]]+8]+0x270].
-inline constexpr uintptr_t kMinimapIconDecide = 0xB8D1D0;
+inline constexpr uintptr_t kMinimapIconDecide = 0xB8D2A0;
 inline constexpr uint8_t kMinimapIconDecideHead[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18, 0x55};
 inline constexpr uintptr_t kMinimapIconRoot = 0x70A6888;
 inline constexpr uintptr_t kMinimapIconRootAlt = 0x70A6890;  // used under a TLS flag
@@ -218,7 +218,7 @@ inline constexpr uint32_t kActor_Key = 0x60;                 // u32 actor key
 // so its arguments tell us the item ids, which no packet to our own client
 // carries. rcx = server actor (u32 key at +0x60), r8 = u32* serial,
 // r9 = vector {item* data, u32 count at +8}, items {u32 itemKey, u16 slot, pad} (8 B).
-inline constexpr uintptr_t kServerOtherEquipWriter = 0x2E3BB50;
+inline constexpr uintptr_t kServerOtherEquipWriter = 0x2E3BC20;
 inline constexpr uint8_t kServerOtherEquipWriterHead[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x4C, 0x89, 0x4C,
                                                           0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x55};
 inline constexpr uint32_t kServerActor_Key = 0x60;
@@ -287,7 +287,7 @@ inline constexpr size_t kRemoteCatchSceneId = 0x0E;  // 16 B
 // scene id 16 B. A tree becomes a gimmick (an actor) only near each player,
 // on each PC on its own (interacciones-mundo.md §1.1).
 inline constexpr uint16_t kOpUpdateOnDemandGimmickAck = 3093;
-inline constexpr uintptr_t kServerDockingWriter = 0x2DB45B0;
+inline constexpr uintptr_t kServerDockingWriter = 0x2DB4680;
 inline constexpr uint8_t kServerDockingWriterHead[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x55, 0x56, 0x57,
                                                        0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57};
 // ActorLoadDataAck: Transform at the end (position, rotation quaternion, scale).
@@ -317,7 +317,7 @@ inline constexpr uint8_t kPointClimbEnterHead[] = {0x4C, 0x8B, 0xDC, 0x49, 0x89,
 // which a network-driven horse copy has until its first action: crash at
 // +0x76 reading 0x10. Nothing to advance -> return 0 (as the caller does when
 // the rate is <= 0).
-inline constexpr uintptr_t kActionLayerAdvance = 0x228F150;
+inline constexpr uintptr_t kActionLayerAdvance = 0x228F220;
 inline constexpr uint8_t kActionLayerAdvanceHead[] = {0x48, 0x8B, 0xC4, 0x57, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00, 0xC5, 0xF8, 0x29, 0x78, 0xD8};
 // Advances both action layers of a character-control component
 // (rcx = component; +0x08 actor; layers at +0x88 / +0x90, each with the
@@ -327,7 +327,7 @@ inline constexpr uint8_t kActionLayerAdvanceHead[] = {0x48, 0x8B, 0xC4, 0x57, 0x
 // caller's defaults when it is skipped. A layer with a chart and no playback
 // crashes more than one function below it (live test 2026-10-03: exe+0x1F63FE6
 // and exe+0x232D5FF), so the puppet's update is skipped in that state.
-inline constexpr uintptr_t kActionLayersAdvance = 0x268ED10;
+inline constexpr uintptr_t kActionLayersAdvance = 0x268EDE0;
 inline constexpr uint8_t kActionLayersAdvanceHead[] = {0x48, 0x8B, 0xC4, 0x41, 0x55, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x68, 0xC5, 0xF8, 0x29, 0x70, 0xC8};
 inline constexpr uint32_t kControl_Layer0 = 0x88;
 inline constexpr uint32_t kLayer_Current = 0x10;  // the layer's current action
@@ -357,9 +357,9 @@ inline constexpr uint8_t kLayerActionReadHead[] = {0x48, 0x8B, 0xC4, 0x48, 0x89,
 // although the code right after (0x266F64C) tests it for null (karna 2026-12-03 23:37:19:
 // "Fault exe+0x266F622 reading 0x28", horse copy 0xB010F002 with no action for 6220
 // steps). A mid hook at kLayerRecordSite+9 jumps past the read (+0x1B) when it is null,
-// leaving [layer+0x38] 0; the game's own null path follows. Site = 0x268D834..0x266F62F
+// leaving [layer+0x38] 0; the game's own null path follows. Site = 0x268D904..0x266F62F
 // (on 3840 the same bytes at 0x266F724).
-inline constexpr uintptr_t kLayerRecordSite = 0x268D834;
+inline constexpr uintptr_t kLayerRecordSite = 0x268D904;
 inline constexpr uint8_t kLayerRecordSiteHead[] = {0x48, 0x8B, 0x44, 0x24, 0x48, 0x49, 0x89, 0x46, 0x18, 0x48, 0x8B, 0x44, 0x24, 0x48, 0x48, 0x8B, 0x48, 0x28, 0x0F, 0xB7, 0x41, 0x66, 0x66, 0x41, 0x89, 0x46, 0x38};
 inline constexpr uint32_t kLayerRecordHookAt = 0x09;   // mov rax, [rsp+0x48] (5 bytes)
 inline constexpr uint32_t kLayerRecordResume = 0x1B;   // imul rdx, r12, 0x78
@@ -370,7 +370,7 @@ inline constexpr uint32_t kLayerRecordResume = 0x1B;   // imul rdx, r12, 0x78
 // after (0x266FE78) already skips a layer whose +0x18 is null; the flag read there (dil)
 // only picks one of two blend writes. A mid hook at +0x14 sets edi 0 and jumps to +0x1C
 // when the action or its +0x28 is null.
-inline constexpr uintptr_t kLayerPlaySite = 0x268E030;
+inline constexpr uintptr_t kLayerPlaySite = 0x268E100;
 inline constexpr uint8_t kLayerPlaySiteHead[] = {0x49, 0x8B, 0x47, 0x30, 0x0F, 0xB6, 0x58, 0x1B, 0x49, 0x8B, 0x84, 0xDF, 0x88, 0x00, 0x00, 0x00,
                                                  0x48, 0x8B, 0x48, 0x18, 0x48, 0x8B, 0x41, 0x28, 0x0F, 0xB6, 0x78, 0x7E, 0x49, 0x8B, 0x4F, 0x08};
 inline constexpr uint32_t kLayerPlayHookAt = 0x14;  // mov rax, [rcx+0x28]
@@ -381,43 +381,43 @@ inline constexpr uint32_t kLayerPlayResume = 0x1C;  // mov rcx, [r15+8]
 // loaded; the game crashed). Its loop (0x2670E26) already skips a layer whose +0x18 is null and
 // bpl only picks one of two blend writes, as in the fifth. A mid hook at +0x1F sets ebp 0 and
 // jumps to +0x27 when the action or its +0x28 is null.
-inline constexpr uintptr_t kLayerPlaySite2 = 0x268F04E;
+inline constexpr uintptr_t kLayerPlaySite2 = 0x268F11E;
 inline constexpr uint8_t kLayerPlaySite2Head[] = {0x48, 0x8B, 0x41, 0x30, 0x48, 0x8D, 0xB1, 0x88, 0x00, 0x00, 0x00, 0x4C, 0x8B, 0xF1,
                                                   0x44, 0x0F, 0xB6, 0x60, 0x1B, 0x4A, 0x8B, 0x84, 0xE1, 0x88, 0x00, 0x00, 0x00,
                                                   0x48, 0x8B, 0x50, 0x18, 0x48, 0x8B, 0x42, 0x28, 0x0F, 0xB6, 0x68, 0x7E, 0x48, 0x8B, 0x41, 0x08};
 inline constexpr uint32_t kLayerPlay2HookAt = 0x1F;  // mov rax, [rdx+0x28]
 inline constexpr uint32_t kLayerPlay2Resume = 0x27;  // mov rax, [rcx+8]
 // Seventh (0.5.45): 0xB9E430, called per entry by the loop at 0x9C32DDE (0x150-byte entries),
-// takes a table pointer for the entry from 0x25275A0 and reads its +8 with no check (Azero273
+// takes a table pointer for the entry from 0x2527670 and reads its +8 with no check (Azero273
 // 2026-12-07 06:09 session, 0.5.43 host: "Fault exe+0xB9E4CF reading 0x8", rbx 0, 0.14 s after
 // the other player's character packets went in; the game crashed). Its own "nothing to do"
-// path (0xBBE1F0: result 0, which the loop takes as fine) follows; rbx is loaded again before
+// path (0xBBE2C0: result 0, which the loop takes as fine) follows; rbx is loaded again before
 // any later use. Caught at the fault (no patch), only for that read with rbx null.
-inline constexpr uintptr_t kEntryLookupSite = 0xBBDE96;
+inline constexpr uintptr_t kEntryLookupSite = 0xBBDF66;
 inline constexpr uint8_t kEntryLookupSiteHead[] = {0xFF, 0x90, 0xA0, 0x01, 0x00, 0x00, 0x88, 0x45,
                                                    0xF3, 0x0F, 0xB6, 0x53, 0x08, 0x48, 0x8B, 0xCE};
 inline constexpr uint32_t kEntryLookupFaultAt = 0x09;  // movzx edx, byte [rbx+8]
-inline constexpr uintptr_t kEntryLookupResume = 0xBBE1F0;
+inline constexpr uintptr_t kEntryLookupResume = 0xBBE2C0;
 inline constexpr uint8_t kEntryLookupResumeHead[] = {0x45, 0x89, 0x26, 0x80, 0x7D, 0xF3, 0x00, 0x0F, 0x84};
 // 0.5.46: the cause behind the seventh. ClientSkillActorComponent (vtable 0x5B63948) keeps its
-// skills at +0x58 (0x150-byte entries, count u32 at +0x60). 0x25275A0(entry) gives a skill's
+// skills at +0x58 (0x150-byte entries, count u32 at +0x60). 0x2527670(entry) gives a skill's
 // level data: by id +0xEA (table, level index +0x134) or id +0xE8 (table, level +0x144 in
 // 1..max); 0 when this game has no data for it. 167 of its 450 callers use the result with no
 // check. The other player's copy brought a skill this game has none for (Azero273 + rkc10
 // 12-07: slot 18 -> 0xB9E4CF, then slot 24 0x9C335E0 -> 0xB9EAF0 -> "Fault exe+0xB9EB22
 // reading 0x48", twice). Hooks at the entry of the two loops over the list (slots 18 and 24)
 // move such entries past the count first; nothing changes for a list the game could use.
-inline constexpr uintptr_t kSkillLookup = 0x25275A0;
+inline constexpr uintptr_t kSkillLookup = 0x2527670;
 inline constexpr uint8_t kSkillLookupHead[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x0F, 0xB7, 0x91, 0xEA, 0x00, 0x00, 0x00};
-inline constexpr uintptr_t kSkillLoopA = 0x97E7110;  // vtable slot 18 (thunk 0xBBC510)
+inline constexpr uintptr_t kSkillLoopA = 0x96BF580;  // vtable slot 18 (thunk 0xBBC5E0)
 inline constexpr uint8_t kSkillLoopAHead[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57};
-inline constexpr uintptr_t kSkillLoopB = 0x97E8470;  // vtable slot 24 (thunk 0xBBC740)
+inline constexpr uintptr_t kSkillLoopB = 0x96BF7E0;  // vtable slot 24 (thunk 0xBBC810)
 inline constexpr uint8_t kSkillLoopBHead[] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x56, 0x57, 0x41, 0x56, 0xB8, 0x80};
 // 0.5.47: the same lookup on a skill built from incoming data, not from the list (Freelance host +
-// karna 12-08 00:54, 0.5.46: "Fault exe+0xBC0165 reading 0x15", r13 0, 2.5 min after karna's character
+// karna 12-08 00:54, 0.5.46: "Fault exe+0xBC0235 reading 0x15", r13 0, 2.5 min after karna's character
 // went in; the game crashed). 0xBA06E0 (called from 0xDD7910) builds a skill entry at [rbp-0x30]
-// (0x250AD10 / 0x250B160), r13 = 0x25275A0(entry), then reads [r13+0x15] with no check. Its own error
-// exits store an error code (a dword the game sets at start, 0x702F970) to [rsi] and jump to 0xBC0319
+// (0x250AD10 / 0x250B160), r13 = 0x2527670(entry), then reads [r13+0x15] with no check. Its own error
+// exits store an error code (a dword the game sets at start, 0x702F970) to [rsi] and jump to 0xBC03E9
 // (frees [rbp-0x50], returns rsi); the caller (0xDD7B2C) treats non-zero as "didn't work". Caught at the
 // fault (no patch), only for that read with r13 null.
 // 0.5.48: a fresh copy whose layer plays nothing yet (Justin guest + Kiara host 12-08 16:13, 0.5.47:
@@ -439,30 +439,30 @@ inline constexpr EmptyActionRead kEmptyActionReads[] = {
     {0xA015A9, {0x48, 0x8B, 0x41, 0x28}, 0, 1},   // mov rax, [rcx+0x28]
     {0xA0169D, {0x4C, 0x8B, 0x49, 0x28}, 9, 1},   // mov r9, [rcx+0x28]
     {0xA01801, {0x4C, 0x8B, 0x49, 0x28}, 9, 1},   // mov r9, [rcx+0x28]
-    {0x268E815, {0x4C, 0x8B, 0x48, 0x28}, 9, 0},  // mov r9, [rax+0x28]
+    {0x268E8E5, {0x4C, 0x8B, 0x48, 0x28}, 9, 0},  // mov r9, [rax+0x28]
     // 0.5.49 (Justin 12-08 16:38 on 0.5.48, right after the zero page was handed out once): 0x22794DE loads
     // [r15+0x28] BEFORE its own "test r15,r15 / je" (the compiler hoisted it) - with r15 null the je path
     // never uses rdi, so stepping over with the zero page lets the game's own null branch run.
-    {0x228DBE2, {0x49, 0x8B, 0x7F, 0x28}, 7, 15}, // mov rdi, [r15+0x28]
+    {0x228DCB2, {0x49, 0x8B, 0x7F, 0x28}, 7, 15}, // mov rdi, [r15+0x28]
     // 0.5.50 (presa guest + hunter host 12-08 19:20 on 0.5.49): same function, a later read of the boxed
-    // action ([r12] -> rax, null): "Fault exe+0x228DE7F reading 0x28". With the zero page the next
+    // action ([r12] -> rax, null): "Fault exe+0x228DF4F reading 0x28". With the zero page the next
     // "cmp byte [rcx+0x7a], r14b" sees 0 = r14b (r14d zeroed at 0x2279514), so the je skips the
     // [rax+0x38] read after it.
-    {0x228DE7F, {0x48, 0x8B, 0x48, 0x28}, 1, 0},  // mov rcx, [rax+0x28]
+    {0x228DF4F, {0x48, 0x8B, 0x48, 0x28}, 1, 0},  // mov rcx, [rax+0x28]
     // 0.5.51 (Easter 12-08 21:07 on 0.5.50, after the zero page was handed out 3 times): the boxed action's
-    // +0x18 read directly - "Fault exe+0x228DF07 reading 0x18", rax 0. Only "cmp byte [rcx+0x118],0 / jl"
+    // +0x18 read directly - "Fault exe+0x228DFD7 reading 0x18", rax 0. Only "cmp byte [rcx+0x118],0 / jl"
     // and stack math follow, then ret, so the zero page is safe.
-    {0x228DF07, {0x48, 0x8B, 0x48, 0x18}, 1, 0, 0x18},  // mov rcx, [rax+0x18]
+    {0x228DFD7, {0x48, 0x8B, 0x48, 0x18}, 1, 0, 0x18},  // mov rcx, [rax+0x18]
     // 0.5.51, found by scanning the same function's chunks for every [r12] box read (not crashed yet):
     // both read only the float at +0x20 for sin/cos.
-    {0x228DD22, {0x48, 0x8B, 0x48, 0x28}, 1, 0},  // mov rcx, [rax+0x28]
-    {0x228DDC9, {0x48, 0x8B, 0x48, 0x28}, 1, 0},  // mov rcx, [rax+0x28]
+    {0x228DDF2, {0x48, 0x8B, 0x48, 0x28}, 1, 0},  // mov rcx, [rax+0x28]
+    {0x228DE99, {0x48, 0x8B, 0x48, 0x28}, 1, 0},  // mov rcx, [rax+0x28]
 };
-// 0.5.51: right after the second play guard (kLayerPlaySite2, resume +0x27 = 0x268F075) the same function
+// 0.5.51: right after the second play guard (kLayerPlaySite2, resume +0x27 = 0x268F145) the same function
 // reads a flag through actor->+8->+0x68->+0x58->+0x48->+0x34 (bit 19 into r15b) with no checks; a fresh copy
-// has nothing there (Easter guest + Angerick host 12-08 21:05 on 0.5.50: "Fault exe+0x268F081 reading 0x48",
-// rax 0; hunter 19:20 "Fault exe+0x268F075" on the same path). The flag only picks between two blend writes
-// in the per-layer loop at 0x268F091, whose own checks are null-safe: at a fault on any link (base null),
+// has nothing there (Easter guest + Angerick host 12-08 21:05 on 0.5.50: "Fault exe+0x268F151 reading 0x48",
+// rax 0; hunter 19:20 "Fault exe+0x268F145" on the same path). The flag only picks between two blend writes
+// in the per-layer loop at 0x268F161, whose own checks are null-safe: at a fault on any link (base null),
 // r15b = 0 and the loop starts.
 struct FlagChainRead {
     uintptr_t rva;
@@ -471,18 +471,18 @@ struct FlagChainRead {
     uint8_t fault_addr;     // the offset it reads at
 };
 inline constexpr FlagChainRead kFlagChainReads[] = {
-    {0x268F075, {0x48, 0x8B, 0x41, 0x08}, 1, 0x08},  // mov rax, [rcx+8]
-    {0x268F079, {0x48, 0x8B, 0x50, 0x68}, 0, 0x68},  // mov rdx, [rax+0x68]
-    {0x268F07D, {0x48, 0x8B, 0x42, 0x58}, 2, 0x58},  // mov rax, [rdx+0x58]
-    {0x268F081, {0x48, 0x8B, 0x50, 0x48}, 0, 0x48},  // mov rdx, [rax+0x48]
-    {0x268F085, {0x44, 0x8B, 0x7A, 0x34}, 2, 0x34},  // mov r15d, [rdx+0x34]
+    {0x268F145, {0x48, 0x8B, 0x41, 0x08}, 1, 0x08},  // mov rax, [rcx+8]
+    {0x268F149, {0x48, 0x8B, 0x50, 0x68}, 0, 0x68},  // mov rdx, [rax+0x68]
+    {0x268F14D, {0x48, 0x8B, 0x42, 0x58}, 2, 0x58},  // mov rax, [rdx+0x58]
+    {0x268F151, {0x48, 0x8B, 0x50, 0x48}, 0, 0x48},  // mov rdx, [rax+0x48]
+    {0x268F155, {0x44, 0x8B, 0x7A, 0x34}, 2, 0x34},  // mov r15d, [rdx+0x34]
 };
-inline constexpr uintptr_t kFlagChainLoop = 0x268F091;
+inline constexpr uintptr_t kFlagChainLoop = 0x268F161;
 inline constexpr uint8_t kFlagChainLoopHead[] = {0x40, 0x32, 0xFF};   // xor dil, dil
-inline constexpr uintptr_t kSkillUseSite = 0xBC0165;
+inline constexpr uintptr_t kSkillUseSite = 0xBC0235;
 inline constexpr uint8_t kSkillUseSiteHead[] = {0x41, 0x0F, 0xB6, 0x45, 0x15, 0x41, 0xB8, 0xFF, 0xFF, 0x00, 0x00};
-inline constexpr uintptr_t kSkillUseExit = 0xBC0319;
-inline constexpr uint8_t kSkillUseExitHead[] = {0x48, 0x8D, 0x3D, 0xE0, 0x61, 0x15, 0x05, 0x48, 0x89, 0x7D, 0xB0};
+inline constexpr uintptr_t kSkillUseExit = 0xBC03E9;
+inline constexpr uint8_t kSkillUseExitHead[] = {0x48, 0x8D, 0x3D, 0x10, 0x61, 0x15, 0x05, 0x48, 0x89, 0x7D, 0xB0};
 inline constexpr uintptr_t kSkillUseErrorCode = 0x702F970;
 inline constexpr uint32_t kSkillList = 0x58;
 inline constexpr uint32_t kSkillCount = 0x60;
@@ -511,4 +511,4 @@ inline constexpr size_t kLoadPositionFromEnd = 154;
 inline constexpr float kLoadingParkHeight = 1000.0f;
 inline constexpr float kLoadingParkRadius = 5.0f;
 
-}  // namespace cdmp::game::build_3999
+}  // namespace cdmp::game::build_4014

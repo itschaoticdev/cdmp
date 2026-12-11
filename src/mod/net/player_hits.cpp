@@ -47,7 +47,7 @@ constexpr size_t kHitBaseSize = 16;
 constexpr uint8_t kHitHasTemplates = 1, kHitStaggers = 2;
 constexpr uint32_t kStatHP = 0x000F4240;
 constexpr uint32_t kPuppetPlayer = 0xA010F001;
-constexpr size_t kTargetEntry = cdmp::game::build_3999::kFrameEventEntry;  // DoFrameEventReq target entry size (game/offsets.h)
+constexpr size_t kTargetEntry = cdmp::game::build_4014::kFrameEventEntry;  // DoFrameEventReq target entry size (game/offsets.h)
 constexpr size_t kAccessor = 0x1F7;      // FrameEventAccessor: u8 type | ...
 constexpr size_t kAccessorHash = 0x1F9;  // type 0: u8 type | u8 slot | u32 action hash
 constexpr size_t kFirstEntry = 0x203;

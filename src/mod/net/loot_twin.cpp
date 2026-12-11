@@ -46,7 +46,7 @@ constexpr uint16_t kOpInteractionDoStepSuccessAck = 2494;          // u32 player
 constexpr uint16_t kOpAttackerAck = 2288;           // PostProcessAttackResult_AttackerAck: u32 attacker | u32 target
 constexpr uint16_t kOpRemoveActorAck = 2514;        // 04 | u32 0 | u8 reason | n x u32 key
 constexpr uint8_t kSpawnReasonCheat = 33;
-constexpr size_t kTargetEntry = cdmp::game::build_3999::kFrameEventEntry, kFirstEntry = 0x203;
+constexpr size_t kTargetEntry = cdmp::game::build_4014::kFrameEventEntry, kFirstEntry = 0x203;
 
 // The guest earns loot from a copy it hit lately, close to it; a few at most.
 constexpr uint64_t kHitWindowMs = 30000;

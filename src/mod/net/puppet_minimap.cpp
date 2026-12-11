@@ -19,7 +19,7 @@
 
 namespace cdmp::net {
 namespace {
-namespace off = game::build_3999;
+namespace off = game::build_4014;
 
 constexpr uint32_t kPuppetPlayer = 0xA010F001;
 
