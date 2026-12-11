@@ -25,6 +25,7 @@
 #include "common/jump_confirm.h"
 #include "common/load_transform.h"
 #include "common/move_parent.h"
+#include "common/ride_math.h"
 #include "mod/game/actor_lookup.h"
 #include "mod/game/game_clock.h"
 #include "mod/game/offsets.h"
@@ -2306,10 +2307,36 @@ void ride_horse(const Bytes& rider_req, uint64_t now, uint64_t delay_ms) {
     if (!g_horse_spawned) return;
     Bytes h = rider_req;
     std::memcpy(h.data() + 0x00, &kPuppetHorse, 4);
-    std::memcpy(h.data() + 0x04, rider_req.data() + off::kMoveWorld, 12);         // horse position
-    std::memcpy(h.data() + 0x10, rider_req.data() + off::kMoveWorld + 0x0C, 16);  // horse rotation
-    std::memcpy(h.data() + 0x4C, rider_req.data() + off::kMoveWorld, 12);  // Path.local = world, no parent
-    std::memcpy(h.data() + 0x58, rider_req.data() + off::kMoveWorld + 0x0C, 16);
+    // The horse's world pose: Path.world on older builds; since game 3840 that is all zero
+    // and the pose is worked out from the rider's world pose (+0x4C/+0x58) and seat offset
+    // (+0x04/+0x10) instead (ride_math.h, caballo-4014.md).
+    float pose[7];  // x y z, qx qy qz qw
+    std::memcpy(pose, rider_req.data() + off::kMoveWorld, sizeof pose);
+    static std::atomic<int> s_logged{0};
+    if (pose[0] == 0.0f && pose[1] == 0.0f && pose[2] == 0.0f) {
+        auto f = [&](size_t o) {
+            float v;
+            std::memcpy(&v, rider_req.data() + o, 4);
+            return v;
+        };
+        const ride_math::Pose world{{f(0x4C), f(0x50), f(0x54)}, {f(0x58), f(0x5C), f(0x60), f(0x64)}};
+        const ride_math::Pose seat{{f(0x04), f(0x08), f(0x0C)}, {f(0x10), f(0x14), f(0x18), f(0x1C)}};
+        const auto hp = ride_math::horse_from_rider(world, seat);
+        if (!hp) {
+            if (s_logged.fetch_add(1) < 3) log::info("Puppet: horse pose from the rider refused (seat or rotation odd)");
+            return;
+        }
+        if (s_logged.fetch_add(1) == 0) {
+            log::info("Puppet: horse pose from the rider's seat (game 4014 path), seat {:.2f},{:.2f},{:.2f}", seat.p.x,
+                      seat.p.y, seat.p.z);
+        }
+        const float out[7] = {hp->p.x, hp->p.y, hp->p.z, hp->q.x, hp->q.y, hp->q.z, hp->q.w};
+        std::memcpy(pose, out, sizeof pose);
+    }
+    std::memcpy(h.data() + 0x04, pose, 12);      // horse position
+    std::memcpy(h.data() + 0x10, pose + 3, 16);  // horse rotation
+    std::memcpy(h.data() + 0x4C, pose, 12);      // Path.local = world, no parent
+    std::memcpy(h.data() + 0x58, pose + 3, 16);
     const float one[3] = {1.0f, 1.0f, 1.0f};
     std::memcpy(h.data() + 0x68, one, sizeof one);
     std::memset(h.data() + off::kMoveParent, 0xFF, 8);

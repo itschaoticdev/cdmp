@@ -507,10 +507,18 @@ inline constexpr uint32_t kLayerActionReadFix1 = 0x18;  // from kLayerActionRead
 inline constexpr uintptr_t kLayerActionReadSite2 = 0x9F1C70;
 inline constexpr uint8_t kLayerActionReadSite2Head[] = {0x4C, 0x8B, 0x53, 0x60, 0x49, 0x8B, 0x4A, 0x08, 0x4C, 0x8B, 0x59, 0x68, 0x4D, 0x8B, 0x43, 0x40, 0x49, 0x8B, 0x40, 0x30, 0x0F, 0xB6, 0x50, 0x1B, 0x49, 0x8B, 0x84, 0xD0, 0x88, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x50, 0x10, 0x0F, 0xB6, 0xAA, 0x17, 0x01, 0x00, 0x00};
 inline constexpr uint32_t kLayerActionReadFix2 = 0x20;  // from kLayerActionReadSite2
+// 4014 (checked 12-11, docs/research/caballo-4014.md): vf7 (Enter) of the RideOn vtable 0x5B82F18 and of
+// the RideOff vtable 0x5B82E78; 3850 0x7B6060 / 0x7B7030 (vtables 0x5B36238 / 0x5B36290). Same layout of
+// both vtables (every slot +0x1AEC0) and same function lengths (1593 / 1716 B, only rel32s differ).
 inline constexpr uintptr_t kRideOnEnter = 0x7D0F20;
 inline constexpr uintptr_t kRideOffEnter = 0x7D1EF0;
+// kRideEnter = kRideOnEnter, only so tools/port/check_heads.py checks kRideEnterHead (the shared head the
+// mod compares at both); kRideOffEnterHead checks the RideOff copy of it.
+inline constexpr uintptr_t kRideEnter = 0x7D0F20;
 inline constexpr uint8_t kRideEnterHead[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10, 0x48,
                                              0x89, 0x70, 0x18, 0x55, 0x57, 0x41, 0x54, 0x41};
+inline constexpr uint8_t kRideOffEnterHead[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10, 0x48,
+                                                0x89, 0x70, 0x18, 0x55, 0x57, 0x41, 0x54, 0x41};
 inline constexpr uint8_t kLoadKindMount = 5;  // ActorLoadDataAck +0x0D: 1 player, 5 mount
 inline constexpr uint32_t kMethod_Actor = 0x20;       // movement method -> its actor
 inline constexpr uint32_t kActor_OwnerUser = 0x90;    // u32 owning user key (0 = none)

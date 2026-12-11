@@ -1094,10 +1094,7 @@ DWORD WINAPI late_init(LPVOID param) {
             new std::wstring(init->dir), 0, nullptr));
         // The co-op link sets the puppet offset (it depends on who is connected).
         net::puppet_set_horse_enabled(init->coop_horse);
-        if (init->coop_horse_wanted && !init->coop_horse) {
-            log::info("Co-op: the other player's horse is off on game 3850 (not ported yet; their character "
-                      "rides at their real position). [coop] horse_3850=1 turns it on for testing");
-        }
+        if (init->coop_horse) log::info("Co-op: the other player's horse copy is on ([coop] horse=1, test build)");
         net::puppet_set_equip_enabled(init->coop_equip);
         // The mirrored damage and the other player's hits on our enemies'
         // copies would both hurt the same enemy: hits win.
