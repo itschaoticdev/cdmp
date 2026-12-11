@@ -39,6 +39,12 @@ inline constexpr uintptr_t kClientClockBias = 0x70A6798;     // i64, set by Serv
 inline constexpr uintptr_t kFieldTimeClient = 0x6ED6238;
 inline constexpr uint16_t kOpSetFieldTimeReq = 2728;  // FieldTime(31) | u8 flag | u32 key
 inline constexpr uint16_t kOpSetFieldTimeAck = 2840;  // u32 key | FieldTime(31)
+// 12-11: these were raw numbers in player_hits / piece4_test / mod.cpp and kept old builds' ids
+// (2927 = ActivateContentsPhaseGamePlayTriggerInfoAck on 4014). As kOp constants the port fixes them.
+// AttackByCollisionReq: victim | attacker | u32 | vec3 point | vec3 dir | u32 projectile | u32
+// (44 B, same 7 fields on 3850 and 4014: troc_layout.py).
+inline constexpr uint16_t kOpAttackByCollisionReq = 2244;
+inline constexpr uint16_t kOpVaryStatByAccInputReq = 2764;  // u32 key | u32 stat | i64 delta (16 B)
 
 // vtables (RVAs), used to validate every hop of the chain.
 inline constexpr uintptr_t kVtClientActorManager = 0x5B9F1F8;

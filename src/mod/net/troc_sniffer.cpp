@@ -21,6 +21,7 @@
 #include "common/byte_ring.h"
 #include "mod/game/actor_lookup.h"
 #include "mod/game/game_clock.h"
+#include "mod/game/hook_head.h"
 #include "mod/game/offsets.h"
 #include "mod/game/rtti.h"
 #include "mod/game/safe_memory.h"
@@ -177,11 +178,14 @@ constexpr uint64_t kMaxC2SWaitMs = 3000;
 thread_local bool t_posting = false;
 
 // The world's loading (the tunnel walk into the world): from the game's
-// GameLoadingStartReq (C>S 2437, payload 0) to 1.5 s after its
-// LoadingCompleteAck (S>C 2762), nothing of ours goes in either way: they
+// GameLoadingStartReq (C>S, payload 0) to 1.5 s after its
+// LoadingCompleteAck (S>C), nothing of ours goes in either way: they
 // wait in their queues (analisis-ia2/P5: the horse copy's action went in
 // mid-load; both of Shadow's crashes were in the tunnel). At most 120 s.
-constexpr uint16_t kOpGameLoadingStartReq = 2804, kOpLoadingCompleteAck = 2471;
+// 12-11: kOpGameLoadingStartReq kept 3850's 2804 (ChangeHouseOwnerCharacterAck on 4014) since 0.5.60:
+// check_opcodes.py read only the first constant of the line, so this gate never closed on 3999/4014.
+constexpr uint16_t kOpGameLoadingStartReq = 3125;
+constexpr uint16_t kOpLoadingCompleteAck = 2471;
 constexpr uint64_t kAfterLoadingMs = 1500, kMaxLoadingMs = 120000;
 std::atomic<bool> g_loading{false};
 std::atomic<uint64_t> g_loading_start_ms{0}, g_loading_done_ms{0};
@@ -662,34 +666,6 @@ bool head_matches(uintptr_t addr, const uint8_t* expected, size_t n) {
     return game::safe_read(addr, actual.data(), n) && std::memcmp(actual.data(), expected, n) == 0;
 }
 
-// 0.5.43: feemerboy 12-06 (FlightFreedom / WyvernAndBlackstarBoost / CharacterCreator / InstantSurgery
-// .asi): "function prologues don't match" - another mod hooks the same function, so the sniffer
-// stayed off and with it all of co-op (the other player never appeared, 13 min). The game build is
-// already proven by the PE timestamp; when the only difference is another mod's jump at the start
-// (E9 rel32 or FF 25 jmp [rip], NOP/INT3 padding after it) and the rest of the head is the game's,
-// our mid hook goes on top of theirs: safetyhook moves their jump into our trampoline, both run.
-// Returns "" when the head is usable, else why not (with the bytes found).
-std::string head_usable(uintptr_t addr, const uint8_t* expected, size_t n, bool* other_mod) {
-    *other_mod = false;
-    std::vector<uint8_t> got(n);
-    if (!game::safe_read(addr, got.data(), n)) return "unreadable";
-    if (std::memcmp(got.data(), expected, n) == 0) return {};
-    size_t k = 0;
-    if (got[0] == 0xE9) {
-        k = 5;
-    } else if (n >= 6 && got[0] == 0xFF && got[1] == 0x25) {
-        int32_t disp;
-        std::memcpy(&disp, &got[2], 4);
-        k = disp == 0 ? 14 : 6;  // jmp [rip+0] with the address right after it
-    }
-    std::string bytes;
-    for (uint8_t c : got) bytes += std::format(" {:02X}", c);
-    if (k == 0) return "other bytes:" + bytes;
-    while (k < n && (got[k] == 0x90 || got[k] == 0xCC) && got[k] != expected[k]) ++k;
-    if (k < n && std::memcmp(&got[k], &expected[k], n - k) != 0) return "other bytes:" + bytes;
-    *other_mod = true;
-    return {};
-}
 
 }  // namespace
 
@@ -727,8 +703,8 @@ bool sniffer_install(const std::wstring& dir, HANDLE stop, bool record) {
     const uintptr_t post = base + off::kClientPostPacket;
     const uintptr_t recv = base + off::kClientOnRecvPacket;
     bool post_other = false, recv_other = false;
-    const std::string post_why = head_usable(post, off::kClientPostPacketHead, sizeof off::kClientPostPacketHead, &post_other);
-    const std::string recv_why = head_usable(recv, off::kClientOnRecvPacketHead, sizeof off::kClientOnRecvPacketHead, &recv_other);
+    const std::string post_why = game::head_usable(post, off::kClientPostPacketHead, sizeof off::kClientPostPacketHead, &post_other);
+    const std::string recv_why = game::head_usable(recv, off::kClientOnRecvPacketHead, sizeof off::kClientOnRecvPacketHead, &recv_other);
     if (!post_why.empty() || !recv_why.empty()) {
         log::error("Sniffer: function prologues don't match the expected bytes, not installed (PostPacket: {}; "
                    "OnRecvPacket: {})",

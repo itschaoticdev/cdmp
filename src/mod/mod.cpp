@@ -61,23 +61,42 @@ namespace {
 void log_other_mods() {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
     if (snap == INVALID_HANDLE_VALUE) return;
-    std::string asi;
-    int n = 0;
+    // 0.5.66: every .asi (no cap: LA_Luka runs 24, the old cap was 40 names), and the DLLs loaded from the
+    // game's own folder: ReShade/RenoDX (dxgi.dll), second ASI loaders (version.dll, dinput8.dll) and
+    // the game's own DLLs never showed in the logs before.
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring dir = exe;
+    dir = dir.substr(0, dir.find_last_of(L"\\/") + 1);
+    auto lower = [](std::wstring v) {
+        for (auto& ch : v) ch = static_cast<wchar_t>(towlower(ch));
+        return v;
+    };
+    const std::wstring ldir = lower(dir);
+    auto narrow = [](const std::wstring& w) {
+        std::string out;
+        for (wchar_t ch : w) out += ch < 128 ? static_cast<char>(ch) : '?';
+        return out;
+    };
+    std::string asi, dlls;
+    int n = 0, nd = 0;
     MODULEENTRY32W me{};
     me.dwSize = sizeof me;
     for (BOOL ok = Module32FirstW(snap, &me); ok; ok = Module32NextW(snap, &me)) {
         std::wstring name = me.szModule;
         if (name.size() < 4) continue;
-        std::wstring ext = name.substr(name.size() - 4);
-        for (auto& ch : ext) ch = static_cast<wchar_t>(towlower(ch));
-        if (ext != L".asi" || _wcsicmp(name.c_str(), L"cdmp.asi") == 0) continue;
-        std::string narrow;
-        for (wchar_t ch : name) narrow += ch < 128 ? static_cast<char>(ch) : '?';
-        if (n < 40) asi += (n ? ", " : "") + narrow;
-        ++n;
+        const std::wstring ext = lower(name.substr(name.size() - 4));
+        if (ext == L".asi") {
+            if (_wcsicmp(name.c_str(), L"cdmp.asi") == 0) continue;
+            asi += (n++ ? ", " : "") + narrow(name);
+        } else if (lower(me.szExePath).rfind(ldir, 0) == 0 && ext != L".exe") {
+            std::wstring rel = std::wstring(me.szExePath).substr(dir.size());
+            dlls += (nd++ ? ", " : "") + narrow(rel);
+        }
     }
     CloseHandle(snap);
     log::info("Mods: {} other .asi mod(s) loaded{}{}", n, n ? ": " : "", asi);
+    log::info("Mods: {} DLL(s) loaded from the game folder{}{}", nd, nd ? ": " : "", dlls);
 }
 
 std::wstring module_path(HMODULE module);
@@ -813,7 +832,7 @@ void combat_test_loop() {
                 std::memcpy(b.data(), &npc->key, 4);
                 std::memcpy(b.data() + 4, &hp_stat, 4);
                 std::memcpy(b.data() + 8, &delta, 8);
-                const bool ok = net::sniffer_inject_c2s(packet(2565, b));
+                const bool ok = net::sniffer_inject_c2s(packet(cdmp::game::build_4014::kOpVaryStatByAccInputReq, b));
                 log::info("Combat test T2: VaryStatByAccInputReq(0x{:08X} at {:.1f} m, HP, -5) {}",
                           npc->key, npc->distance, ok ? "queued" : "NOT queued");
             } else {
@@ -831,7 +850,7 @@ void combat_test_loop() {
                 std::memcpy(b.data() + 12, pos, 12);
                 std::memcpy(b.data() + 24, dir, 12);
                 std::memcpy(b.data() + 36, &hash, 4);
-                const bool ok = net::sniffer_inject_c2s(packet(2150, b));
+                const bool ok = net::sniffer_inject_c2s(packet(cdmp::game::build_4014::kOpAttackByCollisionReq, b));
                 log::info("Combat test T3: AttackByCollisionReq(0x{:08X} at {:.1f} m, hash 0x{:08X}) {}",
                           npc->key, npc->distance, hash, ok ? "queued" : "NOT queued");
             }

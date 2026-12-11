@@ -22,6 +22,7 @@
 #include "common/character_no.h"
 #include "common/equip_state.h"
 #include "common/inject_clock.h"
+#include "common/jump_confirm.h"
 #include "common/load_transform.h"
 #include "common/move_parent.h"
 #include "mod/game/actor_lookup.h"
@@ -804,6 +805,10 @@ constexpr float kGapMinJump = 0.5f;   // metres
 constexpr float kGapMaxJump = 15.0f;  // beyond this it's a real teleport (fast travel)
 constexpr float kImpossibleSpeed = 40.0f;  // m/s: faster than any mount; a Move beyond it is a teleport
 uint64_t g_jump_reloads = 0;
+// 0.5.66: a far Move waits for their state position or a second Move (common/jump_confirm.h).
+// Network thread only (puppet_event and puppet_note_remote_position both run on coop's loop).
+jump_confirm::Tracker g_jump_track;
+uint64_t g_jump_held = 0, g_jump_strays = 0;
 constexpr uint64_t kGapStepMs = 50;
 uint64_t g_gap_fills = 0;
 
@@ -2671,15 +2676,42 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 const float dx = b[0] - a[0], dz = b[2] - a[2];
                 const float dist = std::sqrt(dx * dx + dz * dz);
                 const uint64_t dt = ts_new > g_last_move_ts ? ts_new - g_last_move_ts : 0;
-                static uint64_t last_jump_reload = 0;
-                if (dist > kGapMaxJump && (dt == 0 || dist * 1000.0f / static_cast<float>(dt) > kImpossibleSpeed) &&
-                    now - last_jump_reload >= 5000) {
-                    last_jump_reload = now;
-                    jump_reload = true;
-                    if (g_jump_reloads++ < 20) {
-                        log::info("Puppet: their Move jumps {:.1f} m in {} ms; the copy is loaded again at their new "
-                                  "place instead (a jump like that froze it)", dist, dt);
+                const bool is_jump =
+                    dist > kGapMaxJump && (dt == 0 || dist * 1000.0f / static_cast<float>(dt) > kImpossibleSpeed);
+                const bool state_fresh = g_remote_world_ms && GetTickCount64() - g_remote_world_ms < kRemoteWorldFreshMs;
+                const float held_was[3] = {g_jump_track.held_pos[0], g_jump_track.held_pos[1], g_jump_track.held_pos[2]};
+                switch (g_jump_track.push(is_jump, b, state_fresh ? g_remote_world.data() : nullptr, now)) {
+                    case jump_confirm::Verdict::Hold:
+                        // Not applied, not their last Move: the next one is judged from their last real place.
+                        if (g_jump_held++ < 20) {
+                            log::info("Puppet: their Move jumps {:.1f} m in {} ms to ({:.0f}, {:.0f}) but their state "
+                                      "position is {:.0f} m from there; held until a second Move or their state "
+                                      "confirms it",
+                                      dist, dt, b[0], b[2],
+                                      state_fresh ? jump_confirm::flat_dist(b, g_remote_world.data()) : -1.0f);
+                        }
+                        return;
+                    case jump_confirm::Verdict::Stray:
+                        if (g_jump_strays++ < 20) {
+                            log::info("Puppet: the held far Move at ({:.0f}, {:.0f}) was a stray (their next Move is "
+                                      "{:.1f} m from their last place): left out, the copy stays [{} strays]",
+                                      held_was[0], held_was[2], dist, g_jump_strays);
+                        }
+                        break;
+                    case jump_confirm::Verdict::Take: {
+                        static uint64_t last_jump_reload = 0;
+                        if (now - last_jump_reload >= 5000) {
+                            last_jump_reload = now;
+                            jump_reload = true;
+                            if (g_jump_reloads++ < 20) {
+                                log::info("Puppet: their Move jumps {:.1f} m in {} ms ({}); the copy is loaded again "
+                                          "at their new place instead (a jump like that froze it)",
+                                          dist, dt, g_jump_track.why);
+                            }
+                        }
+                        break;
                     }
+                    case jump_confirm::Verdict::Normal: break;
                 }
             }
             g_last_move = payload;
@@ -3227,6 +3259,19 @@ void puppet_note_remote_position(const proto::Vec3& pos) {
     if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) || move_parent::near_origin(p)) return;
     g_remote_world = {p[0], p[1], p[2]};
     g_remote_world_ms = GetTickCount64();
+    // A held far Move (fast travel) that no Move followed yet: their state position caught up with it.
+    if (g_jump_track.held && steady_ms() - g_jump_track.held_ms <= jump_confirm::kHeldMs &&
+        jump_confirm::flat_dist(g_jump_track.held_pos, p) <= jump_confirm::kAgreeDist && puppet_spawned()) {
+        const float h[3] = {g_jump_track.held_pos[0], g_jump_track.held_pos[1], g_jump_track.held_pos[2]};
+        g_jump_track.reset();
+        std::memcpy(g_last_move_pos, h, sizeof g_last_move_pos);
+        // their next Move is judged from here (no second jump reload for the same trip)
+        if (g_last_move.size() == off::kMoveReqSize) std::memcpy(g_last_move.data() + 0x04, h, sizeof h);
+        g_gap_ref_stale = true;
+        request_reload_at(h);
+        log::info("Puppet: their state position reached the held far Move at ({:.0f}, {:.0f}): the copy is loaded "
+                  "again there", h[0], h[2]);
+    }
 }
 
 void puppet_tick() {

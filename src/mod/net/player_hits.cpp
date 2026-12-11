@@ -516,7 +516,7 @@ bool die_by_collision(uint32_t own) {
     std::memcpy(b + 24, dir, sizeof dir);
     std::memcpy(b + 36, &projectile, 4);
     Bytes pkt(5 + sizeof b);
-    const uint16_t op = 2927, len = sizeof b;  // AttackByCollisionReq
+    const uint16_t op = cdmp::game::build_4014::kOpAttackByCollisionReq, len = sizeof b;
     std::memcpy(pkt.data(), &op, 2);
     std::memcpy(pkt.data() + 3, &len, 2);
     std::memcpy(pkt.data() + 5, b, sizeof b);

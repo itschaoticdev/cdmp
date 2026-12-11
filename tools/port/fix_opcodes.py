@@ -46,7 +46,7 @@ for root, _, files in os.walk(src):
         p = os.path.join(root, f)
         raw = open(p, "rb").read()
         text = raw.decode("utf-8", errors="surrogateescape")
-        new = sub(text, r"kOp(\w+)\s*=\s*(\d+)\s*;", 1, 2, os.path.relpath(p, src))
+        new = sub(text, r"kOp(\w+)\s*=\s*(\d+)\s*[;,]", 1, 2, os.path.relpath(p, src))
         if f == "offsets.h":
             new = sub(new, r"\{(\d+),\s*(?:true|false),[^\n]*?//\s*(\w+)", 2, 1, os.path.relpath(p, src) + " kRelayedAcks")
         if new != text:

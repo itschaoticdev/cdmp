@@ -8,6 +8,7 @@
 
 #include <safetyhook.hpp>
 
+#include "mod/game/hook_head.h"
 #include "mod/game/offsets.h"
 #include "mod/game/safe_memory.h"
 #include "mod/log.h"
@@ -237,10 +238,18 @@ void on_pending(safetyhook::Context& ctx) {
 
 bool hook(const Site& site, SafetyHookMid& out, safetyhook::MidHookFn fn) {
     const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    uint8_t head[16];
-    if (!game::safe_read(base + site.rva, head, sizeof head) || std::memcmp(head, site.head, sizeof head) != 0) {
-        log::warn("HorseDiag: {} (exe+0x{:X}) not recognised", site.name, site.rva);
+    // 0.5.66: another mod's jump at the head no longer turns horse and enemy copies off (Alice 12-09, ASCC
+    // .asi on 3850: "CC update (exe+0x9B0460) not recognised" -> "Horse and enemy copies disabled"). As in
+    // the sniffer (0.5.43), our mid hook goes on top of theirs when the rest of the head is the game's.
+    bool other_mod = false;
+    const std::string why = game::head_usable(base + site.rva, site.head, sizeof site.head, &other_mod);
+    if (!why.empty()) {
+        log::warn("HorseDiag: {} (exe+0x{:X}) not recognised: {}", site.name, site.rva, why);
         return false;
+    }
+    if (other_mod) {
+        log::info("HorseDiag: {} (exe+0x{:X}) is already hooked by another mod (a jump at its start, the rest is "
+                  "the game's): our hook goes on top of theirs", site.name, site.rva);
     }
     auto h = safetyhook::MidHook::create(reinterpret_cast<void*>(base + site.rva), fn);
     if (!h) {
