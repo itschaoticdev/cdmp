@@ -48,6 +48,34 @@ for s in range(64):
         votes[c] = votes.get(c, 0) + 1
 best = sorted(votes.items(), key=lambda x: -x[1])
 if not best: sys.exit("FAIL: no slot of the vtable could be ported")
+
+
+def exact_slots(nvt):
+    """Slots whose OLD function code (masked, up to 24 B) is the same at the NEW vtable's slot: breaks a
+    near-tie between sibling classes that share most slots (AICondition_*: slot 2 = mov eax, <class id>; ret)."""
+    n = 0
+    for s in range(64):
+        try: f, g = old.u64(vt + 8 * s) - old.base, new.u64(nvt + 8 * s) - new.base
+        except Exception: break
+        if not cp.in_code(old, f) or not cp.in_code(new, g): break
+        if s == slot: continue
+        ln, k = 0, f   # up to and including the first ret / jmp (the bytes after it are another function)
+        while ln < 24:
+            i = old.insn_at(k)
+            if i is None: break
+            ln += i.size; k += i.size
+            if i.mnemonic in ("ret", "jmp", "int3"): break
+        pat, msk = cp.masked(old, f, ln)
+        if pat and cp.regex(pat, msk).match(bytes(new.img[g:g + len(pat)])): n += 1
+    return n
+
+
+close = [c for c, k in best if k >= best[0][1] - 2]
+if len(close) > 1:
+    scored = sorted(((exact_slots(c), c) for c in close), reverse=True)
+    if scored[0][0] > scored[1][0]:
+        votes[scored[0][1]] = best[0][1] + 3   # the tie-break winner
+        best = sorted(votes.items(), key=lambda x: -x[1])
 # the vtable at the same address wins a near-tie (identical vtables share most slot functions)
 nvt, n = best[0]
 if vt in votes and votes[vt] >= n - 2: nvt, n = vt, votes[vt]
