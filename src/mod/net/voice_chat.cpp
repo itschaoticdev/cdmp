@@ -48,7 +48,29 @@ struct VoiceChat::Api {
 
 VoiceChat::VoiceChat(const VoiceConfig& cfg) : cfg_(cfg), api_(std::make_unique<Api>()) {
     if (!cfg_.enabled) return;
-    if (!resolve()) { state_ = State::Failed; return; }
+    // The mod loads before the game starts Steam (Andrew 12-11: "no ISteamUser" 0.05 s after
+    // load, steam_api64 initialised ~20 s later), so a user that is not there yet is waited for.
+    if (!resolve_exports()) { state_ = State::Failed; return; }
+    state_ = State::Waiting;
+    poll(0);
+}
+
+void VoiceChat::poll(uint32_t now_ms) {
+    // now_ms 0 = the constructor's first try (no clock yet): no timing.
+    if (state_ != State::Waiting || (now_ms != 0 && now_ms < next_try_ms_)) return;
+    if (first_try_ms_ == 0 && now_ms != 0) first_try_ms_ = now_ms;
+    const char* why = nullptr;
+    if (!resolve_user(why)) {
+        if (first_try_ms_ != 0 && now_ms - first_try_ms_ > kWaitForSteamMs) {
+            log::warn("Voice: {} after {} s; voice off", why, kWaitForSteamMs / 1000);
+            state_ = State::Failed;
+            return;
+        }
+        if (!wait_logged_) log::info("Voice: {} yet; waiting for the game to start Steam", why);
+        wait_logged_ = true;
+        if (now_ms != 0) next_try_ms_ = now_ms + 2000;
+        return;
+    }
     state_ = State::On;
     player_ = std::thread([this] { player_main(); });
     log::info("Voice: ready, {} Hz, push-to-talk VK 0x{:02X}", rate_, cfg_.ptt_vk);
@@ -60,7 +82,7 @@ VoiceChat::~VoiceChat() {
     if (player_.joinable()) player_.join();
 }
 
-bool VoiceChat::resolve() {
+bool VoiceChat::resolve_exports() {
     HMODULE dll = GetModuleHandleW(L"steam_api64.dll");  // the game's copy; never LoadLibrary
     if (!dll) { log::warn("Voice: steam_api64.dll not loaded; voice off"); return false; }
     Api& a = *api_;
@@ -77,12 +99,16 @@ bool VoiceChat::resolve() {
     get(a.get_voice, "SteamAPI_ISteamUser_GetVoice");
     get(a.decompress, "SteamAPI_ISteamUser_DecompressVoice");
     get(a.optimal_rate, "SteamAPI_ISteamUser_GetVoiceOptimalSampleRate");
-    if (missing) return false;
+    return missing == 0;
+}
+
+bool VoiceChat::resolve_user(const char*& why) {
+    Api& a = *api_;
     bool on = false;
     uint32_t rate = 0;
-    if (!call(a.usr, a.user_accessor) || !a.usr) { log::warn("Voice: no ISteamUser; voice off"); return false; }
-    if (!call(on, a.logged_on, a.usr) || !on) { log::warn("Voice: Steam not logged on; voice off"); return false; }
-    if (!call(rate, a.optimal_rate, a.usr)) return false;
+    if (!call(a.usr, a.user_accessor) || !a.usr) { why = "no ISteamUser"; return false; }
+    if (!call(on, a.logged_on, a.usr) || !on) { why = "Steam not logged on"; return false; }
+    if (!call(rate, a.optimal_rate, a.usr)) { why = "no voice sample rate"; return false; }
     rate_ = std::clamp<uint32_t>(rate ? rate : 24000, 11025, 48000);  // decoder takes 11025..48000
     return true;
 }

@@ -527,7 +527,7 @@ void run_network(const Config& cfg, LocalSource& local) {
         vc.ptt_vk = cfg.voice_ptt_key;
         vc.volume = cfg.voice_volume;
         voice = std::make_unique<net::VoiceChat>(vc);
-        if (voice->available()) coop->set_voice(voice.get());
+        if (voice->available() || voice->pending()) coop->set_voice(voice.get());  // on_packet ignores until On
     }
     bool voice_was_connected = false;
 
@@ -621,6 +621,7 @@ void run_network(const Config& cfg, LocalSource& local) {
 
         const uint32_t now = now_ms();
         session.tick(now);
+        if (voice && voice->pending()) voice->poll(now);
         if (voice && voice->available()) {
             const bool connected = session.state() == ClientSession::State::Connected;
             if (!connected && voice_was_connected) voice->reset();

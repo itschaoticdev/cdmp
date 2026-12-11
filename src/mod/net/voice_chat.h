@@ -2,7 +2,8 @@
 // Push-to-talk voice through the game's own steam_api64.dll (ISteamUser voice:
 // Steam records, compresses (Opus) and decodes; we only move the bytes) and
 // GameEvent kind Voice (unreliable). Playback: waveOut on a thread of ours.
-// Fails closed: no dll / export / user / exception = voice off, game untouched.
+// Fails closed: no dll / export / exception = voice off, game untouched; no Steam user yet =
+// retried every 2 s for 5 min (the game starts Steam after the mod loads).
 // Steam calls only on the network thread (the one that ticks the session).
 
 #include <windows.h>
@@ -44,6 +45,9 @@ public:
     ~VoiceChat();  // stops recording, closes waveOut
 
     bool available() const { return state_ == State::On; }
+    bool pending() const { return state_ == State::Waiting; }  // waiting for the game's Steam
+    // Network thread, every loop: retries the Steam user every 2 s until it is there (5 min cap).
+    void poll(uint32_t now_ms);
     bool talking() const { return recording_; }           // HUD: "talking"
     bool partner_talking() const { return playing_.load(); }  // HUD: "<name> talking"
 
@@ -55,9 +59,11 @@ public:
     void reset();
 
 private:
-    enum class State { Off, On, Failed };
+    enum class State { Off, Waiting, On, Failed };
+    static constexpr uint32_t kWaitForSteamMs = 5 * 60 * 1000;
     struct Api;
-    bool resolve();
+    bool resolve_exports();
+    bool resolve_user(const char*& why);
     void fail(const char* what);
     void stop_recording();
     void drain_capture(const SendFn& send);
@@ -69,6 +75,8 @@ private:
     std::unique_ptr<Api> api_;
     State state_ = State::Off;
     uint32_t rate_ = 24000;  // GetVoiceOptimalSampleRate
+    uint32_t first_try_ms_ = 0, next_try_ms_ = 0;
+    bool wait_logged_ = false;
 
     // capture (network thread)
     bool ptt_down_ = false;
