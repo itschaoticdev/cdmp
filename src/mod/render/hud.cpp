@@ -163,7 +163,21 @@ void hud_draw(float width, float height) {
     ImGui::SameLine();
     ImGui::TextDisabled("[F8]");
     const bool en = opt.english;
-    ImGui::TextDisabled(en ? "Ctrl+1..4 quick chat, Ctrl+5 ping, Ctrl+6 race, Ctrl+7 rock-paper-scissors, Ctrl+8 hunt, Ctrl+9 hide & seek, Ctrl+- duel, Ctrl+= fishing" : "Ctrl+1..4 chat rapido, Ctrl+5 marcar, Ctrl+6 carrera, Ctrl+7 piedra-papel-tijera, Ctrl+8 caza, Ctrl+9 escondite, Ctrl+- duelo, Ctrl+= pesca");
+    {
+        // Keys, grouped (0.5.74): one long line ran off the screen.
+        const int vk = opt.voice_key;
+        const std::string talk = vk == 0          ? std::string()
+                                 : vk == VK_XBUTTON1 ? std::string(en ? ", hold Mouse 4 = talk" : ", Raton 4 = hablar")
+                                 : vk == VK_XBUTTON2 ? std::string(en ? ", hold Mouse 5 = talk" : ", Raton 5 = hablar")
+                                 : vk == VK_CAPITAL  ? std::string(en ? ", hold Caps Lock = talk" : ", Bloq Mayus = hablar")
+                                                     : (en ? std::format(", hold key {} = talk", vk) : std::format(", tecla {} = hablar", vk));
+        ImGui::TextDisabled("%s", (std::string(en ? "Chat: Ctrl+1..4 messages, Ctrl+5 ping" : "Chat: Ctrl+1..4 mensajes, Ctrl+5 marcar") + talk).c_str());
+        ImGui::TextDisabled(en ? "Games: Ctrl+6 race, Ctrl+7 rock-paper-scissors, Ctrl+8 hunt, Ctrl+9 hide & seek"
+                               : "Juegos: Ctrl+6 carrera, Ctrl+7 piedra-papel-tijera, Ctrl+8 caza, Ctrl+9 escondite");
+        ImGui::TextDisabled(en ? "       Ctrl+- duel, Ctrl+= fishing, Ctrl+0 stop the game"
+                               : "        Ctrl+- duelo, Ctrl+= pesca, Ctrl+0 parar el juego");
+        ImGui::TextDisabled(en ? "Partner down: stand by them and hold E" : "Companero caido: junto a el, manten E");
+    }
     for (const auto& n : notices) {
         if (n.text.empty()) continue;
         ImGui::TextColored(n.warn ? ImVec4(1, 0.7f, 0.25f, 1) : ImVec4(0.45f, 0.85f, 0.55f, 1), "%s", n.text.c_str());

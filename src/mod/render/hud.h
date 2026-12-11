@@ -33,6 +33,7 @@ struct HudData {
 struct HudOptions {
     bool self_marker = false;  // dev aid: draw a cross on our own character
     bool english = true;       // the panel's texts in English (else Spanish)
+    int voice_key = 0;         // push-to-talk virtual-key code (0 = voice off)
 };
 
 void hud_configure(const HudOptions& options);

@@ -74,6 +74,7 @@ public sealed class MainForm : Form
     private readonly Button _sendLogs = new() { Text = "Send logs", Width = 110, Height = 28 };
     private readonly Button _backups = new() { Text = "Save backups", Width = 120, Height = 28 };
     private readonly Button _discord = new() { Text = "Discord", Width = 100, Height = 28 };
+    private readonly Button _coopSettings = new() { Text = "Co-op settings", Width = 120, Height = 28 };
     private readonly CheckBox _liveLog = new() { Text = "Share my log live with the CDMP developer while playing", AutoSize = true };
     private readonly Label _liveLogNote = new()
     {
@@ -173,6 +174,7 @@ public sealed class MainForm : Form
         root.Controls.Add(_ping);
         root.Controls.Add(_status);
         root.Controls.Add(Row(_sendLogs, _diagnose, _backups, _discord));
+        root.Controls.Add(Row(_coopSettings));
         root.Controls.Add(Row(_liveLog));
         _liveLogNote.Margin = new Padding(22, 0, 3, 0);
         root.Controls.Add(_liveLogNote);
@@ -223,6 +225,7 @@ public sealed class MainForm : Form
         _vanilla.Click += (_, _) => ToggleVanilla();
         _diagnose.Click += (_, _) => MakeDiagnoseZip();
         _discord.Click += (_, _) => Open(DiscordUrl);
+        _coopSettings.Click += (_, _) => { using var f = new CoopSettingsForm(_s); f.ShowDialog(this); };
         // Buttons grow with their text (Spanish and Korean labels are longer); never narrower than designed.
         foreach (var b in new[] { _browse, _install, _vanilla, _copy, _newCode, _sendLogs, _diagnose, _backups, _discord, _refreshServers, _joinServer })
         {
@@ -420,6 +423,7 @@ public sealed class MainForm : Form
         _sendLogs.Text = L.T("Send logs");
         _diagnose.Text = L.T("Diagnose");
         _backups.Text = L.T("Save backups");
+        _coopSettings.Text = L.T("Co-op settings");
         _refreshServers.Text = L.T("Refresh");
         _joinServer.Text = L.T("Join selected");
         _liveLog.Text = L.T("Share my log live with the CDMP developer while playing");
@@ -493,6 +497,7 @@ public sealed class MainForm : Form
             if (File.Exists(ini) && !File.Exists(ini + ".before-launcher")) File.Copy(ini, ini + ".before-launcher");
             var text = Ini.Build(host, _name.Text, _s.Relay, code, _liveLog.Checked, _public.Checked, _publicName.Text);
             text = Ini.Set(text, "update", "auto", _autoUpdate.Checked ? "1" : "0");
+            text = CoopSettingsForm.Apply(text, _s);
             // The player's own choices survive a Start: the ban list etc. from the old cdmp.ini, then cdmp.user.ini.
             var userIni = Path.Combine(bin, "cdmp.user.ini");
             text = Ini.Merge(text, File.Exists(ini) ? File.ReadAllText(ini) : null, File.Exists(userIni) ? File.ReadAllText(userIni) : null);

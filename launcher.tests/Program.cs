@@ -17,6 +17,19 @@ if (args.Length is 2 or 3 && args[0] == "--shot")
     return 0;
 }
 
+if (args.Length == 2 && args[0] == "--shot-coop")
+{
+    // The Co-op settings window, off-screen to a PNG.
+    ApplicationConfiguration.Initialize();
+    using var cf = new CoopSettingsForm(new Settings()) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000), ShowInTaskbar = false };
+    cf.Show();
+    Application.DoEvents();
+    using var cb = new Bitmap(cf.Width, cf.Height);
+    cf.DrawToBitmap(cb, new Rectangle(Point.Empty, cf.Size));
+    cb.Save(args[1]);
+    return 0;
+}
+
 if (args.Length == 1 && args[0] == "--live-manifest")
 {
     // Fetches the real signed manifest and checks it with the real public key (network; not part of the normal run).
@@ -366,6 +379,20 @@ foreach (var bad in new[] { "cdmp-update 2\n", "cdmp-update 1\nmod 0.4.6 6b07e5e
 }
 Check(UpdateKey.PublicKey.Length == 64, "real public key is 64 bytes");
 Check(new Settings().AutoUpdate, "auto-update defaults on");
+// Co-op settings (0.6.13): the mod's defaults, written into the ini a Start writes; cdmp.user.ini still wins.
+{
+    var st = new Settings();
+    Check(st.Voice && st.VoiceKey == 0x05 && st.PartnerRevive && st.NoMenuPause && st.EnemyHpScale == "1.5", "co-op settings: defaults = the mod's");
+    var built = CoopSettingsForm.Apply("[coop]" + Environment.NewLine + "save_backup=1" + Environment.NewLine + "", st);
+    Check(Ini.Get(built, "voice", "ptt_key") == "5" && Ini.Get(built, "coop", "enemy_hp_scale") == "1.5"
+          && Ini.Get(built, "coop", "partner_revive") == "1" && Ini.Get(built, "coop", "save_backup") == "1", "co-op settings: written into the ini");
+    st.Voice = false; st.EnemyHpScale = "2"; st.VoiceKey = 0x14;
+    built = CoopSettingsForm.Apply(built, st);
+    Check(Ini.Get(built, "voice", "enabled") == "0" && Ini.Get(built, "voice", "ptt_key") == "20" && Ini.Get(built, "coop", "enemy_hp_scale") == "2", "co-op settings: changed values replace the old ones");
+    var merged = Ini.Merge(built, null, "[coop]" + Environment.NewLine + "enemy_hp_scale=1" + Environment.NewLine + "");
+    Check(Ini.Get(merged, "coop", "enemy_hp_scale") == "1", "co-op settings: cdmp.user.ini still overrides");
+    Check(CoopSettingsForm.VoiceKeys.Any(k => k.Vk == st.VoiceKey) && CoopSettingsForm.Toughness.Any(t => t.Value == "1.5"), "co-op settings: offered choices");
+}
 {
     var u1 = Ini.Set(Ini.Build(true, "Kody", "1.2.3.4:37020", "01ABCDEFGHJKMNPQ"), "update", "auto", "1");
     var u0 = Ini.Set(u1, "update", "auto", "0");

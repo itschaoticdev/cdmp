@@ -187,6 +187,12 @@ internal sealed class Settings
     public string PublicName { get; set; } = "";
     /// <summary>"" = Windows' language when the launcher has it (en, es, ko), else English.</summary>
     public string Language { get; set; } = "";
+    // Co-op settings (CoopSettings.cs, launcher 0.6.13): the mod's defaults.
+    public bool Voice { get; set; } = true;
+    public int VoiceKey { get; set; } = 0x05;  // Mouse 4
+    public bool PartnerRevive { get; set; } = true;
+    public bool NoMenuPause { get; set; } = true;
+    public string EnemyHpScale { get; set; } = "1.5";
 
     private static string PathOf() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CDMP", "launcher.json");

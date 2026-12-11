@@ -1300,7 +1300,7 @@ DWORD WINAPI worker(LPVOID) {
         if (in_game && !cfg.sniffer_enabled) log::info("Sniffer disabled in cdmp.ini");
         net::puppet_set_ride_follow(cfg.coop_ride_follow);
         if (overlay || sniffer) {
-            if (overlay) render::hud_configure({cfg.overlay_self_marker, cfg.overlay_english});
+            if (overlay) render::hud_configure({cfg.overlay_self_marker, cfg.overlay_english, cfg.voice_enabled ? cfg.voice_ptt_key : 0});
             g_late_thread = CreateThread(nullptr, 0, late_init,
                                          new LateInit{in_game, overlay, sniffer,
                                                       in_game && cfg.dev_clone_hotkeys,
