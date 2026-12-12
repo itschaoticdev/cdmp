@@ -616,7 +616,7 @@ std::set<SceneId> g_scene_gimmicks;
 std::map<SceneId, uint64_t> g_own_pieces;
 constexpr size_t kRemoteCatchPiece = 0x1E;       // u64; -1 = locate by the scene id
 constexpr size_t kRemoteCatchPoint = 0x26;       // vec3, local to the piece (or the scene object)
-uint64_t g_hooks_shown = 0, g_hooks_not_here = 0, g_hooks_released = 0;
+uint64_t g_hooks_shown = 0, g_hooks_not_here = 0, g_hooks_released = 0, g_hooks_world = 0;
 // The copy's rope is on a tree (network thread). The server never sends the
 // catcher its own ReleaseRemoteCatchResultAck (only the others got it in the
 // MMO), so the copy is released here when the sender lets go: without it the
@@ -722,13 +722,22 @@ bool hook_tree_here(Bytes& body) {
     if (!std::isfinite(point[0]) || !std::isfinite(point[1]) || !std::isfinite(point[2])) return false;
     std::memcpy(body.data() + kRemoteCatchPiece, &piece, 8);
     // A point in world coordinates (a static body): no scene object to add.
+    // With scene 0 and piece -1 the client takes the point as it is
+    // (arbol-cuerda-fallo.md 7.1), so it needs nothing loaded here.
     if (std::fabs(point[0]) > 1000.0f || std::fabs(point[2]) > 1000.0f) {
         std::memset(body.data() + off::kRemoteCatchSceneId, 0, 16);
+        if (!here && g_hooks_world++ < 10) {
+            log::info("Puppet: the other player hooked {} with the rope at a world point ({:.1f}, {:.1f}, {:.1f}); "
+                      "shown there (nothing to load)",
+                      scene_text(id), point[0], point[1], point[2]);
+        }
+        here = true;
     }
     if (!here) {
         if (g_hooks_not_here++ < 20) {
-            log::info("Puppet: the other player hooked tree {} with the rope, but it is not loaded here; not shown",
-                      scene_text(id));
+            log::info("Puppet: the other player hooked tree {} with the rope (point {:.1f}, {:.1f}, {:.1f} on it), "
+                      "but it is not loaded here; not shown",
+                      scene_text(id), point[0], point[1], point[2]);
         }
         return false;
     }

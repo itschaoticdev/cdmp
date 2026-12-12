@@ -717,7 +717,18 @@ void run_network(const Config& cfg, LocalSource& local) {
                       state, st.sent, st.received, st.rejected, st.rtt_ms, st.remote_states, remote,
                       session.reliable_pending(), session.reliable_refused(), st.unknown_kinds,
                       transport->status());
-            if (!session.peer_problem().empty()) log::warn("Net: {}", session.peer_problem());
+            // Once when it changes, then once a minute (it was every 5 s).
+            static std::string last_problem;
+            static uint32_t last_problem_ms = 0;
+            if (const auto& pp = session.peer_problem(); !pp.empty()) {
+                if (pp != last_problem || now - last_problem_ms >= 60000) {
+                    log::warn("Net: {}", pp);
+                    last_problem = pp;
+                    last_problem_ms = now;
+                }
+            } else {
+                last_problem.clear();
+            }
             log::info("Local: {}", local.describe());
             if (coop) log::info("{}", coop->describe());
             {
