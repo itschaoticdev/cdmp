@@ -72,6 +72,10 @@ void VoiceChat::poll(uint32_t now_ms) {
         return;
     }
     state_ = State::On;
+    if (player_.joinable()) {   // back after a fault: the player thread runs on
+        log::info("Voice: ready again ({} Hz)", rate_);
+        return;
+    }
     player_ = std::thread([this] { player_main(); });
     log::info("Voice: ready, {} Hz, push-to-talk VK 0x{:02X}", rate_, cfg_.ptt_vk);
 }
@@ -109,21 +113,36 @@ bool VoiceChat::resolve_user(const char*& why) {
     if (!call(a.usr, a.user_accessor) || !a.usr) { why = "no ISteamUser"; return false; }
     if (!call(on, a.logged_on, a.usr) || !on) { why = "Steam not logged on"; return false; }
     if (!call(rate, a.optimal_rate, a.usr)) { why = "no voice sample rate"; return false; }
-    rate_ = std::clamp<uint32_t>(rate ? rate : 24000, 11025, 48000);  // decoder takes 11025..48000
+    // after a refetch the playback thread already runs at the first rate: keep it
+    if (!player_.joinable()) rate_ = std::clamp<uint32_t>(rate ? rate : 24000, 11025, 48000);  // decoder takes 11025..48000
     return true;
 }
 
 void VoiceChat::fail(const char* what) {
+    recording_ = stopping_ = false;
+    reset();
+    // 0.5.81 (12-12, 0.5.79 guest: "ready" 2 s after start at the title screen, first push-to-talk 8 min
+    // later faulted in steam_api64 reading -1): the ISteamUser we kept was no longer valid. Fetch it again.
+    if (refetches_ < kMaxRefetch) {
+        ++refetches_;
+        log::warn("Voice: exception in {}; getting Steam's user again (try {} of {})", what, refetches_, kMaxRefetch);
+        api_->usr = nullptr;
+        state_ = State::Waiting;
+        first_try_ms_ = next_try_ms_ = 0;
+        wait_logged_ = true;
+        return;
+    }
     log::error("Voice: exception in {}; voice disabled", what);
     state_ = State::Failed;
-    recording_ = false;
-    reset();
 }
 
 void VoiceChat::tick(uint32_t now_ms, bool connected, bool game_in_front, const SendFn& send) {
     if (state_ != State::On) return;
     const bool want = connected && game_in_front && (GetAsyncKeyState(cfg_.ptt_vk) & 0x8000) != 0;
     if (want && !ptt_down_) {
+        // 0.5.81: Steam's own accessor each time we start (cheap): the pointer from start-up can go stale.
+        void* usr = nullptr;
+        if (call(usr, api_->user_accessor) && usr) api_->usr = usr;
         if (!call_void(api_->start, api_->usr)) return fail("StartVoiceRecording");
         recording_ = true;
         stopping_ = false;

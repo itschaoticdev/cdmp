@@ -77,6 +77,8 @@ private:
     uint32_t rate_ = 24000;  // GetVoiceOptimalSampleRate
     uint32_t first_try_ms_ = 0, next_try_ms_ = 0;
     bool wait_logged_ = false;
+    int refetches_ = 0;   // 0.5.81: Steam's user fetched again after a fault (max kMaxRefetch)
+    static constexpr int kMaxRefetch = 3;
 
     // capture (network thread)
     bool ptt_down_ = false;
