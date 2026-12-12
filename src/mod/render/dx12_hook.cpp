@@ -461,7 +461,10 @@ bool find_vtables(void**& swapchain_vtable, void**& queue_vtable, bool warp_firs
         }
         D3D12_COMMAND_QUEUE_DESC qd{};
         qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        if (device && SUCCEEDED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue)))) {
+        HRESULT hr = S_OK;
+        const char* step = !factory ? "CreateDXGIFactory1" : !device ? "D3D12CreateDevice" : "CreateCommandQueue";
+        if (device && SUCCEEDED(hr = device->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue)))) {
+            step = "CreateSwapChainForHwnd";
             DXGI_SWAP_CHAIN_DESC1 sd{};
             sd.Width = 64;
             sd.Height = 64;
@@ -470,14 +473,16 @@ bool find_vtables(void**& swapchain_vtable, void**& queue_vtable, bool warp_firs
             sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
             sd.BufferCount = 2;
             sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-            if (SUCCEEDED(factory->CreateSwapChainForHwnd(queue.Get(), hwnd, &sd, nullptr,
-                                                          nullptr, &swapchain))) {
+            if (SUCCEEDED(hr = factory->CreateSwapChainForHwnd(queue.Get(), hwnd, &sd, nullptr,
+                                                               nullptr, &swapchain))) {
                 swapchain_vtable = *reinterpret_cast<void***>(swapchain.Get());
                 queue_vtable = *reinterpret_cast<void***>(queue.Get());
                 ok = true;
             }
         }
         if (!ok) {
+            // 0.5.76: why (bruno's PC failed 3 of 3 while 11 other players with Streamline + WARP never did).
+            log::warn("Overlay: probe failed at {} (HRESULT 0x{:08X})", step, static_cast<uint32_t>(hr));
             // 0.5.65 (bruno 12-11, twice on game 1.0.0.4014 with Streamline): the swap chain failed and 2 ms
             // later the game's render thread faulted in D3D12Core (reading 0x498) and the game crashed. Whatever
             // took our queue / device on the way (Streamline wraps swap chain creation) may still point at them:
