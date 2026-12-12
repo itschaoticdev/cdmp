@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 #include "mod/log.h"
 #include "mod/net/horse_diag.h"
@@ -144,13 +145,19 @@ LONG CALLBACK on_exception(PEXCEPTION_POINTERS ep) {
         std::snprintf(copy_note, sizeof copy_note, "0x%08X %llu ms before", copy,
                       static_cast<unsigned long long>(GetTickCount64() - copy_at));
     }
+    // 12-12 (LA Luka: CharacterCreator.asi, InstantSurgery.asi): a fault inside another .asi mod with none of
+    // our code on the stack is that mod's - said so, so reports (and players) don't blame CDMP for it.
+    const bool other_mod = std::strstr(site, ".asi+") != nullptr && std::strstr(stack, "cdmp+") == nullptr;
     char line[1400];
     std::snprintf(line, sizeof line,
-                  "Fault 0x%08lX at %s%s (thread %lu; if the game crashed, the last Fault line before its [Crash] "
-                  "line is the cause - please report it) | copy this thread last updated: %s | stack: %s | "
+                  "Fault 0x%08lX at %s%s (thread %lu; %s) | copy this thread last updated: %s | stack: %s | "
                   "rax %llX rbx %llX rcx %llX rdx %llX rsi %llX rdi %llX rbp %llX rsp %llX r8 %llX r9 %llX r10 %llX "
                   "r11 %llX r12 %llX r13 %llX r14 %llX r15 %llX",
-                  er.ExceptionCode, site, access, GetCurrentThreadId(), copy_note, stack[0] ? stack : "-",
+                  er.ExceptionCode, site, access, GetCurrentThreadId(),
+                  other_mod ? "in another mod, not CDMP - if the game crashed, tell that mod's author"
+                            : "if the game crashed, the last Fault line before its [Crash] line is the cause - please "
+                              "report it",
+                  copy_note, stack[0] ? stack : "-",
                   static_cast<unsigned long long>(c.Rax), static_cast<unsigned long long>(c.Rbx),
                   static_cast<unsigned long long>(c.Rcx), static_cast<unsigned long long>(c.Rdx),
                   static_cast<unsigned long long>(c.Rsi), static_cast<unsigned long long>(c.Rdi),
