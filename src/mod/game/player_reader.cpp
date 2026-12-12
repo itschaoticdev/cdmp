@@ -33,6 +33,7 @@ bool PlayerReader::init() {
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base_);
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base_ + dos->e_lfanew);
     enabled_ = base_ == off::kImageBase && nt->FileHeader.TimeDateStamp == off::kPeTimestamp;
+    image_size_ = nt->OptionalHeader.SizeOfImage;
     if (!enabled_) last_failure_ = "unsupported game build";
     path_ = {false, {off::kControlInner_Physics}, off::kPhysics_Position};
     static_assert(off::kPhysics_Position - off::kPhysics_AxisX == layout::kAxisXFromPos);
@@ -106,7 +107,29 @@ std::optional<PlayerSnapshot> PlayerReader::read() {
     else if (!far_since_ms_) far_since_ms_ = now;
     const bool wrong = !t || (far_off && now - far_since_ms_ > kFarOffMs);
     if (wrong && relocate(*control, inner, *origin, world)) t = read_transform(*control, inner);
-    if (!t) return std::nullopt;  // read_transform set last_failure_
+    if (!t) {
+        // 0.5.81: the physics read fails (object gone after a load, or a wrong match) but the game's own
+        // world position is there: send it with our last rotation, not nothing (YintaVi 12-12: 20 min
+        // "physics object missing", the other player saw a frozen copy).
+        if (!world || !last_rot_ || !use_world_copy(*world)) return std::nullopt;  // last_failure_ set
+        if (!world_only_) {
+            world_only_ = true;
+            if (++world_only_logs_ <= 3)
+                log::warn("Player reader: physics read failing ({}); sending the game's own position meanwhile",
+                      last_failure_);
+        }
+        PlayerSnapshot snap;
+        snap.position = *world;
+        snap.local_position = math::sub(*world, *origin);
+        snap.chunk_origin = *origin;
+        snap.rotation = *last_rot_;
+        read_stats(*components, snap);
+        return snap;
+    }
+    if (world_only_) {
+        world_only_ = false;
+        if (world_only_logs_ <= 3) log::info("Player reader: physics read works again");
+    }
 
     PlayerSnapshot snap;
     snap.position = math::add(t->local, *origin);
@@ -146,6 +169,7 @@ std::optional<PlayerSnapshot> PlayerReader::read() {
 
     read_stats(*components, snap);
     last_failure_.clear();
+    last_rot_ = snap.rotation;
     return snap;
 }
 
@@ -235,6 +259,12 @@ bool PlayerReader::relocate(uintptr_t control, uintptr_t inner, const proto::Vec
     if (same(found, path_)) return false;
     uintptr_t vt = 0;
     safe_read(hit->object, &vt, sizeof vt);
+    if (!layout::vtable_in_image(vt, base_, image_size_)) {
+        if (n == 1 || n % 10 == 0)
+            log::info("Player reader: search matched data at {} that is not an object (first field 0x{:X}); "
+                      "not used", describe(found), vt);
+        return false;
+    }
     log::info("Player reader: physics object found at {} (vtable exe+0x{:X}, {} ms); was {}. Please report this line.",
               describe(found), vt - base_, took, describe(path_));
     shared_path_ = found;

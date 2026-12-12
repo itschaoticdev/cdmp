@@ -81,6 +81,10 @@ private:
     uint64_t far_since_ms_ = 0;
     bool using_world_ = false;   // 0.5.79: sending the game's world copy (physics read stuck far off)
     bool search_ = true;
+    uintptr_t image_size_ = 0;
+    std::optional<proto::Quat> last_rot_;   // 0.5.81: rotation of the last good read
+    bool world_only_ = false;   // 0.5.81: physics read failing, sending the game's own position
+    int world_only_logs_ = 0;
     uint32_t path_gen_ = 0;      // shared_gen_ of the path this reader uses
 
     // 0.5.80: one search for every reader, and what it found (all readers read the same player).

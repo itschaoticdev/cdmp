@@ -17,6 +17,13 @@ namespace cdmp::layout {
 // 0.5.80: how long to wait before the next search for the moved physics object, after `searches`
 // tries that found nothing: 5 s for the first 6, then 30 s, then 5 min after 20 (YintaVi 12-12: it was
 // never found for an hour; every 30 s two readers each scanned 0.2-2.3 s, one of them on the capture thread).
+// 0.5.81: a found "physics object" counts only when its first field points into the game's image (a vtable).
+// YintaVi 12-12 took float data (vtable "exe+0x3F7FFFFEFF800000") and its reads flipped between
+// "in world" and "basis not a rotation" for 20 min; real finds were exe+0x62BBF38 / exe+0x62DC3F0.
+inline bool vtable_in_image(uintptr_t vt, uintptr_t base, uintptr_t size) {
+    return base && vt >= base && vt - base < size && vt % 8 == 0;
+}
+
 inline uint64_t physics_search_interval_ms(int searches) {
     return searches < 6 ? 5'000ull : searches < 20 ? 30'000ull : 300'000ull;
 }

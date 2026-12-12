@@ -39,6 +39,12 @@ void test_layout_physics_search() {
         CHECK(L::physics_search_interval_ms(0) == 5'000 && L::physics_search_interval_ms(5) == 5'000);
         CHECK(L::physics_search_interval_ms(6) == 30'000 && L::physics_search_interval_ms(19) == 30'000);
         CHECK(L::physics_search_interval_ms(20) == 300'000 && L::physics_search_interval_ms(500) == 300'000);
+        // 0.5.81: a hit's first field must point into the game's image
+        const uintptr_t base = 0x140000000, size = 0x1349D000;
+        CHECK(L::vtable_in_image(base + 0x62BBF38, base, size) && L::vtable_in_image(base + 0x62DC3F0, base, size));
+        CHECK(!L::vtable_in_image(base + 0x3F7FFFFEFF800000ull, base, size) && !L::vtable_in_image(0x3F800000, base, size));
+        CHECK(!L::vtable_in_image(base + size, base, size) && !L::vtable_in_image(base + 0x62BBF3C, base, size));
+        CHECK(!L::vtable_in_image(base + 8, 0, size));
     }
     const proto::Vec3 origin{-9000, 0, -3000};
     const proto::Vec3 local{-740.5f, 611.6f, -952.0f};
