@@ -193,6 +193,8 @@ internal sealed class Settings
     public bool PartnerRevive { get; set; } = true;
     public bool NoMenuPause { get; set; } = true;
     public string EnemyHpScale { get; set; } = "1.5";
+    /// <summary>Launcher 0.6.14: [coop] horse (the other player's horse copy, mod 0.5.74+; off = test feature).</summary>
+    public bool HorseCopy { get; set; }
 
     private static string PathOf() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CDMP", "launcher.json");

@@ -382,13 +382,15 @@ Check(new Settings().AutoUpdate, "auto-update defaults on");
 // Co-op settings (0.6.13): the mod's defaults, written into the ini a Start writes; cdmp.user.ini still wins.
 {
     var st = new Settings();
-    Check(st.Voice && st.VoiceKey == 0x05 && st.PartnerRevive && st.NoMenuPause && st.EnemyHpScale == "1.5", "co-op settings: defaults = the mod's");
+    Check(st.Voice && st.VoiceKey == 0x05 && st.PartnerRevive && st.NoMenuPause && st.EnemyHpScale == "1.5" && !st.HorseCopy, "co-op settings: defaults = the mod's");
     var built = CoopSettingsForm.Apply("[coop]" + Environment.NewLine + "save_backup=1" + Environment.NewLine + "", st);
     Check(Ini.Get(built, "voice", "ptt_key") == "5" && Ini.Get(built, "coop", "enemy_hp_scale") == "1.5"
-          && Ini.Get(built, "coop", "partner_revive") == "1" && Ini.Get(built, "coop", "save_backup") == "1", "co-op settings: written into the ini");
-    st.Voice = false; st.EnemyHpScale = "2"; st.VoiceKey = 0x14;
+          && Ini.Get(built, "coop", "partner_revive") == "1" && Ini.Get(built, "coop", "save_backup") == "1"
+          && Ini.Get(built, "coop", "horse") == "0", "co-op settings: written into the ini");
+    st.Voice = false; st.EnemyHpScale = "2"; st.VoiceKey = 0x14; st.HorseCopy = true;
     built = CoopSettingsForm.Apply(built, st);
-    Check(Ini.Get(built, "voice", "enabled") == "0" && Ini.Get(built, "voice", "ptt_key") == "20" && Ini.Get(built, "coop", "enemy_hp_scale") == "2", "co-op settings: changed values replace the old ones");
+    Check(Ini.Get(built, "voice", "enabled") == "0" && Ini.Get(built, "voice", "ptt_key") == "20" && Ini.Get(built, "coop", "enemy_hp_scale") == "2"
+          && Ini.Get(built, "coop", "horse") == "1", "co-op settings: changed values replace the old ones");
     var merged = Ini.Merge(built, null, "[coop]" + Environment.NewLine + "enemy_hp_scale=1" + Environment.NewLine + "");
     Check(Ini.Get(merged, "coop", "enemy_hp_scale") == "1", "co-op settings: cdmp.user.ini still overrides");
     Check(CoopSettingsForm.VoiceKeys.Any(k => k.Vk == st.VoiceKey) && CoopSettingsForm.Toughness.Any(t => t.Value == "1.5"), "co-op settings: offered choices");

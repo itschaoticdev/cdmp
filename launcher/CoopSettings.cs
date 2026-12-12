@@ -5,7 +5,7 @@ namespace Cdmp.Launcher;
 
 /// <summary>
 /// "Co-op settings" (launcher 0.6.13): the mod's co-op options a player may want to change, written into
-/// cdmp.ini on every Start ([voice] enabled / ptt_key, [coop] partner_revive / no_menu_pause /
+/// cdmp.ini on every Start ([voice] enabled / ptt_key, [coop] partner_revive / no_menu_pause / horse /
 /// enemy_hp_scale). cdmp.user.ini still overrides them.
 /// </summary>
 internal sealed class CoopSettingsForm : Form
@@ -33,6 +33,7 @@ internal sealed class CoopSettingsForm : Form
     private readonly ComboBox _voiceKey = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
     private readonly CheckBox _revive = new() { AutoSize = true };
     private readonly CheckBox _noPause = new() { AutoSize = true };
+    private readonly CheckBox _horse = new() { AutoSize = true };
     private readonly ComboBox _tough = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
     private readonly Button _ok = new() { Width = 110, Height = 30, Tag = "primary" };
     private readonly Button _cancel = new() { Width = 110, Height = 30 };
@@ -54,6 +55,7 @@ internal sealed class CoopSettingsForm : Form
         _voice.Text = L.T("Voice chat (push to talk, uses your Steam microphone settings)");
         _revive.Text = L.T("Revive your partner (hold E next to them when they are down)");
         _noPause.Text = L.T("Menus don't pause the world while in co-op");
+        _horse.Text = L.T("Show the other player's horse (test)");
         _ok.Text = L.T("Save");
         _cancel.Text = L.T("Cancel");
         foreach (var (_, name) in VoiceKeys) _voiceKey.Items.Add(L.T(name));
@@ -69,6 +71,7 @@ internal sealed class CoopSettingsForm : Form
         _voiceKey.SelectedIndex = Math.Max(0, Array.FindIndex(VoiceKeys, k => k.Vk == s.VoiceKey));
         _revive.Checked = s.PartnerRevive;
         _noPause.Checked = s.NoMenuPause;
+        _horse.Checked = s.HorseCopy;
         _tough.SelectedIndex = Math.Max(0, Array.FindIndex(Toughness, t => t.Value == s.EnemyHpScale));
         _voiceKey.Enabled = _voice.Checked;
         _voice.CheckedChanged += (_, _) => _voiceKey.Enabled = _voice.Checked;
@@ -78,6 +81,7 @@ internal sealed class CoopSettingsForm : Form
         root.Controls.Add(Labeled(L.T("Talk key:"), _voiceKey, 22));
         root.Controls.Add(_revive);
         root.Controls.Add(_noPause);
+        root.Controls.Add(_horse);
         root.Controls.Add(Labeled(L.T("Enemies you fight together:"), _tough, 3));
         var note = new Label
         {
@@ -113,6 +117,7 @@ internal sealed class CoopSettingsForm : Form
         _s.VoiceKey = VoiceKeys[Math.Max(0, _voiceKey.SelectedIndex)].Vk;
         _s.PartnerRevive = _revive.Checked;
         _s.NoMenuPause = _noPause.Checked;
+        _s.HorseCopy = _horse.Checked;
         _s.EnemyHpScale = Toughness[Math.Max(0, _tough.SelectedIndex)].Value;
         _s.Save();
     }
@@ -124,6 +129,7 @@ internal sealed class CoopSettingsForm : Form
         ini = Ini.Set(ini, "voice", "ptt_key", s.VoiceKey.ToString());
         ini = Ini.Set(ini, "coop", "partner_revive", s.PartnerRevive ? "1" : "0");
         ini = Ini.Set(ini, "coop", "no_menu_pause", s.NoMenuPause ? "1" : "0");
+        ini = Ini.Set(ini, "coop", "horse", s.HorseCopy ? "1" : "0");
         ini = Ini.Set(ini, "coop", "enemy_hp_scale", s.EnemyHpScale);
         return ini;
     }
