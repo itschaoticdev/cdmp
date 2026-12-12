@@ -617,6 +617,10 @@ std::map<SceneId, uint64_t> g_own_pieces;
 constexpr size_t kRemoteCatchPiece = 0x1E;       // u64; -1 = locate by the scene id
 constexpr size_t kRemoteCatchPoint = 0x26;       // vec3, local to the piece (or the scene object)
 uint64_t g_hooks_shown = 0, g_hooks_not_here = 0, g_hooks_released = 0, g_hooks_world = 0;
+// 12-12: in every live log (0.5.37..0.5.80, 89 hooks) the other player's tree
+// was "not loaded here", even when both players hooked that same tree. These
+// count the tree load messages seen (any shape), to see what this build gets.
+std::atomic<uint64_t> g_gimmick_acks{0}, g_gimmick_acks_odd{0};
 // The copy's rope is on a tree (network thread). The server never sends the
 // catcher its own ReleaseRemoteCatchResultAck (only the others got it in the
 // MMO), so the copy is released here when the sender lets go: without it the
@@ -735,9 +739,15 @@ bool hook_tree_here(Bytes& body) {
     }
     if (!here) {
         if (g_hooks_not_here++ < 20) {
+            size_t known = 0;
+            {
+                std::lock_guard lock(g_gimmick_mutex);
+                known = g_scene_gimmicks.size();
+            }
             log::info("Puppet: the other player hooked tree {} with the rope (point {:.1f}, {:.1f}, {:.1f} on it), "
-                      "but it is not loaded here; not shown",
-                      scene_text(id), point[0], point[1], point[2]);
+                      "but it is not loaded here; not shown ({} trees loaded here, {} tree load messages, {} odd)",
+                      scene_text(id), point[0], point[1], point[2], known, g_gimmick_acks.load(),
+                      g_gimmick_acks_odd.load());
         }
         return false;
     }
@@ -4384,7 +4394,7 @@ void puppet_set_offset(float metres) {
 float puppet_offset_m() { return g_offset_x.load(); }
 
 void puppet_observe_s2c(const uint8_t* packet, size_t size) {
-    if (size < 5 + 22) return;
+    if (size < 6) return;  // each branch checks its own size
     uint16_t op = 0;
     std::memcpy(&op, packet, 2);
     const uint8_t* p = packet + 5;
@@ -4402,7 +4412,20 @@ void puppet_observe_s2c(const uint8_t* packet, size_t size) {
         if (g_scene_gimmicks.count(id)) g_own_pieces[id] = piece;
         return;
     }
-    if (size != 5 + 22 || op != off::kOpUpdateOnDemandGimmickAck || p[0] != 4) return;
+    if (op != off::kOpUpdateOnDemandGimmickAck) return;
+    if (size != 5 + 22 || p[0] != 4) {
+        if (g_gimmick_acks_odd++ < 3) {
+            std::string hex;
+            for (size_t i = 5; i < size && i < 5 + 40; ++i) hex += std::format("{:02X}", packet[i]);
+            log::info("Puppet: tree load message of {} B (expected 22, first byte 04): {}", size - 5, hex);
+        }
+        return;
+    }
+    if (g_gimmick_acks++ < 2) {
+        SceneId first;
+        std::memcpy(first.data(), p + 6, first.size());
+        log::info("Puppet: tree load message: tree {} {}", scene_text(first), p[5] == 1 ? "loaded" : "unloaded");
+    }
     SceneId id;
     std::memcpy(id.data(), p + 6, id.size());
     std::lock_guard lock(g_gimmick_mutex);
