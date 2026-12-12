@@ -10,6 +10,7 @@
 #include <format>
 #include <mutex>
 
+#include "common/edge_arrow.h"
 #include "common/math3d.h"
 #include "common/relay.h"
 #include "mod/game/camera_reader.h"
@@ -85,6 +86,21 @@ void draw_remote_marker(ImDrawList* dl, const game::ScreenPoint& p, const HudDat
     std::snprintf(dist, sizeof dist, "%.0f m", distance);
     const ImVec2 ds = ImGui::CalcTextSize(dist);
     text_shadowed(dl, ImVec2(c.x - ds.x / 2, c.y + 10), IM_COL32(220, 220, 220, 255), dist);
+}
+
+// 0.5.88: the other player off screen (behind us, far to a side): an arrow on the
+// screen edge pointing their way, with the distance.
+void draw_edge_arrow(ImDrawList* dl, const edge_arrow::Arrow& a, float distance) {
+    const float c = std::cos(a.angle), s = std::sin(a.angle);
+    auto at = [&](float fwd, float side) { return ImVec2(a.x + c * fwd - s * side, a.y + s * fwd + c * side); };
+    const ImVec2 tip = at(16, 0), l = at(-10, -11), r = at(-10, 11);
+    dl->AddTriangleFilled(at(18, 0), at(-12, -13), at(-12, 13), kShadow);
+    dl->AddTriangleFilled(tip, l, r, kAccent);
+    char dist[32];
+    std::snprintf(dist, sizeof dist, "%.0f m", distance);
+    const ImVec2 ds = ImGui::CalcTextSize(dist);
+    const ImVec2 back = at(-30, 0);
+    text_shadowed(dl, ImVec2(back.x - ds.x / 2, back.y - ds.y / 2), IM_COL32(220, 220, 220, 255), dist);
 }
 
 }  // namespace
@@ -226,8 +242,14 @@ void hud_draw(float width, float height) {
 
     if (d.remote) {
         const proto::Vec3 head{d.remote->pos.x, d.remote->pos.y + kHeadHeight, d.remote->pos.z};
-        if (auto p = game::project(*cam, *cam_world, head, width, height)) {
-            if (!d.hide_remote_marker) draw_remote_marker(dl, *p, d, remote_distance);
+        const proto::Vec3 rel = math::sub(head, *cam_world);
+        const auto arrow = edge_arrow::place(math::dot(rel, cam->right), math::dot(rel, cam->up),
+                                             math::dot(rel, cam->forward), cam->p00, cam->p11, width, height);
+        if (d.hide_remote_marker) {
+        } else if (arrow) {
+            if (d.local && remote_distance > 8.0f) draw_edge_arrow(dl, *arrow, remote_distance);  // closer: right behind the camera
+        } else if (auto p = game::project(*cam, *cam_world, head, width, height)) {
+            draw_remote_marker(dl, *p, d, remote_distance);
         }
     }
 
