@@ -3100,6 +3100,20 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
         }
     }
     if (!ack) {
+        // 0.5.81: a Move of the right size whose numbers failed the checks (not finite / off the map / not a
+        // rotation) was logged as "unexpected size 238" - misleading in every report that had it.
+        if (ev.kind == proto::EventKind::Move && ev.payload.size() == off::kMoveHead) {
+            static int bad_moves = 0;
+            if (bad_moves++ < 5) {
+                float p[3] = {}, q[4] = {};
+                std::memcpy(p, ev.payload.data() + 0x04, sizeof p);
+                std::memcpy(q, ev.payload.data() + 0x10, sizeof q);
+                log::info("Puppet: their Move failed the position/rotation checks ({:.1f}, {:.1f}, {:.1f} | "
+                          "{:.2f} {:.2f} {:.2f} {:.2f}); dropped ({} so far)",
+                          p[0], p[1], p[2], q[0], q[1], q[2], q[3], bad_moves);
+            }
+            return;
+        }
         log::warn("Puppet: event kind {} has unexpected size {}; dropped",
                   static_cast<int>(ev.kind), ev.payload.size());
         return;
