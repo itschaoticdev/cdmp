@@ -617,6 +617,14 @@ std::map<SceneId, uint64_t> g_own_pieces;
 constexpr size_t kRemoteCatchPiece = 0x1E;       // u64; -1 = locate by the scene id
 constexpr size_t kRemoteCatchPoint = 0x26;       // vec3, local to the piece (or the scene object)
 uint64_t g_hooks_shown = 0, g_hooks_not_here = 0, g_hooks_released = 0, g_hooks_world = 0;
+// 12-12: hooks on a tree that never sent us a tree load message. They go in
+// anyway with piece -1: the game then finds the tree by its 16-byte scene id
+// (SyncSceneObjectData, arbol-cuerda-fallo.md 7.1). The load message only
+// answers our OWN client's spawn request near our own player, so it was the
+// wrong signal: 89 of 89 live hooks were dropped by it, the same tree id on
+// both PCs. A tree that really is not here fails in the game's reader
+// (harmless; the slot is released before the next hook).
+uint64_t g_hooks_by_scene = 0;
 // 12-12: in every live log (0.5.37..0.5.80, 89 hooks) the other player's tree
 // was "not loaded here", even when both players hooked that same tree. These
 // count the tree load messages seen (any shape), to see what this build gets.
@@ -746,25 +754,18 @@ bool hook_tree_here(Bytes& body) {
         here = true;
     }
     if (!here) {
-        if (g_hooks_not_here++ < 20) {
+        ++g_hooks_not_here;
+        if (g_hooks_by_scene++ < 20) {
             size_t known = 0;
             {
                 std::lock_guard lock(g_gimmick_mutex);
                 known = g_scene_gimmicks.size();
             }
-            std::string same_low;
-            {
-                std::lock_guard lock(g_gimmick_mutex);
-                for (const auto& g : g_scene_gimmicks) {
-                    if (std::memcmp(g.data(), id.data(), 8) == 0) { same_low = scene_bytes(g); break; }
-                }
-            }
-            log::info("Puppet: the other player hooked tree {} [{}] with the rope (point {:.1f}, {:.1f}, {:.1f} on it), "
-                      "but it is not loaded here; not shown ({} trees loaded here, {} tree load messages, {} odd{})",
-                      scene_text(id), scene_bytes(id), point[0], point[1], point[2], known, g_gimmick_acks.load(),
-                      g_gimmick_acks_odd.load(), same_low.empty() ? "" : "; loaded with other high bytes: " + same_low);
+            log::info("Puppet: the other player hooked tree {} [{}] with the rope (point {:.1f}, {:.1f}, {:.1f} on it); "
+                      "no tree load message for it here ({} trees, {} messages), shown by its scene id",
+                      scene_text(id), scene_bytes(id), point[0], point[1], point[2], known, g_gimmick_acks.load());
         }
-        return false;
+        return true;
     }
     if (g_hooks_shown++ < 50) {
         log::info("Puppet: the other player hooked tree {} with the rope ({})", scene_text(id),
