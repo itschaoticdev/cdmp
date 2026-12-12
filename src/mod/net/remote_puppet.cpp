@@ -699,6 +699,14 @@ std::string scene_text(const SceneId& id) {
     return s;
 }
 
+// All 16 bytes as they are in the message (12-12: the low 8 matched trees both
+// players hooked, the rest was never logged).
+std::string scene_bytes(const SceneId& id) {
+    std::string s;
+    for (uint8_t b : id) s += std::format("{:02X}", b);
+    return s;
+}
+
 Bytes rope_release() {
     g_copy_pulling = false;
     Bytes b(6);
@@ -744,10 +752,17 @@ bool hook_tree_here(Bytes& body) {
                 std::lock_guard lock(g_gimmick_mutex);
                 known = g_scene_gimmicks.size();
             }
-            log::info("Puppet: the other player hooked tree {} with the rope (point {:.1f}, {:.1f}, {:.1f} on it), "
-                      "but it is not loaded here; not shown ({} trees loaded here, {} tree load messages, {} odd)",
-                      scene_text(id), point[0], point[1], point[2], known, g_gimmick_acks.load(),
-                      g_gimmick_acks_odd.load());
+            std::string same_low;
+            {
+                std::lock_guard lock(g_gimmick_mutex);
+                for (const auto& g : g_scene_gimmicks) {
+                    if (std::memcmp(g.data(), id.data(), 8) == 0) { same_low = scene_bytes(g); break; }
+                }
+            }
+            log::info("Puppet: the other player hooked tree {} [{}] with the rope (point {:.1f}, {:.1f}, {:.1f} on it), "
+                      "but it is not loaded here; not shown ({} trees loaded here, {} tree load messages, {} odd{})",
+                      scene_text(id), scene_bytes(id), point[0], point[1], point[2], known, g_gimmick_acks.load(),
+                      g_gimmick_acks_odd.load(), same_low.empty() ? "" : "; loaded with other high bytes: " + same_low);
         }
         return false;
     }
@@ -4421,10 +4436,11 @@ void puppet_observe_s2c(const uint8_t* packet, size_t size) {
         }
         return;
     }
-    if (g_gimmick_acks++ < 2) {
+    if (g_gimmick_acks++ < 6) {
         SceneId first;
         std::memcpy(first.data(), p + 6, first.size());
-        log::info("Puppet: tree load message: tree {} {}", scene_text(first), p[5] == 1 ? "loaded" : "unloaded");
+        log::info("Puppet: tree load message: tree {} [{}] {}", scene_text(first), scene_bytes(first),
+                  p[5] == 1 ? "loaded" : "unloaded");
     }
     SceneId id;
     std::memcpy(id.data(), p + 6, id.size());
