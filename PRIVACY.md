@@ -1,6 +1,6 @@
 # Privacy: what CDMP sends, and where
 
-CDMP (the mod `cdmp.asi` and the CDMP launcher) is run by one maintainer (itschaoticdev, Discord:
+CDMP (the mod `cdmp.asi` and the CDMP launcher) is run by Breakneck LLC, a Minnesota limited liability company (maintainer: itschaoticdev, Discord:
 https://discord.gg/wv3TCdW7b4). It has no accounts, no ads and no analytics. This page lists
 every connection it makes. It describes the code in this repository; if the code and this
 page disagree, the code is wrong or this page is out of date. Please tell us.
@@ -66,3 +66,7 @@ name and roughly when you played.
 
 No passwords, no payment data, no files other than those named above, nothing from your saves.
 CDMP never touches your Steam account, Steam Cloud or the game's store.
+
+## Law
+
+This policy is governed by the laws of the State of Minnesota, USA.

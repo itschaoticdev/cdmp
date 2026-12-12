@@ -47,7 +47,7 @@ The full history is in `git log`.
 
 ## Privacy
 
-The mod and launcher talk to the other player and to servers run by the CDMP maintainer
+The mod and launcher talk to the other player and to servers run by Breakneck LLC, which owns CDMP
 (relay, update list, public room list and log reports). The live log is **on by default** and
 can be switched off. What is sent, where, and how to turn it off: [PRIVACY.md](PRIVACY.md).
 
@@ -96,16 +96,19 @@ upstream working notes.
 ## Licence
 
 Crimson Desert Multiplayer, original work: Copyright (C) 2026 ByJunter.
-Modifications in this fork: Copyright (C) 2026 itschaoticdev (Chaotic).
+Modifications in this fork: Copyright (C) 2026 Breakneck LLC.
 
 This program is free software: you can redistribute it and/or modify it under the terms of the
 **GNU General Public License version 3** ([LICENSE](LICENSE)). It comes with **no warranty**.
 Anyone who publishes a modified version must publish its source code under the same licence.
 
+CDMP and its logo are names of Breakneck LLC; forks must use a different name. Breakneck LLC
+enforces its copyright and licence, including DMCA takedowns and legal action.
+
 Third-party components keep their own licences
 ([THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)): Ultimate ASI Loader (MIT), Dear ImGui (MIT),
 SafetyHook (BSL-1.0), Zydis and Zycore (MIT), and the .NET runtime in the launcher (MIT).
 
-*Crimson Desert and Pearl Abyss are trademarks of Pearl Abyss Corp. This project is not
+*Crimson Desert and Pearl Abyss are trademarks of Pearl Abyss Corp. This project is made by Breakneck LLC and is not
 affiliated with or endorsed by Pearl Abyss and contains no game files or game content. Steam is
 a trademark of Valve Corporation.*

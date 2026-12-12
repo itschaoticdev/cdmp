@@ -22,9 +22,12 @@ Desactivalo con live_log=0 en la seccion [report] de cdmp.ini. Detalles (en ingl
 
 AYUDA: Discord https://discord.gg/wv3TCdW7b4 - Nexus Mods https://www.nexusmods.com/crimsondesert/mods/3814
 
+COPYRIGHT: (C) 2026 Breakneck LLC (modificaciones); obra original (C) 2026 ByJunter. CDMP y su
+logo son nombres de Breakneck LLC; las versiones modificadas deben usar otro nombre.
+
 LICENCIA: GNU GPL version 3 (LICENSE.txt), sin garantia. Codigo fuente: SOURCE.txt y
 https://github.com/itschaoticdev/cdmp. Basado en Crimson Desert Multiplayer de ByJunter.
 Licencias de terceros: THIRD-PARTY-NOTICES.txt. Creditos: CREDITS.txt.
 
-Crimson Desert y Pearl Abyss son marcas de Pearl Abyss Corp. Este mod no esta afiliado ni
+Crimson Desert y Pearl Abyss son marcas de Pearl Abyss Corp. Este mod lo hace Breakneck LLC y no esta afiliado ni
 respaldado por Pearl Abyss y no contiene archivos del juego. Steam es una marca de Valve.
