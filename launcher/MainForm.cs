@@ -463,7 +463,30 @@ public sealed class MainForm : Form
         }
     }
 
-    private void Play()
+    private bool _waitingForCheck;
+
+    /// 12-11 (laurence): Start pressed while the update check was still downloading installed the mod this
+    /// launcher carries (0.5.55, which can't read game 4014): 20 minutes connected to machiats, neither saw the
+    /// other. Start now waits for the check (30 s at most), so the newest mod goes in.
+    private async void Play()
+    {
+        if (_waitingForCheck) return;
+        if (_checking && _s.AutoUpdate)
+        {
+            _waitingForCheck = true;
+            _play.Enabled = false;
+            Status("Getting the newest mod first...");
+            var until = DateTime.UtcNow.AddSeconds(30);
+            while (_checking && DateTime.UtcNow < until) await Task.Delay(250);
+            _waitingForCheck = false;
+            if (IsDisposed) return;   // the launcher updated itself and restarted
+            _play.Enabled = true;
+            Status("");
+        }
+        PlayNow();
+    }
+
+    private void PlayNow()
     {
         var bin = Bin;
         if (bin == null) return;
