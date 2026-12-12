@@ -62,6 +62,7 @@ private:
     bool relocate(uintptr_t control, uintptr_t inner, const proto::Vec3& origin,
                   const std::optional<proto::Vec3>& world);
     static std::string describe(const PhysicsPath& p);
+    static bool use_world_copy(const proto::Vec3& world);
     std::optional<uintptr_t> resolve_actor();
     void read_stats(uintptr_t components, PlayerSnapshot& out);
     std::nullopt_t fail(const char* why);
@@ -75,6 +76,7 @@ private:
     int searches_ = 0;
     bool stats_logged_ = false;
     uint64_t far_since_ms_ = 0;
+    bool using_world_ = false;   // 0.5.79: sending the game's world copy (physics read stuck far off)
 };
 
 }  // namespace cdmp::game

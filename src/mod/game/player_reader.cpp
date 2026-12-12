@@ -118,6 +118,24 @@ std::optional<PlayerSnapshot> PlayerReader::read() {
     // chunk-origin math or chain is off (it lags by a frame, so allow some).
     if (world) snap.static_pos_error = math::length(math::sub(snap.position, *world));
 
+    // 0.5.79: still far off after the search (YintaVi 12-12 10:30: a fast travel + loading screen left
+    // the path on the old physics object; it read a valid, frozen place 2-3 km away for 46 min, and that
+    // went to the other player 20 times a second). The game's own world copy is right: use it.
+    const bool still_far = world && snap.static_pos_error > kRelocateDistance && far_since_ms_ &&
+                           now - far_since_ms_ > kFarOffMs && use_world_copy(*world);
+    if (still_far) {
+        snap.position = *world;
+        snap.local_position = math::sub(*world, *origin);
+        if (!using_world_) {
+            using_world_ = true;
+            log::warn("Player reader: our physics read is {:.0f} m from the game's own position and no other "
+                      "object matches: sending the game's position until it is found again", snap.static_pos_error);
+        }
+    } else if (using_world_ && !far_off) {
+        using_world_ = false;
+        log::info("Player reader: physics read matches the game's position again ({:.1f} m)", snap.static_pos_error);
+    }
+
     // While a save loads, the game parks the actor at (0, 1000, 0) for tens
     // of seconds before placing it. Don't broadcast that as a real position.
     if (std::fabs(snap.position.x) < off::kLoadingParkRadius &&
@@ -166,6 +184,12 @@ std::string PlayerReader::describe(const PhysicsPath& p) {
     std::string s = p.from_control ? "control" : std::format("control+0x{:X}", off::kControl_Inner);
     for (uint32_t off : p.chain) s += std::format(" -> +0x{:X}", off);
     return s + std::format(", position +0x{:X}", p.pos_off);
+}
+
+bool PlayerReader::use_world_copy(const proto::Vec3& world) {
+    // Not the zero vector, not the loading park (every object of the actor sits there while loading).
+    if (math::length(world) < 1.0f) return false;
+    return !(std::fabs(world.x) < off::kLoadingParkRadius && std::fabs(world.z) < off::kLoadingParkRadius);
 }
 
 bool PlayerReader::relocate(uintptr_t control, uintptr_t inner, const proto::Vec3& origin,
