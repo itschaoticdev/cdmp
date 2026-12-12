@@ -14,6 +14,7 @@
 #include "mod/game/safe_memory.h"
 #include "mod/last_exit.h"
 #include "mod/log.h"
+#include "mod/render/dx12_hook.h"
 
 namespace cdmp::game {
 namespace {
@@ -197,6 +198,18 @@ void game_errors_drain() {
         const std::string id = std::to_string(rva) + "|" + e.text;
         if (logged >= 400 || ++seen[id] > 10) continue;  // each distinct error up to 10 times
         ++logged;
+        static bool crash_device_logged = false;
+        if (!crash_device_logged && std::strncmp(e.text, "[Crash]", 7) == 0) {
+            crash_device_logged = true;
+            const long r = render::device_removed_reason();
+            log::info("Game error: [Crash] - overlay's GPU device: {}",
+                      r == 0 ? std::string("fine (not a GPU removal)")
+                      : r == 1 ? std::string("no overlay device")
+                      : r == 2 ? std::string("busy (drawing)")
+                      : r == 3 ? std::string("could not be asked")
+                               : std::format("REMOVED 0x{:08X} (0x887A0005 removed, 6 hung, 7 reset, 20 driver error)",
+                                             static_cast<unsigned long>(r)));
+        }
         log::info("Game error: \"{}\" (values 0x{:X} 0x{:X} 0x{:X} 0x{:X}, code {}, severity {}, from exe+0x{:X})",
                   e.text, e.value, e.extra[0], e.extra[1], e.extra[2], e.code, e.severity, rva);
     }

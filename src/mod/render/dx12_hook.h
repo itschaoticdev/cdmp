@@ -32,5 +32,9 @@ Status status();
 // Cheap reads for the freeze watch: Present calls so far, and the id of the thread making them (0 = none yet).
 uint64_t presents();
 uint32_t present_thread();
+// The overlay's D3D12 device's GetDeviceRemovedReason() (S_OK = fine), or 1 when the overlay has no
+// device. 12-12: Furkan's game crashed 18-23 s after the overlay went in, 3 times, with no fault:
+// logged with the game's [Crash] line, it tells a GPU hang/removal (0x887A0005/6/7) from the rest.
+long device_removed_reason();
 
 }  // namespace cdmp::render

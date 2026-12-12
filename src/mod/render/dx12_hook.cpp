@@ -57,6 +57,7 @@ thread_local bool t_in_present = false;
 
 DrawFn g_draw = nullptr;
 CRITICAL_SECTION g_render_cs;
+std::atomic<bool> g_render_cs_ready{false};
 std::atomic<bool> g_disabled{false};
 std::atomic<uint64_t> g_presents{0};
 std::atomic<uint32_t> g_present_tid{0};  // the thread that presents (freeze watch)
@@ -501,7 +502,10 @@ bool find_vtables(void**& swapchain_vtable, void**& queue_vtable, bool warp_firs
 }  // namespace
 
 bool install(DrawFn draw, bool warp_first) {
-    InitializeCriticalSection(&g_render_cs);
+    if (!g_render_cs_ready.load()) {
+        InitializeCriticalSection(&g_render_cs);
+        g_render_cs_ready.store(true);
+    }
     g_draw = draw;
 
     void** sc_vtable = nullptr;
@@ -542,6 +546,20 @@ bool install(DrawFn draw, bool warp_first) {
 bool used_warp() { return g_warp_used; }
 
 uint64_t presents() { return g_presents.load(std::memory_order_relaxed); }
+
+long device_removed_reason() {
+    // Any thread; the device is only released by shutdown_renderer under g_render_cs.
+    if (!g_render_cs_ready.load()) return 1;
+    if (!TryEnterCriticalSection(&g_render_cs)) return 2;
+    long hr = 1;
+    __try {
+        if (g_r.device) hr = static_cast<long>(g_r.device->GetDeviceRemovedReason());
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        hr = 3;
+    }
+    LeaveCriticalSection(&g_render_cs);
+    return hr;
+}
 uint32_t present_thread() { return g_present_tid.load(std::memory_order_relaxed); }
 
 Status status() {
