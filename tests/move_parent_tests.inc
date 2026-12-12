@@ -14,6 +14,20 @@ std::vector<uint8_t> make_movedata(size_t base, const float world[3], const floa
 
 void test_move_parent() {
     namespace mp = cdmp::move_parent;
+    {   // 0.5.78 ride follow exit: no reload when the copy already stands where they got off
+        const float off[3] = {-10215.4f, 1820.2f, -4066.6f};
+        const float near_[3] = {-10217.0f, 1819.9f, -4069.0f};      // 2.9 m
+        const float far_[3] = {-10230.0f, 1820.0f, -4066.6f};       // 14.6 m
+        const float origin[3] = {0.5f, 2.0f, -0.3f};
+        const float k = mp::follow_exit_keep(near_, off, 4.0f);
+        CHECK(k > 2.8f && k < 3.0f);
+        CHECK(mp::follow_exit_keep(far_, off, 4.0f) < 0.0f);
+        CHECK(mp::follow_exit_keep(origin, off, 4.0f) < 0.0f);     // copy frozen at the origin: reload
+        CHECK(mp::follow_exit_keep(nullptr, off, 4.0f) < 0.0f);    // copy not in the world: reload
+        CHECK(mp::follow_exit_keep(near_, origin, 4.0f) < 0.0f);   // their place unknown: not kept
+        const float high[3] = {-10215.4f, 1850.0f, -4066.6f};      // height ignored (ground distance)
+        CHECK(mp::follow_exit_keep(high, off, 4.0f) == 0.0f);
+    }
     const float world[3] = {-12414.2f, 350.4f, -14488.5f};
     const float on_horse[3] = {0.0f, 1.6f, -0.2f};
     {   // Rider on a horse that is not here: Path.local = world, no parent, Path.world zero.

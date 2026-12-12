@@ -892,6 +892,8 @@ uint64_t g_follow_held = 0, g_follow_reloads = 0;
 // goes through watch_ride_follow, at least kFollowGapMs after the last one; Moves stay held till then.
 constexpr uint32_t kFollowExitMoves = 5;
 constexpr uint64_t kFollowGapMs = 2000;
+constexpr float kFollowExitKeepDist = 4.0f;  // off the horse this close to the copy: no reload (0.5.78)
+uint64_t g_follow_exit_kept = 0;
 uint32_t g_follow_free_moves = 0;
 std::atomic<bool> g_follow_exit{false};
 float g_follow_exit_pos[3]{};  // g_follow_lock
@@ -3150,10 +3152,22 @@ void watch_ride_follow() {
         g_follow_exit = false;
         g_ride_following = false;
         g_follow_free_moves = 0;
-        if (!move_parent::near_origin(e)) request_reload_at(e);
-        log::info("Puppet: ride follow: they are off the horse ({} riding Moves held, {} follow reloads); the copy "
-                  "is loaded at ({:.1f}, {:.1f}, {:.1f}) and gets their Moves again",
-                  g_follow_held, g_follow_reloads, e[0], e[1], e[2]);
+        // 0.5.78: no reload when the copy already stands where they got off. Furkan watching karin 12-12
+        // 15:44-15:57: 51 'off the horse' in 13 min at one spot (the parent id changing), each a reload =
+        // the copy vanished and came back every ~15 s. Their Moves walk it the last few metres.
+        const auto at = game::actor_world_position(kPuppetPlayer);
+        float here[3] = {};
+        if (at) { here[0] = at->x; here[1] = at->y; here[2] = at->z; }
+        const float copy_dist = move_parent::follow_exit_keep(at ? here : nullptr, e, kFollowExitKeepDist);
+        const bool keep = copy_dist >= 0.0f;
+        if (!keep && !move_parent::near_origin(e)) request_reload_at(e);
+        if (keep) ++g_follow_exit_kept;
+        if (!keep || g_follow_exit_kept <= 10 || g_follow_exit_kept % 50 == 0) {
+            log::info("Puppet: ride follow: they are off the horse ({} riding Moves held, {} follow reloads); the copy "
+                      "{} ({:.1f}, {:.1f}, {:.1f}) and gets their Moves again{}",
+                      g_follow_held, g_follow_reloads, keep ? "stays (it is near), they are at" : "is loaded at",
+                      e[0], e[1], e[2], keep ? std::format(" ({:.1f} m, kept {})", copy_dist, g_follow_exit_kept) : std::string());
+        }
         return;
     }
     if (now - last < kFollowEveryMs) return;

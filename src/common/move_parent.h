@@ -92,4 +92,14 @@ inline bool fix_origin(std::vector<uint8_t>& v, size_t base, const float* last_g
     return true;
 }
 
+// 0.5.78: the rider is off the horse at `off`; the copy stands at `copy` (nullptr = not in the world).
+// Keep it (no reload) when it is in the world, not at the map origin and within keep_dist metres
+// on the ground. Returns the distance kept at, or -1 for "load it again at their place".
+inline float follow_exit_keep(const float* copy, const float off[3], float keep_dist) {
+    if (!copy || near_origin(copy) || near_origin(off)) return -1.0f;
+    const float dx = copy[0] - off[0], dz = copy[2] - off[2];
+    const float d = std::sqrt(dx * dx + dz * dz);
+    return d <= keep_dist ? d : -1.0f;
+}
+
 }  // namespace cdmp::move_parent
