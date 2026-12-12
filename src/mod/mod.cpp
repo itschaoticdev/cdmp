@@ -956,6 +956,11 @@ void mirror_hotkey_loop(uint32_t delay_ms) {
 // cdmp_overlay_probe.txt is written before the probe and removed when it returns (if a run dies inside the probe,
 // the next run finds it); a failed probe writes cdmp_overlay_off.txt. Deleting that file tries again.
 std::wstring g_overlay_dir;
+// 0.5.77 (Furkan 12-12, twice in a row on 0.5.76 with Streamline): the overlay went in fine and drew ~430 frames,
+// then the game crashed 16-18 s later with no fault of ours caught. cdmp_overlay_armed.txt is written when the
+// overlay goes in and removed after 3 minutes of running; found at the next start after an UNCLEAN exit = an early
+// crash with the overlay on. Two such runs in a row (cdmp_overlay_early_crashes.txt) turn the overlay off on that PC.
+bool g_prev_unclean = false;
 
 void write_text_file(const std::wstring& path, const std::string& text) {
     if (FILE* f = _wfopen(path.c_str(), L"w")) {
@@ -975,6 +980,30 @@ void install_overlay_now() {
                              "stays off on this PC. Delete this file to try it again.\n");
         log::warn("Overlay: the previous run ended while the overlay was being set up; it stays off on this PC");
     }
+    const std::wstring armed = g_overlay_dir + L"cdmp_overlay_armed.txt";
+    const std::wstring early = g_overlay_dir + L"cdmp_overlay_early_crashes.txt";
+    if (!g_overlay_dir.empty() && file_exists(armed)) {
+        DeleteFileW(armed.c_str());
+        if (g_prev_unclean) {
+            int n = 0;
+            if (FILE* f = _wfopen(early.c_str(), L"r")) {
+                if (std::fscanf(f, "%d", &n) != 1) n = 0;
+                std::fclose(f);
+            }
+            ++n;
+            write_text_file(early, std::to_string(n) + "\n");
+            if (n >= 2) {
+                write_text_file(off, "The game crashed within 3 minutes of the overlay going in, " + std::to_string(n) +
+                                     " runs in a row. The overlay (on-screen notices) stays off on this PC. "
+                                     "Delete this file to try it again.\n");
+                log::warn("Overlay: the game crashed within 3 min of the overlay going in, {} runs in a row; it stays "
+                          "off on this PC (co-op works without it)", n);
+            } else {
+                log::warn("Overlay: the previous run crashed within 3 min of the overlay going in (once; a second time "
+                          "in a row turns it off on this PC)");
+            }
+        }
+    }
     if (!g_overlay_dir.empty() && file_exists(off)) {
         log::warn("Overlay: off on this PC (its setup failed here before and the game crashed; delete "
                   "cdmp_overlay_off.txt in the game's bin64 folder to try again). Co-op works without it.");
@@ -991,6 +1020,19 @@ void install_overlay_now() {
         }
     }
     if (!installed) return;
+    if (!g_overlay_dir.empty()) {
+        // 0.5.77: armed until 3 minutes of running (or a normal stop of the mod); see g_prev_unclean
+        write_text_file(g_overlay_dir + L"cdmp_overlay_armed.txt", "overlay in since this run's start\n");
+        CloseHandle(CreateThread(
+            nullptr, 0,
+            [](LPVOID) -> DWORD {
+                stop_requested(180000);
+                DeleteFileW((g_overlay_dir + L"cdmp_overlay_armed.txt").c_str());
+                DeleteFileW((g_overlay_dir + L"cdmp_overlay_early_crashes.txt").c_str());   // it ran fine: count again from 0
+                return 0;
+            },
+            nullptr, 0, nullptr));
+    }
     if (g_freeze_watch) freeze_watch_start(g_stop);
     CloseHandle(CreateThread(
         nullptr, 0,
@@ -1180,6 +1222,7 @@ DWORD WINAPI worker(LPVOID) {
     const std::string previous_exit = last_exit::begin(
         dir, std::format("{} (build {:08X}{})", CDMP_VERSION, kModBuild, CDMP_BUILD_DIRTY ? "+" : ""));
     if (!previous_exit.empty()) log::warn("Last exit: {}", previous_exit);
+    g_prev_unclean = !previous_exit.empty();   // 0.5.77: an early crash with the overlay on (install_overlay_now)
     check_prestart_crashes(dir, previous_exit);
 
     try {
