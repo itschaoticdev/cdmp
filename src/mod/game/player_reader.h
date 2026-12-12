@@ -5,6 +5,7 @@
 // player is not in the world (title screen, loading).
 
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -43,6 +44,10 @@ public:
     // Why the last read() returned nullopt, for logging.
     const std::string& last_failure() const { return last_failure_; }
 
+    // 0.5.80: off = this reader never runs the (slow) memory search itself; it takes the physics object
+    // another reader found. The capture thread's reader: a search there held our Moves back for up to 2 s.
+    void set_search(bool on) { search_ = on; }
+
 private:
     // How to get from the CharacterControl component to the player's physics
     // transform. Starts as the ported offsets; relocate() replaces it when the
@@ -72,11 +77,19 @@ private:
     std::string last_failure_;
     PhysicsPath path_;
     bool relocated_ = false;
-    uint64_t next_search_ms_ = 0;
-    int searches_ = 0;
     bool stats_logged_ = false;
     uint64_t far_since_ms_ = 0;
     bool using_world_ = false;   // 0.5.79: sending the game's world copy (physics read stuck far off)
+    bool search_ = true;
+    uint32_t path_gen_ = 0;      // shared_gen_ of the path this reader uses
+
+    // 0.5.80: one search for every reader, and what it found (all readers read the same player).
+    static inline std::mutex search_mu_;
+    static inline bool searching_ = false;
+    static inline uint64_t shared_next_ms_ = 0;
+    static inline int shared_searches_ = 0;
+    static inline PhysicsPath shared_path_;
+    static inline uint32_t shared_gen_ = 0;
 };
 
 }  // namespace cdmp::game

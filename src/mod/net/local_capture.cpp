@@ -1085,7 +1085,10 @@ void capture_tick() {
         std::lock_guard lock(g_mutex);
         if (!g_sink) return;
     }
-    if (!g_reader_ready) g_reader_ready = g_reader.init();
+    if (!g_reader_ready) {
+        g_reader.set_search(false);  // 0.5.80: never the slow search on the capture thread; the status reader does it
+        g_reader_ready = g_reader.init();
+    }
     if (!g_reader_ready) return;
     const uint64_t now = steady_ms();
     if (now - g_controlled_checked_ms >= 1000) {

@@ -179,6 +179,9 @@ Config load_config(const std::wstring& ini_path) {
 
     Config c;
     c.player_name = narrow(read_string(ini_path, L"general", L"player_name", c.player_name));
+    // 0.5.80: a folder path typed or pasted as the name (12-12: 'Q:\Steam\steamapps\commo', the game folder
+    // sits right above the name box) went to the other player and the room list.
+    if (c.player_name.find_first_of("\\/:") != std::string::npos) c.player_name = "Player";
     c.startup_delay_ms = read_uint(ini_path, L"general", L"startup_delay_ms", c.startup_delay_ms);
     c.net_enabled = read_uint(ini_path, L"net", L"enabled", 1) != 0;
     c.peer_host = narrow(read_string(ini_path, L"net", L"peer_host", c.peer_host));

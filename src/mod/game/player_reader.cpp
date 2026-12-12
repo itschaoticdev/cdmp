@@ -199,26 +199,47 @@ bool PlayerReader::relocate(uintptr_t control, uintptr_t inner, const proto::Vec
     if (!world || math::length(*world) < 1.0f) return false;
     if (std::fabs(world->x) < off::kLoadingParkRadius && std::fabs(world->z) < off::kLoadingParkRadius) return false;
     const uint64_t now = GetTickCount64();
-    if (now < next_search_ms_) return false;
-    next_search_ms_ = now + (searches_ < 6 ? 5'000 : 30'000);
-    ++searches_;
+    auto same = [](const PhysicsPath& a, const PhysicsPath& b) {
+        return a.from_control == b.from_control && a.chain == b.chain && a.pos_off == b.pos_off;
+    };
+    std::unique_lock lk(search_mu_);
+    if (shared_gen_ != path_gen_) {
+        // Another reader found it: take that (no search of our own).
+        path_gen_ = shared_gen_;
+        if (!same(shared_path_, path_)) {
+            path_ = shared_path_;
+            relocated_ = true;
+            log::info("Player reader: using the physics object another reader found ({})", describe(path_));
+            return true;
+        }
+    }
+    if (!search_ || searching_ || now < shared_next_ms_) return false;
+    searching_ = true;
+    shared_next_ms_ = now + layout::physics_search_interval_ms(shared_searches_);
+    const int n = ++shared_searches_;
+    lk.unlock();
 
     auto read = [](uintptr_t a, void* out, size_t n) { return safe_read(a, out, n); };
     auto hit = layout::find_physics(read, {inner, control}, *world, origin);
     const uint64_t took = GetTickCount64() - now;
+
+    lk.lock();
+    searching_ = false;
     if (!hit) {
-        if (searches_ == 1 || searches_ % 10 == 0)
-            log::warn("Player reader: searched for the physics object ({} ms, try {}), not found (please report)", took,
-                      searches_);
+        if (n == 1 || n % 10 == 0)
+            log::warn("Player reader: searched for the physics object ({} ms, try {}), not found (please report); "
+                      "next search in {} s", took, n, layout::physics_search_interval_ms(n) / 1000);
         return false;
     }
     PhysicsPath found{hit->root == 1, hit->chain, hit->pos_off};
-    if (found.from_control == path_.from_control && found.chain == path_.chain && found.pos_off == path_.pos_off)
-        return false;
+    if (same(found, path_)) return false;
     uintptr_t vt = 0;
     safe_read(hit->object, &vt, sizeof vt);
     log::info("Player reader: physics object found at {} (vtable exe+0x{:X}, {} ms); was {}. Please report this line.",
               describe(found), vt - base_, took, describe(path_));
+    shared_path_ = found;
+    path_gen_ = ++shared_gen_;
+    shared_searches_ = 0;   // found: the next time it moves, search quickly again
     path_ = std::move(found);
     relocated_ = true;
     return true;

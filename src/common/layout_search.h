@@ -14,6 +14,13 @@
 
 namespace cdmp::layout {
 
+// 0.5.80: how long to wait before the next search for the moved physics object, after `searches`
+// tries that found nothing: 5 s for the first 6, then 30 s, then 5 min after 20 (YintaVi 12-12: it was
+// never found for an hour; every 30 s two readers each scanned 0.2-2.3 s, one of them on the capture thread).
+inline uint64_t physics_search_interval_ms(int searches) {
+    return searches < 6 ? 5'000ull : searches < 20 ? 30'000ull : 300'000ull;
+}
+
 inline constexpr uintptr_t kMinPtr = 0x10000;
 inline constexpr uintptr_t kMaxPtr = 0x00007FFFFFFFFFFFull;
 

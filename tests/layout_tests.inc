@@ -34,6 +34,12 @@ void put_transform(std::vector<uint8_t>& b, size_t pos, proto::Vec3 local) {
 }
 
 void test_layout_physics_search() {
+    {   // 0.5.80: fewer searches the longer nothing is found
+        namespace L = cdmp::layout;
+        CHECK(L::physics_search_interval_ms(0) == 5'000 && L::physics_search_interval_ms(5) == 5'000);
+        CHECK(L::physics_search_interval_ms(6) == 30'000 && L::physics_search_interval_ms(19) == 30'000);
+        CHECK(L::physics_search_interval_ms(20) == 300'000 && L::physics_search_interval_ms(500) == 300'000);
+    }
     const proto::Vec3 origin{-9000, 0, -3000};
     const proto::Vec3 local{-740.5f, 611.6f, -952.0f};
     const proto::Vec3 world{-9740.5f, 611.6f, -3952.0f};

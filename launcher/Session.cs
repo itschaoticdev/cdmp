@@ -141,6 +141,8 @@ internal static class Ini
     public static string CleanName(string name)
     {
         var s = new string(name.Where(c => c >= 0x20 && c < 0x7F && c != '=' && c != ';').ToArray()).Trim();
+        // 12-12: a folder path pasted as the name ("Q:\Steam\steamapps\commo") went to the other player.
+        if (s.IndexOfAny(['\\', '/', ':']) >= 0) s = "";
         if (s.Length > 24) s = s[..24];
         return s.Length == 0 ? "Player" : s;
     }
