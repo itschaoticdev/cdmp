@@ -30,6 +30,7 @@
 #include "common/move_parent.h"
 #include "common/jump_confirm.h"
 #include "common/edge_arrow.h"
+#include "common/copy_retry.h"
 #include "common/quick_chat.h"
 #include "common/coop_scaling.h"
 #include "common/revive.h"
@@ -1431,6 +1432,7 @@ void test_enemy_zone_machine() {
 #include "update_tests.inc"
 #include "phase1_robust_tests.inc"
 #include "edge_arrow_tests.inc"
+#include "copy_retry_tests.inc"
 
 }  // namespace
 
@@ -1479,6 +1481,7 @@ int main() {
     test_move_parent();
     test_jump_confirm();
     test_edge_arrow();
+    test_copy_retry();
     test_quick_chat();
     test_coop_scaling();
     test_revive();

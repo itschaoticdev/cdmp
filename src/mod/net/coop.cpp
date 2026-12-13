@@ -10,6 +10,7 @@
 #include <format>
 #include <vector>
 
+#include "common/copy_retry.h"
 #include "common/equip_state.h"
 #include "common/quick_chat.h"
 #include "mod/game/actor_lookup.h"
@@ -296,6 +297,17 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     if (!loading && puppet_spawned() && local_pos && now_ms - spawned_at_ms_ > kSpawnGraceMs) {
         if (puppet_position()) {
             missing_since_ms_ = 0;
+            if (!copy_seen_) {
+                copy_seen_ = true;
+                if (copy_failures_ >= copy_retry::kNoticeAt) {
+                    log::info("Co-op: the other player's character loaded after {} failed loads", copy_failures_);
+                }
+                if (copy_notice_) {
+                    render::hud_notice(render::NoticeSlot::Character, "", false);
+                    copy_notice_ = false;
+                }
+                copy_failures_ = 0;
+            }
         } else if (!missing_since_ms_) {
             missing_since_ms_ = now_ms;
         } else if (now_ms - missing_since_ms_ > kMissingMs && last_spawn_ && !remote_spawn_) {
@@ -305,6 +317,23 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
             remote_spawn_ = last_spawn_;
             if (const auto& rs = session_.remote_state()) remote_spawn_->pos = rs->pos;
             missing_since_ms_ = 0;
+            // Never seen since this load: the game threw the load away (live logs 12-09..12-12:
+            // "Actor unpackInformation failed", every 11 s for a whole session). Wait longer.
+            copy_failures_ = copy_seen_ ? 0 : copy_failures_ + 1;
+            if (const uint32_t wait = copy_retry::wait_ms(copy_failures_)) {
+                copy_wait_until_ms_ = now_ms + wait;
+                log::info("Co-op: their character never appeared in {} loads in a row (the game did not "
+                          "accept it); next load in {} s",
+                          copy_failures_, wait / 1000);
+            }
+            if (copy_failures_ == copy_retry::kNoticeAt && !copy_notice_) {
+                copy_notice_ = true;
+                render::hud_notice(render::NoticeSlot::Character,
+                                   "the other player's character doesn't load in your game (often gear or DLC "
+                                   "content your game doesn't have) - their marker still shows where they are; "
+                                   "CDMP keeps trying",
+                                   true);
+            }
         }
     }
 
@@ -337,7 +366,8 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     }
 
     // Load the other player once we are in the world ourselves.
-    if (remote_spawn_ && local_pos && !loading && static_cast<int32_t>(now_ms - spawn_not_before_ms_) >= 0) {
+    if (remote_spawn_ && local_pos && !loading && static_cast<int32_t>(now_ms - spawn_not_before_ms_) >= 0 &&
+        static_cast<int32_t>(now_ms - copy_wait_until_ms_) >= 0) {
         if (puppet_spawned()) {
             remove_puppet(now_ms);
             return;
@@ -345,6 +375,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
         if (puppet_spawn(*remote_spawn_)) {
             spawned_at_ms_ = now_ms;
             missing_since_ms_ = 0;
+            copy_seen_ = false;
             remote_generation_ = remote_spawn_->generation;
             log::info("Co-op: the other player is in our world (spawn {})", remote_generation_);
         }
@@ -1363,6 +1394,9 @@ void CoopLink::on_reliable(const ReliableChannel::Message& msg, uint32_t now_ms)
         last_spawn_ = *info;
         remote_spawn_ = std::move(*info);
         remote_silent_ = false;
+        // A new load from them (other gear, another save): try it at once.
+        copy_failures_ = 0;
+        copy_wait_until_ms_ = now_ms;
     } else if (msg.kind == proto::RelKind::Equip || msg.kind == proto::RelKind::Relay) {
         if (msg.bytes.size() < 4 || msg.bytes.size() > 4 + proto::kMaxEventPayload) return;
         uint32_t seq = 0;

@@ -134,6 +134,12 @@ private:
     // the copy still exists and reload it when it vanished.
     uint32_t spawned_at_ms_ = 0;
     uint32_t missing_since_ms_ = 0;
+    // 0.5.89 (common/copy_retry.h): loads in a row that never appeared, whether the
+    // current load was seen, the earliest next load after those, and our notice.
+    int copy_failures_ = 0;
+    bool copy_seen_ = false;
+    uint32_t copy_wait_until_ms_ = 0;
+    bool copy_notice_ = false;
 
     // Equipment and state relays go reliably but the channel does not keep
     // order (a resent ApplyBuff could land after its Unapply), so they carry
