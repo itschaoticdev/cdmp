@@ -102,4 +102,16 @@ inline float follow_exit_keep(const float* copy, const float off[3], float keep_
     return d <= keep_dist ? d : -1.0f;
 }
 
+// 0.5.94: the wait before the next ride-follow reload. A reload of a rider's copy (no horse copy here)
+// mostly ends back at the map origin within seconds (0.5.52-0.5.80: 9 of 10 follow reloads in most
+// logs; Hunter watching DirtyDan 12-12 22:11, 0.5.76: one every 4 s, 48 in 10 min - the partner blinked
+// in for 2 s each time; METALList 0.5.80 past 50). After 2 such reloads in a row the wait doubles
+// (8, 16, 32 s) up to max_ms; a reload that sticks, or getting off the horse, starts it over.
+inline uint64_t follow_reload_gap_ms(uint32_t origin_streak, uint64_t base_ms = 4000, uint64_t max_ms = 60000) {
+    if (origin_streak < 2) return base_ms;
+    const uint32_t shift = origin_streak - 1 > 5 ? 5 : origin_streak - 1;
+    const uint64_t g = base_ms << shift;
+    return g > max_ms ? max_ms : g;
+}
+
 }  // namespace cdmp::move_parent

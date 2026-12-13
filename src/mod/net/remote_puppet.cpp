@@ -935,6 +935,7 @@ constexpr uint64_t kFollowGapMs = 2000;
 constexpr float kFollowExitKeepDist = 4.0f;  // off the horse this close to the copy: no reload (0.5.78)
 uint64_t g_follow_exit_kept = 0;
 uint32_t g_follow_free_moves = 0;
+uint32_t g_follow_origin_streak = 0;  // follow reloads in a row that found the copy at the map origin (0.5.94)
 std::atomic<bool> g_follow_exit{false};
 float g_follow_exit_pos[3]{};  // g_follow_lock
 
@@ -2777,6 +2778,7 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                     g_follow_free_moves = 0;
                     g_follow_exit = false;
                     if (!g_ride_following.exchange(true)) {
+                        g_follow_origin_streak = 0;
                         log::info("Puppet: ride follow: the other player rides 0x{:08X} and there is no horse copy: "
                                   "their copy gets no Moves while they ride (they froze it at the map origin); it is "
                                   "loaded again at their place when it falls {:.0f} m behind or is at the map origin, at most "
@@ -3244,6 +3246,7 @@ void watch_ride_follow() {
         g_follow_exit = false;
         g_ride_following = false;
         g_follow_free_moves = 0;
+        g_follow_origin_streak = 0;
         // 0.5.78: no reload when the copy already stands where they got off. Furkan watching karin 12-12
         // 15:44-15:57: 51 'off the horse' in 13 min at one spot (the parent id changing), each a reload =
         // the copy vanished and came back every ~15 s. Their Moves walk it the last few metres.
@@ -3262,7 +3265,7 @@ void watch_ride_follow() {
         }
         return;
     }
-    if (now - last < kFollowEveryMs) return;
+    if (now - last < move_parent::follow_reload_gap_ms(g_follow_origin_streak, kFollowEveryMs)) return;
     float p[3];
     uint64_t ms;
     AcquireSRWLockExclusive(&g_follow_lock);
@@ -3280,14 +3283,22 @@ void watch_ride_follow() {
     // Not on the frozen flag alone: with no Moves the game flags the copy frozen where it stands
     // (0.5.39, Rafa1 watching visao 12-06 19:05-19:17: 11 of 11 follow reloads 'frozen', the copy 0-12 m
     // from them, never at the origin). Only too far behind, or at the map origin.
-    if (dist <= kFollowDist && !origin) return;
+    if (dist <= kFollowDist && !origin) {
+        g_follow_origin_streak = 0;  // the last reload stuck
+        return;
+    }
     last = now;
     request_reload_at(p);
+    g_follow_origin_streak = origin ? g_follow_origin_streak + 1 : 0;
     if (g_follow_reloads++ < 10 || g_follow_reloads % 50 == 0) {
+        const uint64_t gap = move_parent::follow_reload_gap_ms(g_follow_origin_streak, kFollowEveryMs);
         log::info("Puppet: ride follow: copy loaded again at their place ({:.1f}, {:.1f}, {:.1f}), it was {:.0f} m "
-                  "away{}{} (reload {})",
+                  "away{}{} (reload {}){}",
                   p[0], p[1], p[2], dist, frozen ? ", frozen" : "", origin ? ", at the map origin" : "",
-                  g_follow_reloads);
+                  g_follow_reloads,
+                  gap > kFollowEveryMs ? std::format("; it keeps going back to the map origin ({} in a row), next "
+                                                     "try in {} s", g_follow_origin_streak, gap / 1000)
+                                       : std::string());
     }
 }
 

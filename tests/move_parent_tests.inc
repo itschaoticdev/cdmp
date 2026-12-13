@@ -67,4 +67,10 @@ void test_move_parent() {
         CHECK(!mp::flatten(v, 0, nullptr));
         CHECK(!mp::has_parent(v, 0));
     }
+    // 0.5.94: ride-follow reload backoff after reloads that end at the map origin.
+    CHECK(mp::follow_reload_gap_ms(0) == 4000 && mp::follow_reload_gap_ms(1) == 4000);
+    CHECK(mp::follow_reload_gap_ms(2) == 8000 && mp::follow_reload_gap_ms(3) == 16000);
+    CHECK(mp::follow_reload_gap_ms(4) == 32000 && mp::follow_reload_gap_ms(5) == 60000);
+    CHECK(mp::follow_reload_gap_ms(6) == 60000 && mp::follow_reload_gap_ms(1000) == 60000);
+    CHECK(mp::follow_reload_gap_ms(3, 1000, 5000) == 4000 && mp::follow_reload_gap_ms(9, 1000, 5000) == 5000);
 }
