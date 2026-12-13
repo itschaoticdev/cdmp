@@ -1155,8 +1155,16 @@ void install_overlay_now() {
             CloseHandle(CreateThread(
                 nullptr, 0,
                 [](LPVOID) -> DWORD {
-                    stop_requested(60000);
+                    if (stop_requested(60000)) return 0;
                     DeleteFileW((g_overlay_dir + L"cdmp_overlay_probe_failed.txt").c_str());
+                    // 0.5.103 (TexasDog 12-13, two starts in a row; Azero273's had drawn 1,000+ frames the run
+                    // before his failed): the probe's 0x887A0005 comes and goes - one more try this run, a minute
+                    // on, instead of no overlay until the next start. A second failure waits for the next start.
+                    static std::atomic<bool> retried{false};
+                    if (!retried.exchange(true)) {
+                        log::info("Overlay: the game ran on for a minute after the failed setup; trying it once more");
+                        install_overlay_now();
+                    }
                     return 0;
                 },
                 nullptr, 0, nullptr));
