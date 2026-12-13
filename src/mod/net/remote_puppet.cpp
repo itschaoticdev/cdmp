@@ -32,6 +32,7 @@
 #include "mod/game/safe_memory.h"
 #include "mod/log.h"
 #include "mod/net/enemy_relay.h"
+#include "mod/render/hud.h"
 #include "mod/net/horse_diag.h"
 #include "common/keys.h"
 #include "mod/net/local_capture.h"
@@ -99,6 +100,9 @@ std::optional<std::vector<RecordHead>> record_chain(const Bytes& v) {
     if (at != v.size()) return std::nullopt;
     return out;
 }
+
+// 0.5.90: set while our "playing another character" notice is up (cleared by a load that goes in).
+std::atomic<bool> g_other_char_notice{false};
 
 bool head_is(const RecordHead& h, uint8_t type, uint32_t key, uint32_t owner, uint8_t index) {
     return h.type == type && h.key == key && h.owner == owner && h.index == index;
@@ -1914,14 +1918,33 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
                                          h.index);
                 }
             }
-            std::lock_guard lock(g_mutex);
-            g_spawned = false;
+            // BlackBull 12-12 21:48 (0.5.85): the partner's second load came as player 0xA0100006 with
+            // player record index 5 instead of 0 - another playable character, not Kliff. Never loaded
+            // again for the rest of the session and nobody was told why. What index 5 needs in our
+            // load is not measured, so say so instead of guessing.
+            const bool other_char = u && u->size() == 2 && (*u)[1].type == 1 && (*u)[1].key == kPuppetPlayer &&
+                                    (*u)[1].owner == kPuppetUser && (*u)[1].index != 0;
+            {
+                std::lock_guard lock(g_mutex);
+                g_spawned = false;
+            }
             log::warn("Puppet: the other player's character is not a plain player load (records {}/{}, {}:{}); "
-                      "not loaded",
-                      u ? static_cast<int>(u->size()) : -1, b ? static_cast<int>(b->size()) : -1, why, heads);
+                      "not loaded{}",
+                      u ? static_cast<int>(u->size()) : -1, b ? static_cast<int>(b->size()) : -1, why, heads,
+                      other_char ? std::format(" - they play another character (sender player 0x{:08X}, "
+                                               "index {}); only Kliff can be shown so far",
+                                               info.player_key, (*u)[1].index)
+                                 : std::string());
+            if (other_char && !g_other_char_notice.exchange(true)) {
+                render::hud_notice(render::NoticeSlot::Character,
+                                   "the other player is playing another character - CDMP can only show Kliff so "
+                                   "far; their marker still shows where they are",
+                                   true);
+            }
             return false;
         }
     }
+    if (g_other_char_notice.exchange(false)) render::hud_notice(render::NoticeSlot::Character, "", false);
     const uint64_t now = steady_ms();
     enqueue_at(make_packet(off::kOpActorLoadDataAck, user), now, /*movement=*/false);
     enqueue_at(make_packet(off::kOpActorLoadDataAck, body), now, /*movement=*/false);
