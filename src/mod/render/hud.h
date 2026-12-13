@@ -20,6 +20,7 @@ struct HudData {
     std::string local_status;
     std::optional<proto::PlayerState> remote;
     std::string peer_problem;  // another protocol version or mod build ("" if none)
+    std::string update_ready;  // a newer CDMP downloaded here for the next start ("" if none, 0.5.100)
     int relay_status = 0;      // net::relay::Status of a relay that refused us (0 = none / joined)
     int relay_other_guests = 0;  // NoHost: other guests wait on the same code (both picked Join)
     int relay_alone_min = 0;     // NoHost and nobody else: minutes waited alone (0.5.98)

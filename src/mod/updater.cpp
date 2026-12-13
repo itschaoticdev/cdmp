@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <ctime>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -137,6 +138,9 @@ uint32_t game_pe_timestamp() {
 // several releases (three on 12-04 within 40 minutes) got the newest one only
 // a restart later.
 std::optional<update::Version> g_installed;
+// g_installed as text for other threads (the HUD and the session check).
+std::mutex g_installed_text_mutex;
+std::string g_installed_text;
 
 // true when checking again could not change anything this game session.
 bool run(bool first) {
@@ -239,6 +243,10 @@ bool run(bool first) {
     render::hud_notice(render::NoticeSlot::Update,
                        "CDMP " + update::to_string(e->version) + " is downloaded. Restart the game to use it.", false);
     g_installed = e->version;
+    {
+        std::lock_guard lock(g_installed_text_mutex);
+        g_installed_text = update::to_string(e->version);
+    }
     return false;  // keep looking: a newer one can still replace it this session
 }
 
@@ -256,6 +264,11 @@ DWORD WINAPI thread_main(LPVOID) {
 }
 
 }  // namespace
+
+std::string installed_version() {
+    std::lock_guard lock(g_installed_text_mutex);
+    return g_installed_text;
+}
 
 void start(const Settings& s) {
     if (!s.enabled) {

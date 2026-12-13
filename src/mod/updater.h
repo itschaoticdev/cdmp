@@ -19,5 +19,8 @@ struct Settings {
     std::string version;    // CDMP_VERSION, "0.4.6"
 };
 void start(const Settings& s);
+// The version installed this session for the next start ("" if none), e.g.
+// "0.5.99": a peer on another build then needs only a restart here (0.5.100).
+std::string installed_version();
 
 }  // namespace cdmp::updater

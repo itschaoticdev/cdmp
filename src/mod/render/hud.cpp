@@ -217,8 +217,16 @@ void hud_draw(float width, float height) {
     }
     if (!d.peer_problem.empty()) {
         // In English from the session; the essential part is the instruction.
-        ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), en ? "Different mod versions: both of you update"
-                                                          : "Versiones distintas del mod: actualizad los dos");
+        if (!d.update_ready.empty()) {
+            // The newer one is already here: only a restart is missing.
+            ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1),
+                               en ? "Different mod versions: CDMP %s is downloaded - restart the game to use it"
+                                  : "Versiones distintas del mod: CDMP %s ya descargado - reinicia el juego",
+                               d.update_ready.c_str());
+        } else {
+            ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), en ? "Different mod versions: both of you update"
+                                                              : "Versiones distintas del mod: actualizad los dos");
+        }
         ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), "%s", d.peer_problem.c_str());
     }
     if (d.local) {
