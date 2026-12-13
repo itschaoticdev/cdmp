@@ -73,4 +73,8 @@ void test_move_parent() {
     CHECK(mp::follow_reload_gap_ms(4) == 32000 && mp::follow_reload_gap_ms(5) == 60000);
     CHECK(mp::follow_reload_gap_ms(6) == 60000 && mp::follow_reload_gap_ms(1000) == 60000);
     CHECK(mp::follow_reload_gap_ms(3, 1000, 5000) == 4000 && mp::follow_reload_gap_ms(9, 1000, 5000) == 5000);
+    // 0.5.95: "behind" reloads stop once reloads in this game fail more than they work.
+    CHECK(mp::follow_behind_reload_ok(0, 0) && mp::follow_behind_reload_ok(5, 0));
+    CHECK(!mp::follow_behind_reload_ok(0, 1) && !mp::follow_behind_reload_ok(1, 1));
+    CHECK(mp::follow_behind_reload_ok(2, 1) && !mp::follow_behind_reload_ok(3, 7));
 }

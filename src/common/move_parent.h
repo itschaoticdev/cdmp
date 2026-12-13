@@ -114,4 +114,12 @@ inline uint64_t follow_reload_gap_ms(uint32_t origin_streak, uint64_t base_ms = 
     return g > max_ms ? max_ms : g;
 }
 
+// 0.5.95: may a ride-follow reload go ahead when the copy is only behind (still standing, visible, where they
+// got on)? Since 0.5.52 a copy loaded while its player rides ended at the map origin after 93 of 99 such reloads
+// (all builds 0.5.52-0.5.94; 21 of 21 stuck before 0.5.52): the reload turned a visible copy into a lost one.
+// Judged per game from what the reloads did: yes until one failed, then only while more worked than failed.
+inline bool follow_behind_reload_ok(uint32_t worked, uint32_t failed) {
+    return failed == 0 || worked > failed;
+}
+
 }  // namespace cdmp::move_parent
