@@ -1611,7 +1611,7 @@ void copy_layer_read(safetyhook::Context& ctx) {
 // The blank stand-in: a layer whose current action is all zero (its +0xDC float 0
 // and +0x117 flags 0 are all that function reads from it).
 uint8_t* g_blank_layer = nullptr;
-SafetyHookMid g_layer_fix1_hook, g_layer_fix2_hook;
+SafetyHookMid g_layer_fix1_hook, g_layer_fix2_hook, g_layer_fix3_hook;
 
 void layer_read_fix(safetyhook::Context& ctx) {
     __try {
@@ -1620,6 +1620,20 @@ void layer_read_fix(safetyhook::Context& ctx) {
     }
     ctx.rax = reinterpret_cast<uintptr_t>(g_blank_layer);
     g_layer_read_skipped.fetch_add(1, std::memory_order_relaxed);
+}
+// 0.5.104 (matth 12-13): at Fix3 the layer is in rcx (`mov rdx,[rcx+0x10]`), and rdi is the actor.
+void layer_read_fix3(safetyhook::Context& ctx) {
+    __try {
+        if (ctx.rcx && *reinterpret_cast<const uintptr_t*>(ctx.rcx + off::kLayer_Current) != 0) return;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    ctx.rcx = reinterpret_cast<uintptr_t>(g_blank_layer);
+    g_layer_read_skipped.fetch_add(1, std::memory_order_relaxed);
+    __try {
+        g_layer_read_skipped_key.store(*reinterpret_cast<const uint32_t*>(ctx.rdi + off::kActor_Key),
+                                       std::memory_order_relaxed);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
 }
 // At Fix1 rdi is the actor (it just read [rdi+0x68]): its key, for the log.
 void layer_read_fix1(safetyhook::Context& ctx) {
@@ -1651,6 +1665,14 @@ bool install_layer_read_fix(uintptr_t base) {
     if (!h1 || !h2) return false;
     g_layer_fix1_hook = std::move(*h1);
     g_layer_fix2_hook = std::move(*h2);
+    // 0.5.104: the third read is optional - a different head only leaves it out
+    uint8_t s3[sizeof off::kLayerActionReadSite3Head];
+    if (game::safe_read(base + off::kLayerActionReadSite3, s3, sizeof s3) &&
+        std::memcmp(s3, off::kLayerActionReadSite3Head, sizeof s3) == 0) {
+        auto h3 = safetyhook::MidHook::create(
+            reinterpret_cast<void*>(base + off::kLayerActionReadSite3 + off::kLayerActionReadFix3), layer_read_fix3);
+        if (h3) g_layer_fix3_hook = std::move(*h3);
+    }
     return true;
 }
 
@@ -4436,14 +4458,15 @@ bool puppet_install_layer_guards() {
             return false;
         }
         log::info("Puppet: action-layer crash guard installed (layer read guard {}, record guard {}, play guard {}, "
-                  "second play guard {})",
+                  "second play guard {}, third layer read {})",
                   g_layer_read_fixed ? (g_layer_read_hook ? "on, blank stand-in + entry check" : "on, blank stand-in")
                   : g_layer_read_hook ? "on, skip" : "OFF",
                   g_layer_record_hook                       ? "on"
                   : (g_fb_handler && (g_fb_record || g_fb_record_reloc)) ? "fallback"
                                                                       : "OFF",
                   g_layer_play_hook ? "on" : (g_fb_handler && g_fb_play) ? "fallback" : "OFF",
-                  g_layer_play2_hook ? "on" : (g_fb_handler && g_fb_play2) ? "fallback" : "OFF");
+                  g_layer_play2_hook ? "on" : (g_fb_handler && g_fb_play2) ? "fallback" : "OFF",
+                  g_layer_fix3_hook ? "on" : "OFF");
     }
     return true;
 }
