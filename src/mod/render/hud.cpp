@@ -209,11 +209,14 @@ void hud_draw(float width, float height) {
         const char* advice = st == net::relay::Status::NoHost && d.relay_other_guests > 0
                                  ? net::relay::waiting_guests_advice(en)
                                  : net::relay::status_advice(st, en);
+        // 0.5.101: wrapped - the window auto-resizes, so a long advice line stretched it across the screen.
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 32.0f);
         if (advice[0]) ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), "%s", advice);
         if (st == net::relay::Status::NoHost && d.relay_other_guests == 0 &&
             d.relay_alone_min >= static_cast<int>(net::relay::kAloneAdviceMin)) {
             ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "%s", net::relay::alone_guest_advice(en));
         }
+        ImGui::PopTextWrapPos();
     }
     if (!d.peer_problem.empty()) {
         // In English from the session; the essential part is the instruction.

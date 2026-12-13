@@ -500,6 +500,7 @@ void run_network(const Config& cfg, LocalSource& local) {
     uint32_t last_busy_reply = 0;  // host: "room full" answers to other players, at most 1/s
     bool relay_stop_seen = false;
     bool relay_waiting_seen = false;
+    bool relay_full_seen = false;  // 0.5.101: RoomFull was on the overlay only
     uint32_t relay_alone_since = 0;  // 0.5.98: guest alone in a room nobody hosts, since (now_ms)
     bool relay_alone_told = false;
     // [net] debug_no_timeout: a peer stopped in a debugger is not dropped.
@@ -629,6 +630,12 @@ void run_network(const Config& cfg, LocalSource& local) {
                           others);
             }
             relay_waiting_seen = others != 0;
+            const bool full = !relay->ready() && relay->last_status() == net::relay::Status::RoomFull;
+            if (full && !relay_full_seen) {
+                log::warn("Network: {} - {}", net::relay::status_text(net::relay::Status::RoomFull),
+                          net::relay::status_advice(net::relay::Status::RoomFull, true));
+            }
+            relay_full_seen = full;
             const bool alone = !relay->ready() && relay->last_status() == net::relay::Status::NoHost && others == 0;
             if (!alone) {
                 relay_alone_since = 0;

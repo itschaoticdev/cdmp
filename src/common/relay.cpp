@@ -46,7 +46,12 @@ const char* status_advice(Status s, bool english) {
             return english ? "Nobody is hosting this room yet. The other player must start as HOST with the same room code."
                            : "Nadie aloja esta sala todavia. El otro jugador debe iniciar como HOST con el mismo codigo.";
         case Status::RoomFull:
-            return english ? "This room is full." : "La sala esta llena.";
+            // 12-13 (vince, rex00, lexar): a third friend waited on "This room is full." with no
+            // reason; a CDMP room is host + 1 guest.
+            return english ? "This room already has its two players (CDMP co-op is host + 1 guest). A third "
+                             "player needs another room code with its own host."
+                           : "Esta sala ya tiene sus dos jugadores (CDMP es anfitrion + 1 invitado). Un tercer "
+                             "jugador necesita otro codigo de sala con su propio anfitrion.";
         case Status::Busy:
             return english ? "The relay is full right now; it keeps trying." : "El relay esta lleno; se sigue intentando.";
         case Status::Kicked:

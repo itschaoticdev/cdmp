@@ -314,4 +314,6 @@ void test_status_advice() {
         CHECK(!en.empty() && !es.empty() && en != es);
     }
     CHECK(std::string(net::relay::status_advice(S::NoHost, true)).find("HOST") != std::string::npos);
+    CHECK(std::string(net::relay::status_advice(S::RoomFull, true)).find("two players") != std::string::npos);
+    CHECK(std::string(net::relay::status_advice(S::RoomFull, false)).find("dos jugadores") != std::string::npos);
 }
