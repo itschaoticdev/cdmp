@@ -1464,6 +1464,7 @@ int main() {
     test_relay_rooms();
     test_relay_mixed_versions();
     test_relay_waiting_guests();
+    test_relay_alone_advice();
     test_relay_transport_rooms();
     test_session_game_data();
     test_clock_mapper();

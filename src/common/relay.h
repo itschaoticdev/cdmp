@@ -88,6 +88,9 @@ const char* status_advice(Status s, bool english);
 // 12-12 (LA_Luka, machiats): two friends both picked Join and each sat alone in a
 // room nobody hosted. NoHost while other guests wait on the same code: say so.
 const char* waiting_guests_advice(bool english);
+// 0.5.98: a guest alone in a room nobody hosts for kAloneAdviceMin minutes (LA_Luka: 20 sessions, never a host).
+constexpr uint32_t kAloneAdviceMin = 5;
+const char* alone_guest_advice(bool english);
 
 struct Frame {
     uint8_t version = kVersion;

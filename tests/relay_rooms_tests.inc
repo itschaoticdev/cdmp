@@ -729,3 +729,10 @@ void test_relay_waiting_guests() {
     CHECK(std::string(r::waiting_guests_advice(true)).find("HOST") != std::string::npos);
     CHECK(std::string(r::waiting_guests_advice(false)).find("HOST") != std::string::npos);
 }
+
+void test_relay_alone_advice() {
+    namespace r = net::relay;
+    CHECK(std::string(r::alone_guest_advice(true)).find("#find-co-op-partner") != std::string::npos);
+    CHECK(std::string(r::alone_guest_advice(false)).find("HOST") != std::string::npos);
+    CHECK(r::kAloneAdviceMin == 5);
+}

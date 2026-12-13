@@ -64,6 +64,13 @@ const char* waiting_guests_advice(bool english) {
                      "como HOST con el mismo codigo.";
 }
 
+const char* alone_guest_advice(bool english) {
+    return english ? "Still nobody hosting after 5 minutes. Check that your friend started as HOST with exactly this "
+                     "room code - or find a partner in the CDMP Discord, channel #find-co-op-partner."
+                   : "Nadie aloja todavia tras 5 minutos. Comprueba que tu amigo inicio como HOST con este mismo "
+                     "codigo - o busca companero en el Discord de CDMP, canal #find-co-op-partner.";
+}
+
 std::optional<Frame> decode(std::span<const uint8_t> bytes) {
     if (bytes.size() < kHeader || bytes.size() > kHeader + kMaxPayload) return std::nullopt;
     if (std::memcmp(bytes.data(), kMagic, 3) != 0) return std::nullopt;

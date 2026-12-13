@@ -500,6 +500,8 @@ void run_network(const Config& cfg, LocalSource& local) {
     uint32_t last_busy_reply = 0;  // host: "room full" answers to other players, at most 1/s
     bool relay_stop_seen = false;
     bool relay_waiting_seen = false;
+    uint32_t relay_alone_since = 0;  // 0.5.98: guest alone in a room nobody hosts, since (now_ms)
+    bool relay_alone_told = false;
     // [net] debug_no_timeout: a peer stopped in a debugger is not dropped.
     const uint32_t base_timeout = cfg.net_debug_no_timeout ? 3600000u : ClientSession::kTimeoutMs;
     session.set_timeout_ms(base_timeout);
@@ -627,6 +629,16 @@ void run_network(const Config& cfg, LocalSource& local) {
                           others);
             }
             relay_waiting_seen = others != 0;
+            const bool alone = !relay->ready() && relay->last_status() == net::relay::Status::NoHost && others == 0;
+            if (!alone) {
+                relay_alone_since = 0;
+            } else if (!relay_alone_since) {
+                relay_alone_since = now_ms() | 1;
+            } else if (!relay_alone_told && now_ms() - relay_alone_since >= net::relay::kAloneAdviceMin * 60000) {
+                relay_alone_told = true;
+                log::info("Network: nobody has hosted this room for {} min (alone as guest) - the overlay points to "
+                          "the host check and the CDMP Discord #find-co-op-partner", net::relay::kAloneAdviceMin);
+            }
         }
         if (relay && host && cfg.relay_public) room_announce::update(relay->ready(), 1 + relay->guests());
 
@@ -683,6 +695,7 @@ void run_network(const Config& cfg, LocalSource& local) {
             if (relay && !relay->ready()) {
                 hud.relay_status = static_cast<int>(relay->last_status());
                 hud.relay_other_guests = relay->other_guests_waiting();
+                hud.relay_alone_min = relay_alone_since ? static_cast<int>((now_ms() - relay_alone_since) / 60000) : 0;
             }
             // In co-op, put the marker on the character actually drawn (it
             // plays the network state `delay` ms later).

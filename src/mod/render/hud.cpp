@@ -210,6 +210,10 @@ void hud_draw(float width, float height) {
                                  ? net::relay::waiting_guests_advice(en)
                                  : net::relay::status_advice(st, en);
         if (advice[0]) ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), "%s", advice);
+        if (st == net::relay::Status::NoHost && d.relay_other_guests == 0 &&
+            d.relay_alone_min >= static_cast<int>(net::relay::kAloneAdviceMin)) {
+            ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "%s", net::relay::alone_guest_advice(en));
+        }
     }
     if (!d.peer_problem.empty()) {
         // In English from the session; the essential part is the instruction.
