@@ -18,6 +18,7 @@
 #include "common/transport.h"
 #include "common/udp.h"
 #include "mod/config.h"
+#include "common/overlay_guard.h"
 #include "mod/crash_log.h"
 #include "mod/freeze_watch.h"
 #include "mod/last_exit.h"
@@ -1012,6 +1013,23 @@ std::wstring g_overlay_dir;
 // overlay goes in and removed after 3 minutes of running; found at the next start after an UNCLEAN exit = an early
 // crash with the overlay on. Two such runs in a row (cdmp_overlay_early_crashes.txt) turn the overlay off on that PC.
 bool g_prev_unclean = false;
+// 0.5.102: when the overlay went in (GetTickCount64, 0 = not yet) and where the crash handler leaves its note -
+// a fixed buffer, filled before the overlay goes in, so the handler allocates nothing.
+std::atomic<uint64_t> g_overlay_in_ms{0};
+wchar_t g_overlay_fault_path[MAX_PATH] = L"";
+
+void overlay_fault_hook(const char* site) {
+    const uint64_t in = g_overlay_in_ms.load(std::memory_order_relaxed);
+    if (!in || !g_overlay_fault_path[0] || !overlay_guard::fault_suspect(site, GetTickCount64() - in)) return;
+    const HANDLE h = CreateFileW(g_overlay_fault_path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                                 nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    char text[160];
+    const int n = std::snprintf(text, sizeof text, "fault at %s right after the overlay went in\n", site);
+    DWORD wrote = 0;
+    if (n > 0) WriteFile(h, text, static_cast<DWORD>(n < static_cast<int>(sizeof text) ? n : sizeof text - 1), &wrote, nullptr);
+    CloseHandle(h);
+}
 
 void write_text_file(const std::wstring& path, const std::string& text) {
     if (FILE* f = _wfopen(path.c_str(), L"w")) {
@@ -1030,6 +1048,26 @@ void install_overlay_now() {
         write_text_file(off, "The previous run ended while the overlay was being set up. The overlay (on-screen notices) "
                              "stays off on this PC. Delete this file to try it again.\n");
         log::warn("Overlay: the previous run ended while the overlay was being set up; it stays off on this PC");
+    }
+    // 0.5.102: the crash handler saw a graphics fault right after the overlay went in, and that run ended
+    // uncleanly: that is the Streamline crash (clcg4, bruno) - off after ONE crash, not two.
+    const std::wstring fault_note = g_overlay_dir + L"cdmp_overlay_fault.txt";
+    if (!g_overlay_dir.empty() && file_exists(fault_note)) {
+        std::string what;
+        if (FILE* f = _wfopen(fault_note.c_str(), L"r")) {
+            char buf[160] = {};
+            if (std::fgets(buf, sizeof buf, f)) what = buf;
+            std::fclose(f);
+        }
+        while (!what.empty() && (what.back() == '\n' || what.back() == '\r')) what.pop_back();
+        DeleteFileW(fault_note.c_str());
+        if (g_prev_unclean) {
+            write_text_file(off, "The game crashed in the graphics stack right after the overlay went in (" + what +
+                                 "). The overlay (on-screen notices) stays off on this PC. Delete this file to try it "
+                                 "again.\n");
+            log::warn("Overlay: the previous run crashed right after the overlay went in ({}); it stays off on this PC "
+                      "(co-op works without it)", what);
+        }
     }
     const std::wstring armed = g_overlay_dir + L"cdmp_overlay_armed.txt";
     const std::wstring early = g_overlay_dir + L"cdmp_overlay_early_crashes.txt";
@@ -1090,7 +1128,14 @@ void install_overlay_now() {
                   "cdmp_overlay_off.txt in the game's bin64 folder to try again). Co-op works without it.");
         return;
     }
-    if (!g_overlay_dir.empty()) write_text_file(probe, "overlay probe running\n");
+    if (!g_overlay_dir.empty()) {
+        write_text_file(probe, "overlay probe running\n");
+        if (fault_note.size() < MAX_PATH) {
+            wcscpy_s(g_overlay_fault_path, fault_note.c_str());
+            crash_log_on_fault(overlay_fault_hook);
+            g_overlay_in_ms.store(GetTickCount64(), std::memory_order_relaxed);
+        }
+    }
     const bool installed = render::install(render::hud_draw, true);
     if (!g_overlay_dir.empty()) {
         DeleteFileW(probe.c_str());
@@ -1118,6 +1163,7 @@ void install_overlay_now() {
                 stop_requested(180000);
                 DeleteFileW((g_overlay_dir + L"cdmp_overlay_armed.txt").c_str());
                 DeleteFileW((g_overlay_dir + L"cdmp_overlay_early_crashes.txt").c_str());   // it ran fine: count again from 0
+                DeleteFileW((g_overlay_dir + L"cdmp_overlay_fault.txt").c_str());           // 0.5.102: a fault it survived
                 return 0;
             },
             nullptr, 0, nullptr));

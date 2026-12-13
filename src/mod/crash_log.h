@@ -20,4 +20,9 @@ int crash_log_faults();
 // allocated, in the handler; read by the last-exit marker.
 std::string crash_log_last_site();
 
+// 0.5.102: called in the handler after each Fault line with its site ("D3D12Core.dll+0x49C1"). It runs inside
+// the crash handler: no allocation, no locks - only fixed buffers and plain Win32 file calls.
+using FaultHook = void (*)(const char* site);
+void crash_log_on_fault(FaultHook hook);
+
 }  // namespace cdmp

@@ -14,6 +14,7 @@
 #include <limits>
 #include <vector>
 
+#include "common/overlay_guard.h"
 #include "common/byte_ring.h"
 #include "common/character_no.h"
 #include "common/client_session.h"
@@ -1433,6 +1434,7 @@ void test_enemy_zone_machine() {
 #include "live_log_tests.inc"
 #include "update_tests.inc"
 #include "phase1_robust_tests.inc"
+#include "overlay_guard_tests.inc"
 #include "edge_arrow_tests.inc"
 #include "copy_retry_tests.inc"
 #include "key_context_tests.inc"
@@ -1504,6 +1506,7 @@ int main() {
     test_minigames_duel();
     test_ride_math();
     test_enemy_ride_filter();
+    test_overlay_fault_suspect();
     test_layout_camera_search();
     test_live_scrub();
     test_live_clean_and_json();
