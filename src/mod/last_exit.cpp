@@ -84,6 +84,7 @@ void update(const std::string& state) {
     AcquireSRWLockExclusive(&g_lock);
     if (g_active && (s != g_marker.state || GetTickCount64() - g_written_ms >= kRewriteMs)) {
         g_marker.state = s;
+        g_marker.last_fault = crash_log_last_site();  // here, not at exit (no allocation there)
         write_locked(false);
     }
     ReleaseSRWLockExclusive(&g_lock);

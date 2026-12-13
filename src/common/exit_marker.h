@@ -24,6 +24,7 @@ struct Marker {
     std::string version;  // the mod's version line
     std::string started;  // local time the run started, "2026-11-30 15:00:00"
     uint32_t faults = 0;  // Fault lines crash_log wrote in that run
+    std::string last_fault;  // 0.5.99: where the last one was ("CharacterCreator.asi+0x604F0 (another mod)")
 };
 
 // Keeps a value on one line.
@@ -37,10 +38,12 @@ inline std::string one_line(std::string_view v, size_t max = 200) {
 // at process exit, src/mod/last_exit.cpp); the strings must already be one
 // line each (one_line). Returns the length, or 0 if it does not fit.
 inline size_t format_to(const Marker& m, char* buf, size_t n) {
-    const int w = std::snprintf(buf, n, "%.*s\nclean=%d\nuptime_s=%llu\nfaults=%u\nstarted=%s\nversion=%s\nstate=%s\n",
+    const int w = std::snprintf(buf, n,
+                                "%.*s\nclean=%d\nuptime_s=%llu\nfaults=%u\nstarted=%s\nversion=%s\nstate=%s\n"
+                                "last_fault=%s\n",
                                 static_cast<int>(kMagic.size()), kMagic.data(), m.clean ? 1 : 0,
                                 static_cast<unsigned long long>(m.uptime_s), m.faults, m.started.c_str(),
-                                m.version.c_str(), m.state.c_str());
+                                m.version.c_str(), m.state.c_str(), m.last_fault.c_str());
     return w > 0 && static_cast<size_t>(w) < n ? static_cast<size_t>(w) : 0;
 }
 
@@ -49,6 +52,7 @@ inline std::string format(const Marker& m) {
     c.started = one_line(m.started);
     c.version = one_line(m.version);
     c.state = one_line(m.state);
+    c.last_fault = one_line(m.last_fault, 120);
     std::string s(1024, '\0');
     s.resize(format_to(c, s.data(), s.size()));
     return s;
@@ -90,6 +94,8 @@ inline std::optional<Marker> parse(std::string_view text) {
             m.version = one_line(v);
         } else if (k == "state") {
             m.state = one_line(v);
+        } else if (k == "last_fault") {
+            m.last_fault = one_line(v, 120);
         }
     }
     if (!has_clean) return std::nullopt;
@@ -118,6 +124,7 @@ inline std::string unclean_note(const std::optional<Marker>& m) {
     std::string s = "previous run did not exit cleanly (ran at least " + duration(m->uptime_s) + ", last state " +
                     (m->state.empty() ? std::string("unknown") : m->state);
     if (m->faults) s += ", " + std::to_string(m->faults) + " fault line(s) logged";
+    if (m->faults && !m->last_fault.empty()) s += ", the last in " + m->last_fault;
     if (!m->started.empty()) s += ", started " + m->started;
     if (!m->version.empty()) s += ", " + m->version;
     return s + ")";

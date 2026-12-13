@@ -360,4 +360,13 @@ void test_exit_marker() {
     CHECK(crlf && !crlf->clean && crlf->uptime_s == 42);
     CHECK(em::unclean_note(crlf) == "previous run did not exit cleanly (ran at least 42 s, last state unknown)");
     CHECK(em::duration(125) == "2 m 05 s");
+    // 0.5.99: where the last fault was.
+    em::Marker f;
+    f.faults = 1;
+    f.last_fault = "CharacterCreator.asi+0x604F0 (another mod)";
+    const auto fb = em::parse(em::format(f));
+    CHECK(fb && fb->last_fault == f.last_fault);
+    CHECK(em::unclean_note(fb).find("1 fault line(s) logged, the last in CharacterCreator.asi+0x604F0 (another mod)") !=
+          std::string::npos);
+    CHECK(em::parse(em::format(m)) && em::parse(em::format(m))->last_fault.empty());
 }

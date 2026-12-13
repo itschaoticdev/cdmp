@@ -25,6 +25,7 @@ PVOID g_handler = nullptr;
 constexpr int kMaxLines = 12;
 constexpr int kSeenSlots = 16;
 std::atomic<int> g_lines{0};
+char g_last_site[96] = "";  // 0.5.99, written by the handler (no allocation there)
 std::atomic<uintptr_t> g_seen[kSeenSlots];
 thread_local bool t_inside = false;
 
@@ -167,6 +168,7 @@ LONG CALLBACK on_exception(PEXCEPTION_POINTERS ep) {
                   static_cast<unsigned long long>(c.R12), static_cast<unsigned long long>(c.R13),
                   static_cast<unsigned long long>(c.R14), static_cast<unsigned long long>(c.R15));
     log::write(log::Level::Error, line);
+    std::snprintf(g_last_site, sizeof g_last_site, "%s%s", site, other_mod ? " (another mod)" : "");
     t_inside = false;
     return EXCEPTION_CONTINUE_SEARCH;  // the game handles it as before
 }
@@ -174,6 +176,8 @@ LONG CALLBACK on_exception(PEXCEPTION_POINTERS ep) {
 }  // namespace
 
 int crash_log_faults() { return g_lines.load(std::memory_order_relaxed); }
+
+std::string crash_log_last_site() { return std::string(g_last_site); }
 
 bool crash_log_install() {
     if (g_handler) return true;

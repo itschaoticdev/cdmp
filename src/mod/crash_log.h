@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 // Crash lines for cdmp.log. The game's own crash handler only says
 // "[Crash] 덤프 보내는 중..." (sending dump) and the dump stays on the
 // player's PC, so a crash report told us nothing about where it happened
@@ -14,5 +15,9 @@ bool crash_log_install();
 
 // How many Fault lines were written this run (for the last-exit marker).
 int crash_log_faults();
+
+// 0.5.99: where the last Fault line was ("exe+0x...", "X.asi+0x... (another mod)"), "" if none. Copied, not
+// allocated, in the handler; read by the last-exit marker.
+std::string crash_log_last_site();
 
 }  // namespace cdmp
