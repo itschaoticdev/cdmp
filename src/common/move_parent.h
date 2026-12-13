@@ -92,4 +92,20 @@ inline bool fix_origin(std::vector<uint8_t>& v, size_t base, const float* last_g
     return true;
 }
 
+// Backport of 4014 0.5.94: the gap before the next ride-follow reload, doubling after reloads that keep
+// ending at the map origin (2 in a row -> 8 s ... capped at max_ms).
+inline uint64_t follow_reload_gap_ms(uint32_t origin_streak, uint64_t base_ms = 4000, uint64_t max_ms = 60000) {
+    if (origin_streak < 2) return base_ms;
+    const uint32_t shift = origin_streak - 1 > 5 ? 5 : origin_streak - 1;
+    const uint64_t g = base_ms << shift;
+    return g > max_ms ? max_ms : g;
+}
+
+// Backport of 4014 0.5.95: a "behind" reload (the copy still stands, seen, where they got on) only while
+// reloads in this game have not failed more than they worked (93 of 99 mid-ride reloads ended at the map
+// origin since 0.5.52).
+inline bool follow_behind_reload_ok(uint32_t worked, uint32_t failed) {
+    return failed == 0 || worked > failed;
+}
+
 }  // namespace cdmp::move_parent

@@ -53,4 +53,15 @@ void test_move_parent() {
         CHECK(!mp::flatten(v, 0, nullptr));
         CHECK(!mp::has_parent(v, 0));
     }
+    CHECK(mp::follow_reload_gap_ms(0) == 4000 && mp::follow_reload_gap_ms(1) == 4000);
+    CHECK(mp::follow_reload_gap_ms(2) == 8000 && mp::follow_reload_gap_ms(5) == 60000);
+    CHECK(mp::follow_reload_gap_ms(1000) == 60000);
+    CHECK(mp::follow_behind_reload_ok(0, 0) && !mp::follow_behind_reload_ok(0, 1));
+    CHECK(!mp::follow_behind_reload_ok(1, 1) && mp::follow_behind_reload_ok(2, 1));
+    {   // Backport of 4014 0.5.96: mounted enemy copies wait for an action on foot.
+        namespace el = cdmp::enemy_load;
+        std::vector<bool> keep;
+        CHECK(el::ride_filter({false, true}, keep) == el::RideFilter::Wait);
+        CHECK(el::ride_filter({true, false}, keep) == el::RideFilter::Load && !keep[0] && keep[1]);
+    }
 }

@@ -887,6 +887,13 @@ uint64_t g_follow_held = 0, g_follow_reloads = 0;
 constexpr uint32_t kFollowExitMoves = 5;
 constexpr uint64_t kFollowGapMs = 2000;
 uint32_t g_follow_free_moves = 0;
+// Backport of 4014 0.5.94/0.5.95: reloads in a row at the map origin (backoff), and what reloads did this
+// game (judged at the next check: at the map origin = failed).
+uint32_t g_follow_origin_streak = 0;
+bool g_follow_judge = false;
+uint32_t g_follow_worked = 0, g_follow_failed = 0;
+bool g_follow_stay_told = false;
+uint32_t g_follow_stays = 0;
 std::atomic<bool> g_follow_exit{false};
 float g_follow_exit_pos[3]{};  // g_follow_lock
 
@@ -2606,6 +2613,9 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                     g_follow_free_moves = 0;
                     g_follow_exit = false;
                     if (!g_ride_following.exchange(true)) {
+                        g_follow_origin_streak = 0;
+                        g_follow_judge = false;
+                        g_follow_stay_told = false;
                         log::info("Puppet: ride follow: the other player rides 0x{:08X} and there is no horse copy: "
                                   "their copy gets no Moves while they ride (they froze it at the map origin); it is "
                                   "loaded again at their place when it falls {:.0f} m behind or is at the map origin, at most "
@@ -3032,13 +3042,15 @@ void watch_ride_follow() {
         g_follow_exit = false;
         g_ride_following = false;
         g_follow_free_moves = 0;
+        g_follow_origin_streak = 0;
+        g_follow_judge = false;
         if (!move_parent::near_origin(e)) request_reload_at(e);
         log::info("Puppet: ride follow: they are off the horse ({} riding Moves held, {} follow reloads); the copy "
                   "is loaded at ({:.1f}, {:.1f}, {:.1f}) and gets their Moves again",
                   g_follow_held, g_follow_reloads, e[0], e[1], e[2]);
         return;
     }
-    if (now - last < kFollowEveryMs) return;
+    if (now - last < move_parent::follow_reload_gap_ms(g_follow_origin_streak, kFollowEveryMs)) return;
     float p[3];
     uint64_t ms;
     AcquireSRWLockExclusive(&g_follow_lock);
@@ -3053,17 +3065,41 @@ void watch_ride_follow() {
     const float here[3] = {at->x, at->y, at->z};
     const bool frozen = game::transform_sync_frozen(kPuppetPlayer).value_or(0) == 1;
     const bool origin = move_parent::near_origin(here);
+    if (g_follow_judge) {
+        g_follow_judge = false;
+        ++(origin ? g_follow_failed : g_follow_worked);
+    }
     // Not on the frozen flag alone: with no Moves the game flags the copy frozen where it stands
     // (0.5.39, Rafa1 watching visao 12-06 19:05-19:17: 11 of 11 follow reloads 'frozen', the copy 0-12 m
     // from them, never at the origin). Only too far behind, or at the map origin.
-    if (dist <= kFollowDist && !origin) return;
+    if (dist <= kFollowDist && !origin) {
+        g_follow_origin_streak = 0;
+        return;
+    }
+    if (!origin && !move_parent::follow_behind_reload_ok(g_follow_worked, g_follow_failed)) {
+        if (!g_follow_stay_told) {
+            g_follow_stay_told = true;
+            if (g_follow_stays++ < 10) {
+                log::info("Puppet: ride follow: the copy stays where they got on ({:.0f} m behind) - reloads while "
+                          "they ride sent it to the map origin {} of {} times this game; it is loaded where they "
+                          "get off", dist, g_follow_failed, g_follow_failed + g_follow_worked);
+            }
+        }
+        return;
+    }
     last = now;
     request_reload_at(p);
+    g_follow_judge = true;
+    g_follow_origin_streak = origin ? g_follow_origin_streak + 1 : 0;
     if (g_follow_reloads++ < 10 || g_follow_reloads % 50 == 0) {
+        const uint64_t gap = move_parent::follow_reload_gap_ms(g_follow_origin_streak, kFollowEveryMs);
         log::info("Puppet: ride follow: copy loaded again at their place ({:.1f}, {:.1f}, {:.1f}), it was {:.0f} m "
-                  "away{}{} (reload {})",
+                  "away{}{} (reload {}){}",
                   p[0], p[1], p[2], dist, frozen ? ", frozen" : "", origin ? ", at the map origin" : "",
-                  g_follow_reloads);
+                  g_follow_reloads,
+                  gap > kFollowEveryMs ? std::format("; it keeps going back to the map origin ({} in a row), next "
+                                                     "try in {} s", g_follow_origin_streak, gap / 1000)
+                                       : std::string());
     }
 }
 
