@@ -502,6 +502,7 @@ void run_network(const Config& cfg, LocalSource& local) {
     bool relay_stop_seen = false;
     bool relay_waiting_seen = false;
     bool relay_full_seen = false;  // 0.5.101: RoomFull was on the overlay only
+    uint32_t relay_ready_ms = 0;   // 12-13: last time the relay had us in the room
     uint32_t relay_alone_since = 0;  // 0.5.98: guest alone in a room nobody hosts, since (now_ms)
     bool relay_alone_told = false;
     // [net] debug_no_timeout: a peer stopped in a debugger is not dropped.
@@ -631,10 +632,18 @@ void run_network(const Config& cfg, LocalSource& local) {
                           others);
             }
             relay_waiting_seen = others != 0;
+            if (relay->ready()) relay_ready_ms = now_ms() | 1;
             const bool full = !relay->ready() && relay->last_status() == net::relay::Status::RoomFull;
             if (full && !relay_full_seen) {
-                log::warn("Network: {} - {}", net::relay::status_text(net::relay::Status::RoomFull),
-                          net::relay::status_advice(net::relay::Status::RoomFull, true));
+                // 12-13 (matth, Cloudflare WARP): in the room until a moment ago = our network changed our port or
+                // address; the relay gives our place back once the old one is quiet (3-15 s). Not a third player.
+                if (relay_ready_ms && now_ms() - relay_ready_ms < 20000) {
+                    log::info("Network: our network changed our address; the relay gives our place back in a few "
+                              "seconds");
+                } else {
+                    log::warn("Network: {} - {}", net::relay::status_text(net::relay::Status::RoomFull),
+                              net::relay::status_advice(net::relay::Status::RoomFull, true));
+                }
             }
             relay_full_seen = full;
             const bool alone = !relay->ready() && relay->last_status() == net::relay::Status::NoHost && others == 0;
