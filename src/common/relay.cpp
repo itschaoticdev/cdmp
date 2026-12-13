@@ -623,13 +623,15 @@ uint8_t RelayCore::note_waiting(uint64_t room_key, const Endpoint& from, uint32_
             ++others;
         }
     }
-    if (!found && list.size() < kMaxWaiters) list.push_back({me, now_ms});
+    if (!found && list.size() < kMaxWaiters) list.push_back({me, now_ms, from});
     if (others) {
         uint32_t& logged = waiting_logged_ms_[room_key];
         if (logged == 0 || now_ms - logged >= 60000) {
             logged = now_ms ? now_ms : 1;
-            event(std::format("room {}: {} guests wait and nobody hosts (both picked Join?) - told them", tag_of(room_key),
-                              others + 1));
+            std::string who;
+            for (const auto& w : list) who += (who.empty() ? "" : ", ") + w.addr.str();
+            event(std::format("room {}: {} guests wait and nobody hosts (both picked Join?) - told them ({})",
+                              tag_of(room_key), others + 1, who));
         }
     }
     return others;

@@ -213,6 +213,7 @@ private:
     struct Waiter {
         uint64_t ep = 0;
         uint32_t last_ms = 0;
+        Endpoint addr;
     };
     static constexpr uint32_t kWaitMs = 12000;  // a refused guest asks again at least every 5 s
     static constexpr size_t kMaxWaiters = 4;
