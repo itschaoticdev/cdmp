@@ -1029,6 +1029,36 @@ void install_overlay_now() {
             }
         }
     }
+    // 0.5.96 (Azero273 12-12): a failed probe used to turn the overlay off for good even when the game ran on
+    // fine (his overlay had worked hours earlier). Now a failed probe only leaves cdmp_overlay_probe_failed.txt,
+    // removed after 60 s of the game running on; found at the next start after an UNCLEAN exit = the game died
+    // soon after a failed probe (bruno's crash 2 ms later) -> off on this PC. A clean exit just tries again.
+    const std::wstring failed = g_overlay_dir + L"cdmp_overlay_probe_failed.txt";
+    if (!g_overlay_dir.empty() && file_exists(failed)) {
+        DeleteFileW(failed.c_str());
+        if (g_prev_unclean) {
+            write_text_file(off, "The overlay's probe swap chain failed on this PC and the game ended soon after. "
+                                 "The overlay (on-screen notices) stays off here. Delete this file to try it again.\n");
+            log::warn("Overlay: the previous run ended soon after the overlay's setup failed; it stays off on this PC");
+        } else {
+            log::info("Overlay: the previous run's setup failed but the game ran on; trying again");
+        }
+    }
+    // Off files written by 0.5.65-0.5.95 for one failed probe alone get one more try under the rule above.
+    const std::wstring retried = g_overlay_dir + L"cdmp_overlay_retried.txt";
+    if (!g_overlay_dir.empty() && file_exists(off) && !file_exists(retried)) {
+        std::string text;
+        if (FILE* f = _wfopen(off.c_str(), L"r")) {
+            char buf[160] = {};
+            if (std::fgets(buf, sizeof(buf), f)) text = buf;
+            std::fclose(f);
+        }
+        if (text.rfind("The overlay's probe swap chain failed on this PC (on one PC", 0) == 0) {
+            DeleteFileW(off.c_str());
+            write_text_file(retried, "The overlay was off after one failed setup; it was tried again once.\n");
+            log::info("Overlay: it was off after one failed setup (older rule); trying it once more");
+        }
+    }
     if (!g_overlay_dir.empty() && file_exists(off)) {
         log::warn("Overlay: off on this PC (its setup failed here before and the game crashed; delete "
                   "cdmp_overlay_off.txt in the game's bin64 folder to try again). Co-op works without it.");
@@ -1039,9 +1069,17 @@ void install_overlay_now() {
     if (!g_overlay_dir.empty()) {
         DeleteFileW(probe.c_str());
         if (!installed && render::status().last_error == "dummy swap chain failed") {
-            write_text_file(off, "The overlay's probe swap chain failed on this PC (on one PC the game then crashed). "
-                                 "The overlay (on-screen notices) stays off here. Delete this file to try it again.\n");
-            log::warn("Overlay: setup failed on this PC; it stays off from the next start (co-op works without it)");
+            write_text_file(failed, "overlay probe failed; removed if the game runs on for 60 s\n");
+            log::warn("Overlay: setup failed this run (co-op works without it); it is tried again next start unless "
+                      "the game ends within a minute");
+            CloseHandle(CreateThread(
+                nullptr, 0,
+                [](LPVOID) -> DWORD {
+                    stop_requested(60000);
+                    DeleteFileW((g_overlay_dir + L"cdmp_overlay_probe_failed.txt").c_str());
+                    return 0;
+                },
+                nullptr, 0, nullptr));
         }
     }
     if (!installed) return;
