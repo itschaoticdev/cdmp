@@ -57,6 +57,13 @@ const char* status_advice(Status s, bool english) {
     return "";
 }
 
+const char* waiting_guests_advice(bool english) {
+    return english ? "Your friend is in this room too, also as a GUEST, so nobody is hosting. One of you must start as "
+                     "HOST with the same room code."
+                   : "Tu amigo tambien esta en esta sala como INVITADO, asi que nadie aloja. Uno de los dos debe iniciar "
+                     "como HOST con el mismo codigo.";
+}
+
 std::optional<Frame> decode(std::span<const uint8_t> bytes) {
     if (bytes.size() < kHeader || bytes.size() > kHeader + kMaxPayload) return std::nullopt;
     if (std::memcmp(bytes.data(), kMagic, 3) != 0) return std::nullopt;
@@ -106,6 +113,7 @@ std::optional<JoinAckV2> parse_join_ack_v2(std::span<const uint8_t> body) {
     a.mask = body[2];
     a.max_guests = body[3];
     a.token = get_u64(body.data() + 4);
+    if (body.size() >= 13 && a.status == Status::NoHost) a.other_guests = body[12];
     return a;
 }
 
@@ -294,7 +302,7 @@ void RelayCore::on_datagram(const Endpoint& from, std::span<const uint8_t> bytes
 }
 
 std::vector<uint8_t> RelayCore::join_ack(const Room* room, const Endpoint& to, const RoomId& id, uint8_t version,
-                                         Role role, Status st, uint8_t slot) const {
+                                         Role role, Status st, uint8_t slot, uint8_t others) const {
     if (version == kVersion) {
         // Exactly what a 0.4.x client expects: is "the other player" there?
         bool peer = false;
@@ -302,13 +310,15 @@ std::vector<uint8_t> RelayCore::join_ack(const Room* room, const Endpoint& to, c
         const uint8_t body[2] = {static_cast<uint8_t>(st), static_cast<uint8_t>(peer)};
         return encode(Type::JoinAck, id, body);
     }
-    uint8_t body[12];
+    uint8_t body[13];
     body[0] = static_cast<uint8_t>(st);
     body[1] = slot;
     body[2] = room ? room->mask() : 0;
     body[3] = room ? room->max_guests : 0;
     put_u64(body + 4, token_for(to, id));
-    return encode(Type::JoinAck, id, body, kVersionRooms);
+    body[12] = others;
+    // Older clients read the first 12 bytes only.
+    return encode(Type::JoinAck, id, std::span<const uint8_t>(body, st == Status::NoHost ? 13 : 12), kVersionRooms);
 }
 
 void RelayCore::notify(const Room& room, int slot, bool present, std::vector<Out>& out, bool v2_only) {
@@ -350,9 +360,9 @@ void RelayCore::join(const Endpoint& from, const RoomId& id, const JoinReq& req,
                      std::vector<Out>& out) {
     const uint64_t key = key_of(id);
     const bool want_host = req.role == Role::Host;
-    auto reply = [&](Status st, int slot, const Room* room) {
+    auto reply = [&](Status st, int slot, const Room* room, uint8_t others = 0) {
         out.push_back({from, join_ack(room, from, id, req.version, req.role, st,
-                                      slot < 0 ? kNoSlot : static_cast<uint8_t>(slot))});
+                                      slot < 0 ? kNoSlot : static_cast<uint8_t>(slot), others)});
     };
 
     // One place per endpoint: joining another room, or the other role in
@@ -365,7 +375,7 @@ void RelayCore::join(const Endpoint& from, const RoomId& id, const JoinReq& req,
     auto it = rooms_.find(key);
     if (it == rooms_.end()) {
         if (!want_host) {
-            reply(Status::NoHost, -1, nullptr);
+            reply(Status::NoHost, -1, nullptr, note_waiting(key, from, now_ms));
             return;
         }
         auto hosted = hosted_per_ip_.find(from.ip);
@@ -381,7 +391,7 @@ void RelayCore::join(const Endpoint& from, const RoomId& id, const JoinReq& req,
 
     if (!want_host) {
         if (!room.slots[kHostSlot].used) {
-            reply(Status::NoHost, -1, &room);
+            reply(Status::NoHost, -1, &room, note_waiting(key, from, now_ms));
             return;
         }
         // A ban stops new places only: other players already in the room
@@ -432,6 +442,8 @@ void RelayCore::join(const Endpoint& from, const RoomId& id, const JoinReq& req,
                               rebind ? " (same address: its network changed the port)" : ""));
         }
         event(std::format("room {}: hosted by {} (v{})", tag_of(key), from.str(), req.version));
+        waiting_.erase(key);
+        waiting_logged_ms_.erase(key);
         room.max_guests = req.version == kVersionRooms ? req.max_guests : 1;
         set_slot(room, kHostSlot, from, req, now_ms);
         reply(Status::Ok, kHostSlot, &room);
@@ -592,6 +604,37 @@ std::string RelayCore::tag_of(uint64_t room_key) const {
     return std::format("#{:04x}", static_cast<unsigned>((room_key ^ k0_ ^ (k1_ >> 7)) & 0xFFFF));
 }
 
+uint8_t RelayCore::note_waiting(uint64_t room_key, const Endpoint& from, uint32_t now_ms) {
+    auto it = waiting_.find(room_key);
+    if (it == waiting_.end()) {
+        if (waiting_.size() >= kMaxRooms) return 0;  // bounded; expire() makes room
+        it = waiting_.emplace(room_key, std::vector<Waiter>{}).first;
+    }
+    auto& list = it->second;
+    std::erase_if(list, [&](const Waiter& w) { return now_ms - w.last_ms >= kWaitMs; });
+    const uint64_t me = key_of(from);
+    uint8_t others = 0;
+    bool found = false;
+    for (auto& w : list) {
+        if (w.ep == me) {
+            w.last_ms = now_ms;
+            found = true;
+        } else {
+            ++others;
+        }
+    }
+    if (!found && list.size() < kMaxWaiters) list.push_back({me, now_ms});
+    if (others) {
+        uint32_t& logged = waiting_logged_ms_[room_key];
+        if (logged == 0 || now_ms - logged >= 60000) {
+            logged = now_ms ? now_ms : 1;
+            event(std::format("room {}: {} guests wait and nobody hosts (both picked Join?) - told them", tag_of(room_key),
+                              others + 1));
+        }
+    }
+    return others;
+}
+
 void RelayCore::expire(uint32_t now_ms, std::vector<Out>& out) {
     for (auto it = rooms_.begin(); it != rooms_.end();) {
         Room& room = it->second;
@@ -605,6 +648,12 @@ void RelayCore::expire(uint32_t now_ms, std::vector<Out>& out) {
             ++it;
         }
     }
+    std::erase_if(waiting_, [&](auto& kv) {
+        std::erase_if(kv.second, [&](const Waiter& w) { return now_ms - w.last_ms >= kWaitMs; });
+        if (!kv.second.empty()) return false;
+        waiting_logged_ms_.erase(kv.first);
+        return true;
+    });
     std::erase_if(bans_, [&](auto& kv) {
         std::erase_if(kv.second, [&](const Ban& b) { return static_cast<int32_t>(b.until_ms - now_ms) <= 0; });
         return kv.second.empty();

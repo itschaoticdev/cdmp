@@ -169,7 +169,10 @@ void hud_draw(float width, float height) {
         ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1),
                            en ? "Network: looking for the other player..." : "Red: buscando al otro jugador...");
         // 0.5.44: the relay's reason, so a guest in a room nobody hosts knows why it waits.
-        const char* advice = net::relay::status_advice(static_cast<net::relay::Status>(d.relay_status), en);
+        const auto st = static_cast<net::relay::Status>(d.relay_status);
+        const char* advice = st == net::relay::Status::NoHost && d.relay_other_guests > 0
+                                 ? net::relay::waiting_guests_advice(en)
+                                 : net::relay::status_advice(st, en);
         if (advice[0]) ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), "%s", advice);
     }
     if (!d.peer_problem.empty()) {

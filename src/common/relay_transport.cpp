@@ -103,6 +103,7 @@ bool RelayTransport::handle(std::span<const uint8_t> bytes, std::span<uint8_t> b
             if (!v2) {
                 if (frame->body.size() < 2) return false;
                 version_ = relay::kVersion;
+                other_guests_ = 0;
                 note_status(static_cast<relay::Status>(frame->body[0]));
                 joined_ = last_status_ == relay::Status::Ok;
                 slot_ = joined_ ? (host_ ? relay::kHostSlot : 1) : relay::kNoSlot;
@@ -113,6 +114,7 @@ bool RelayTransport::handle(std::span<const uint8_t> bytes, std::span<uint8_t> b
             auto a = relay::parse_join_ack_v2(frame->body);
             if (!a) return false;
             version_ = relay::kVersionRooms;
+            other_guests_ = a->other_guests;
             note_status(a->status);
             joined_ = a->status == relay::Status::Ok && a->slot < relay::kSlots;
             slot_ = joined_ ? a->slot : relay::kNoSlot;
@@ -242,6 +244,9 @@ std::string RelayTransport::status() const {
     if (!joined_) {
         s += last_status_ == relay::Status::Ok ? " (reaching the relay)"
                                                : std::string(" (") + relay::status_text(last_status_) + ")";
+        if (last_status_ == relay::Status::NoHost && other_guests_) {
+            s += " [" + std::to_string(other_guests_) + " other guest(s) wait on this code too: nobody picked Host]";
+        }
     } else if (host_ && guests() > 1) {
         s += " (" + std::to_string(guests()) + " other players in the room)";
     } else {

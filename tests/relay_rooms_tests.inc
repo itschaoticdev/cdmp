@@ -671,3 +671,61 @@ void test_relay_transport_rooms() {
     }
     net::cleanup();
 }
+
+// 12-12 (LA_Luka, machiats): two friends both picked Join. Each refusal says how
+// many other guests wait on the same code; a host coming in, or waiting long
+// enough apart, clears it. Older clients still read the first 12 bytes.
+void test_relay_waiting_guests() {
+    using namespace rooms_test;
+    const auto room = net::derive_room_secrets("01ABCDEFGHJKMNPQ").room_id;
+    const auto other_room = net::derive_room_secrets("01ZZZZZZZZZZZZZZ").room_id;
+    const net::Endpoint h{0x0100007F, 5000}, g1{0x0200007F, 5001}, g2{0x0300007F, 5002}, g3{0x0400007F, 5003};
+    std::vector<r::RelayCore::Out> out;
+    std::vector<std::string> events;
+    r::RelayCore core(1, 2);
+    core.on_event = [&](const std::string& e) { events.push_back(e); };
+    auto ask = [&](const net::Endpoint& ep, const net::RoomId& id, uint32_t t) -> std::optional<r::JoinAckV2> {
+        out.clear();
+        core.on_datagram(ep, r::encode_join_v2(id, r::Role::Guest, 0, 0), t, out);
+        auto mine = to(out, ep);
+        return mine.size() == 1 ? ack_of(*mine[0]) : std::nullopt;
+    };
+    uint32_t t = 1000;
+    auto a = ask(g1, room, t);
+    CHECK(a && a->status == r::Status::NoHost && a->other_guests == 0);
+    CHECK(small_replies(out, g1) && out.size() == 1 && out[0].bytes.size() == r::kHeader + 13);
+    a = ask(g1, room, t += 1000);  // asking again is not someone else
+    CHECK(a && a->other_guests == 0 && events.empty());
+    a = ask(g2, room, t += 500);
+    CHECK(a && a->status == r::Status::NoHost && a->other_guests == 1);
+    CHECK(events.size() == 1 && events[0].find("2 guests wait and nobody hosts") != std::string::npos);
+    CHECK(events.size() == 1 && events[0].find("ABCDEFGH") == std::string::npos);  // never the code
+    a = ask(g1, room, t += 500);
+    CHECK(a && a->other_guests == 1 && events.size() == 1);  // logged once a minute
+    // Another code is another count.
+    a = ask(g3, other_room, t);
+    CHECK(a && a->other_guests == 0);
+    // g2 stops asking: after kWaitMs it no longer counts.
+    a = ask(g1, room, t += 13000);
+    CHECK(a && a->other_guests == 0);
+    // A guest wakes the count again, then a host takes the room: all forgotten.
+    a = ask(g2, room, t += 100);
+    CHECK(a && a->other_guests == 1);
+    out.clear();
+    core.on_datagram(h, r::encode_join_v2(room, r::Role::Host, 3, 0), t, out);
+    a = ask(g1, room, t += 100);
+    CHECK(a && a->status == r::Status::Ok && a->other_guests == 0);
+    CHECK(out.size() >= 1 && to(out, g1).size() == 1 && to(out, g1)[0]->bytes.size() == r::kHeader + 12);
+    // Old clients: a 12-byte NoHost ack still parses (other_guests 0).
+    std::vector<uint8_t> old_body(12, 0);
+    old_body[0] = static_cast<uint8_t>(r::Status::NoHost);
+    auto old = r::parse_join_ack_v2(old_body);
+    CHECK(old && old->status == r::Status::NoHost && old->other_guests == 0);
+    // expire() forgets quiet waiters, bounded.
+    CHECK(core.waiting_rooms() >= 1);
+    out.clear();
+    core.expire(t + 60000, out);
+    CHECK(core.waiting_rooms() == 0);
+    CHECK(std::string(r::waiting_guests_advice(true)).find("HOST") != std::string::npos);
+    CHECK(std::string(r::waiting_guests_advice(false)).find("HOST") != std::string::npos);
+}
