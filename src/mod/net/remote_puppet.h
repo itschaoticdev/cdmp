@@ -23,6 +23,9 @@ namespace cdmp::net {
 // Any thread. Queue the load of a copy of the sender; false (with a log line)
 // if a puppet already exists.
 bool puppet_spawn(const proto::SpawnInfo& info);
+// 0.5.91: log where the sender's keys sit in their load, with the bytes around them
+// (once, when the copy keeps failing to appear; common/key_context.h).
+void puppet_log_key_context(const proto::SpawnInfo& info);
 // Any thread. Queue its removal (with fade-out); false if there is none.
 bool puppet_remove();
 bool puppet_spawned();

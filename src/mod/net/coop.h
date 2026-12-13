@@ -140,6 +140,7 @@ private:
     bool copy_seen_ = false;
     uint32_t copy_wait_until_ms_ = 0;
     bool copy_notice_ = false;
+    bool copy_diag_done_ = false;      // 0.5.91: key-context diagnostic logged this session
 
     // Equipment and state relays go reliably but the channel does not keep
     // order (a resent ApplyBuff could land after its Unapply), so they carry

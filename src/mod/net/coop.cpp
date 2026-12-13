@@ -326,6 +326,10 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
                           "accept it); next load in {} s",
                           copy_failures_, wait / 1000);
             }
+            if (copy_failures_ == copy_retry::kNoticeAt && !copy_diag_done_ && last_spawn_) {
+                copy_diag_done_ = true;
+                puppet_log_key_context(*last_spawn_);
+            }
             if (copy_failures_ == copy_retry::kNoticeAt && !copy_notice_) {
                 copy_notice_ = true;
                 render::hud_notice(render::NoticeSlot::Character,

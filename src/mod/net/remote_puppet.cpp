@@ -22,6 +22,7 @@
 #include "common/character_no.h"
 #include "common/equip_state.h"
 #include "common/inject_clock.h"
+#include "common/key_context.h"
 #include "common/jump_confirm.h"
 #include "common/load_transform.h"
 #include "common/move_parent.h"
@@ -1762,6 +1763,25 @@ bool spawn_horse(const proto::SpawnInfo& info, uint64_t now) {
 }
 
 bool queue_first_action(const proto::SpawnInfo& info, const float pos[3], uint64_t at);  // 0.5.52, below
+
+void puppet_log_key_context(const proto::SpawnInfo& info) {
+    log::info("Puppet diag: their copy keeps failing to load here - where the sender's keys sit in their load "
+              "(user 0x{:08X}, player 0x{:08X}, body 0x{:08X}; user packet {} B, body packet {} B, generation {})",
+              info.user_key, info.player_key, info.body_key, info.user.size(), info.body.size(), info.generation);
+    for (int pk = 0; pk < 2; ++pk) {
+        const Bytes& v = pk == 0 ? info.user : info.body;
+        for (const auto& [label, key] : {std::pair<const char*, uint32_t>{"user", info.user_key},
+                                         {"player", info.player_key}, {"body", info.body_key}}) {
+            const auto hits = key_context::find(v, key, 8, 4);
+            if (hits.empty()) continue;
+            const auto ls = key_context::lines(hits, 12);
+            for (size_t i = 0; i < ls.size(); ++i) {
+                log::info("Puppet diag: {} packet, {} key x{} ({}/{}): {}", pk == 0 ? "user" : "body", label,
+                          hits.size(), i + 1, ls.size(), ls[i]);
+            }
+        }
+    }
+}
 
 bool puppet_spawn(const proto::SpawnInfo& info) {
     g_copy_hooked = false;  // a new copy holds no rope
