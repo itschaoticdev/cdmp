@@ -10,10 +10,10 @@
     <RootNamespace>Cdmp.Launcher</RootNamespace>
     <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
     <Version>0.6.15</Version>
-    <Company>Breakneck LLC</Company>
+    <Company>BreakNeck LLC</Company>
     <Product>Crimson Desert Multiplayer Launcher</Product>
     <Description>Unofficial co-op mod launcher for Crimson Desert</Description>
-    <Copyright>Copyright (C) 2026 Breakneck LLC; original work (C) 2026 ByJunter. GPL-3.0. Not affiliated with Pearl Abyss.</Copyright>
+    <Copyright>Copyright (C) 2026 BreakNeck LLC; original work (C) 2026 ByJunter. GPL-3.0. Not affiliated with Pearl Abyss.</Copyright>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <!-- one exe for players: no .NET install needed -->
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>

@@ -8,7 +8,7 @@
 
 ## Maintainer of this fork
 
-CDMP is owned by Breakneck LLC (Minnesota).
+CDMP is owned by BreakNeck LLC (Minnesota).
 
 - **itschaoticdev (Chaotic)**: relay and rooms, launcher, automatic updates, game-build ports,
   logs and fixes since 2026-10-24. Developed with the help of Claude (Anthropic).
@@ -33,6 +33,6 @@ never copied.
 
 ---
 
-Crimson Desert and Pearl Abyss are trademarks of Pearl Abyss Corp. This project is made by Breakneck LLC and is not
+Crimson Desert and Pearl Abyss are trademarks of Pearl Abyss Corp. This project is made by BreakNeck LLC and is not
 affiliated with or endorsed by Pearl Abyss and contains no game files or game content.
 Steam is a trademark of Valve Corporation.

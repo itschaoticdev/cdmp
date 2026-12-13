@@ -22,12 +22,12 @@ name and IP address are included, room codes are removed). Turn it off with live
 
 HELP: Discord https://discord.gg/wv3TCdW7b4 - Nexus Mods https://www.nexusmods.com/crimsondesert/mods/3814
 
-COPYRIGHT: (C) 2026 Breakneck LLC (modifications); original work (C) 2026 ByJunter. CDMP and
-its logo are names of Breakneck LLC; forks must use a different name.
+COPYRIGHT: (C) 2026 BreakNeck LLC (modifications); original work (C) 2026 ByJunter. CDMP and
+its logo are names of BreakNeck LLC; forks must use a different name.
 
 LICENCE: GNU GPL version 3 (LICENSE.txt), no warranty. Source code: SOURCE.txt and
 https://github.com/itschaoticdev/cdmp. Based on Crimson Desert Multiplayer by ByJunter.
 Third-party licences: THIRD-PARTY-NOTICES.txt. Credits: CREDITS.txt.
 
-Crimson Desert and Pearl Abyss are trademarks of Pearl Abyss Corp. This mod is made by Breakneck LLC and is not affiliated
+Crimson Desert and Pearl Abyss are trademarks of Pearl Abyss Corp. This mod is made by BreakNeck LLC and is not affiliated
 with or endorsed by Pearl Abyss and contains no game files. Steam is a trademark of Valve.

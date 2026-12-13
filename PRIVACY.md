@@ -1,6 +1,6 @@
 # Privacy: what CDMP sends, and where
 
-CDMP (the mod `cdmp.asi` and the CDMP launcher) is run by Breakneck LLC, a Minnesota limited liability company (maintainer: itschaoticdev, Discord:
+CDMP (the mod `cdmp.asi` and the CDMP launcher) is run by BreakNeck LLC, a Minnesota limited liability company (maintainer: itschaoticdev, Discord:
 https://discord.gg/wv3TCdW7b4). It has no accounts, no ads and no analytics. This page lists
 every connection it makes. It describes the code in this repository; if the code and this
 page disagree, the code is wrong or this page is out of date. Please tell us.
