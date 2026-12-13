@@ -21,6 +21,7 @@ struct HudData {
     std::optional<proto::PlayerState> remote;
     std::string peer_problem;  // another protocol version or mod build ("" if none)
     int relay_status = 0;      // net::relay::Status of a relay that refused us (0 = none / joined)
+    int relay_other_guests = 0;  // NoHost: other guests wait on the same code (both picked Join)
     std::string enemy_zone;    // phase 5: whose enemies the guest sees ("" = nothing to say)
     bool hide_remote_marker = false;
     float remote_stamina = -1.0f;

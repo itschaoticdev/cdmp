@@ -499,6 +499,7 @@ void run_network(const Config& cfg, LocalSource& local) {
     if (host && !cfg.ban_list.empty()) session.set_refuse_list(cfg.ban_list);
     uint32_t last_busy_reply = 0;  // host: "room full" answers to other players, at most 1/s
     bool relay_stop_seen = false;
+    bool relay_waiting_seen = false;
     // [net] debug_no_timeout: a peer stopped in a debugger is not dropped.
     const uint32_t base_timeout = cfg.net_debug_no_timeout ? 3600000u : ClientSession::kTimeoutMs;
     session.set_timeout_ms(base_timeout);
@@ -617,6 +618,16 @@ void run_network(const Config& cfg, LocalSource& local) {
             session.stop(why, now_ms());
         }
         if (relay && !relay->stopped()) relay_stop_seen = false;
+        // 12-12: both friends picked Join; the relay says another guest waits on this code.
+        if (relay && !host) {
+            const uint8_t others = relay->last_status() == net::relay::Status::NoHost ? relay->other_guests_waiting() : 0;
+            if (others && !relay_waiting_seen) {
+                log::warn("Network: {} other player(s) wait in this room as guest too and nobody hosts - one of you "
+                          "must start as HOST with the same room code",
+                          others);
+            }
+            relay_waiting_seen = others != 0;
+        }
         if (relay && host && cfg.relay_public) room_announce::update(relay->ready(), 1 + relay->guests());
 
         const uint32_t now = now_ms();
@@ -669,7 +680,10 @@ void run_network(const Config& cfg, LocalSource& local) {
             hud.local_status = local.status();
             hud.remote = session.remote_state();
             hud.peer_problem = session.peer_problem();
-            if (relay && !relay->ready()) hud.relay_status = static_cast<int>(relay->last_status());
+            if (relay && !relay->ready()) {
+                hud.relay_status = static_cast<int>(relay->last_status());
+                hud.relay_other_guests = relay->other_guests_waiting();
+            }
             // In co-op, put the marker on the character actually drawn (it
             // plays the network state `delay` ms later).
             if (coop && hud.remote) {

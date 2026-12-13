@@ -68,6 +68,7 @@ public:
     // Guests who came or went since the last call (host and guests see every slot).
     std::vector<SlotEvent> take_slot_events();
     relay::Status last_status() const { return last_status_; }
+    uint8_t other_guests_waiting() const { return other_guests_; }
     // Kicked or banned by the host: no more Joins until retry_again().
     bool stopped() const { return stopped_; }
     void retry_again();
@@ -98,6 +99,7 @@ private:
     std::vector<SlotEvent> events_;
     relay::Status last_status_ = relay::Status::Ok;
     uint32_t refusals_ = 0;  // refused Joins in a row (backoff)
+    uint8_t other_guests_ = 0;  // NoHost: other guests the relay saw waiting on this code
     bool stopped_ = false;
     uint32_t last_join_ms_ = 0;
     uint32_t last_heard_ms_ = 0;

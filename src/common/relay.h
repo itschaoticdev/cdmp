@@ -85,6 +85,9 @@ const char* status_text(Status s);
 // Spanish); "" for Ok. 0.5.44: guests sat on "looking for the other player" for an
 // hour in a room nobody hosted, with the reason only in the log.
 const char* status_advice(Status s, bool english);
+// 12-12 (LA_Luka, machiats): two friends both picked Join and each sat alone in a
+// room nobody hosted. NoHost while other guests wait on the same code: say so.
+const char* waiting_guests_advice(bool english);
 
 struct Frame {
     uint8_t version = kVersion;
@@ -107,6 +110,9 @@ struct JoinAckV2 {
     uint8_t mask = 0;  // bit i = slot i present
     uint8_t max_guests = 0;
     uint64_t token = 0;
+    // NoHost only: how many other guests asked for this room lately (0.5.93
+    // relays send it as a 13th byte; older ones do not, which reads as 0).
+    uint8_t other_guests = 0;
 };
 std::optional<JoinAckV2> parse_join_ack_v2(std::span<const uint8_t> body);
 struct PeerV2 {
@@ -156,6 +162,7 @@ public:
 
     size_t rooms() const { return rooms_.size(); }
     size_t bans() const;
+    size_t waiting_rooms() const { return waiting_.size(); }
     const Stats& stats() const { return stats_; }
     // 12-09 (machiats: an old second copy of the mod held the room as host and nobody could tell from here):
     // who takes and loses a room's host place, and who is refused because someone holds it. Rooms show as a
@@ -201,6 +208,18 @@ private:
         if (on_event) on_event(text);
     }
     std::unordered_map<uint64_t, uint32_t> taken_logged_ms_;  // RoomTaken lines: once a minute per room
+    // Guests refused with NoHost, per room: who asked lately, so each can be
+    // told that someone else waits on the same code (both picked Join).
+    struct Waiter {
+        uint64_t ep = 0;
+        uint32_t last_ms = 0;
+    };
+    static constexpr uint32_t kWaitMs = 12000;  // a refused guest asks again at least every 5 s
+    static constexpr size_t kMaxWaiters = 4;
+    std::unordered_map<uint64_t, std::vector<Waiter>> waiting_;
+    std::unordered_map<uint64_t, uint32_t> waiting_logged_ms_;  // once a minute per room
+    // Notes `from` as waiting in `room_key`; returns how many others wait there.
+    uint8_t note_waiting(uint64_t room_key, const Endpoint& from, uint32_t now_ms);
     static uint64_t key_of(const RoomId& id);
     static uint64_t key_of(const Endpoint& ep);
     static int slot_of(const Room& room, const Endpoint& ep);
@@ -216,7 +235,7 @@ private:
     // Tells everyone else in the room that `slot` came or went, each in its version.
     void notify(const Room& room, int slot, bool present, std::vector<Out>& out, bool v2_only = false);
     std::vector<uint8_t> join_ack(const Room* room, const Endpoint& to, const RoomId& id, uint8_t version, Role role,
-                                  Status st, uint8_t slot) const;
+                                  Status st, uint8_t slot, uint8_t others = 0) const;
 
     uint64_t k0_ = 0, k1_ = 0;
     std::unordered_map<uint64_t, Room> rooms_;
