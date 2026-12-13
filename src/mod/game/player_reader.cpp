@@ -114,9 +114,16 @@ std::optional<PlayerSnapshot> PlayerReader::read() {
         if (!world || !last_rot_ || !use_world_copy(*world)) return std::nullopt;  // last_failure_ set
         if (!world_only_) {
             world_only_ = true;
+            world_only_since_ = now;
+            world_only_told_ = false;
+        }
+        // 0.5.96: 30 of 30 such lines on 12-12 (5 players) were a single 40-110 ms blip that recovered by itself;
+        // warn only when it lasts a second.
+        if (!world_only_told_ && now - world_only_since_ >= 1000) {
+            world_only_told_ = true;
             if (++world_only_logs_ <= 3)
-                log::warn("Player reader: physics read failing ({}); sending the game's own position meanwhile",
-                      last_failure_);
+                log::warn("Player reader: physics read failing for 1 s ({}); sending the game's own position meanwhile",
+                          last_failure_);
         }
         PlayerSnapshot snap;
         snap.position = *world;
@@ -128,7 +135,13 @@ std::optional<PlayerSnapshot> PlayerReader::read() {
     }
     if (world_only_) {
         world_only_ = false;
-        if (world_only_logs_ <= 3) log::info("Player reader: physics read works again");
+        if (world_only_told_) {
+            if (world_only_logs_ <= 3)
+                log::info("Player reader: physics read works again after {} ms", now - world_only_since_);
+        } else if (++world_only_blips_ == 1 || world_only_blips_ % 100 == 0) {
+            log::info("Player reader: physics read missed one moment and came back ({} ms; {} so far, the game's "
+                      "position stood in)", now - world_only_since_, world_only_blips_);
+        }
     }
 
     PlayerSnapshot snap;

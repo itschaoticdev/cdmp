@@ -85,6 +85,9 @@ private:
     std::optional<proto::Quat> last_rot_;   // 0.5.81: rotation of the last good read
     bool world_only_ = false;   // 0.5.81: physics read failing, sending the game's own position
     int world_only_logs_ = 0;
+    uint64_t world_only_since_ = 0;  // 0.5.96: warn only when it lasts (most are one 50 ms blip)
+    bool world_only_told_ = false;
+    uint32_t world_only_blips_ = 0;
     uint32_t path_gen_ = 0;      // shared_gen_ of the path this reader uses
 
     // 0.5.80: one search for every reader, and what it found (all readers read the same player).

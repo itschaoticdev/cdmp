@@ -113,4 +113,16 @@ int origin_class(uint32_t hash);
 // with no origin the variant + their 10 m cell.
 uint64_t spawn_identity(std::span<const uint8_t> load);
 
+// 0.5.96: mounted enemies. Their copy has no mount here, and a riding action on it makes the game read the
+// missing mount (exe+0xBDC6F4), so before they were refused for good (64 refused on 12-12, 4 players).
+// `rides[i]`: action i of the copy's kept list (oldest first) rides. Wait = its newest one rides: it waits,
+// with no action, for its next one on foot. Load = load it; `keep` says which (older riding ones go).
+enum class RideFilter { Load, Wait };
+inline RideFilter ride_filter(const std::vector<bool>& rides, std::vector<bool>& keep) {
+    keep.assign(rides.size(), true);
+    if (!rides.empty() && rides.back()) return RideFilter::Wait;
+    for (size_t i = 0; i < rides.size(); ++i) keep[i] = !rides[i];
+    return RideFilter::Load;
+}
+
 }  // namespace cdmp::enemy_load

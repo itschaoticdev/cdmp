@@ -1802,7 +1802,8 @@ void scrub_message(uint16_t op, Bytes& v, uint32_t copy, uint32_t own) {
 // hangs from nothing and names no actor of ours, not even our player; its
 // actions (at most kKeptActions) must all be of the copy itself. Fills `load`
 // and `action`; false with `why` if it must not go in.
-bool check_spawn(uint32_t copy, const Bytes& spawn, Bytes& load, Bytes& action, std::string& why) {
+bool check_spawn(uint32_t copy, const Bytes& spawn, Bytes& load, Bytes& action, std::string& why,
+                 bool* ride_wait = nullptr) {
     const uint32_t own = capture_own_player_key(), own_user = capture_own_user_key();
     if (!own) {
         why = "our own player is not known yet";
@@ -1860,17 +1861,35 @@ bool check_spawn(uint32_t copy, const Bytes& spawn, Bytes& load, Bytes& action, 
         why = std::format("{} bytes of actions", action.size());
         return false;
     }
+    // 12-09: a riding action needs the mount, which a copy never has (the game reads it: exe+0xBDC6F4).
+    // 0.5.96: newest one riding -> it waits for one on foot; older riding ones are left out.
+    std::vector<bool> rides, keep;
+    for (size_t at = 0; at < action.size(); at += kStartActionReqSize) {
+        const uint8_t* a = action.data() + at;
+        rides.push_back(puppet_is_ride_action(u32_at(a + 0x04)) || puppet_is_ride_action(u32_at(a + 0x08)) ||
+                        puppet_is_ride_action(u32_at(a + off::kActionLowerNew)));
+    }
+    if (enemy_load::ride_filter(rides, keep) == enemy_load::RideFilter::Wait) {
+        why = "it is riding (its actions need the mount)";
+        if (ride_wait) *ride_wait = true;
+        return false;
+    }
+    Bytes on_foot;
+    for (size_t at = 0, i = 0; at < action.size(); at += kStartActionReqSize, ++i) {
+        if (keep[i]) on_foot.insert(on_foot.end(), action.begin() + static_cast<ptrdiff_t>(at),
+                                    action.begin() + static_cast<ptrdiff_t>(at + kStartActionReqSize));
+    }
+    action.swap(on_foot);
+    if (action.empty()) {
+        why = "it has no action on foot";
+        if (ride_wait) *ride_wait = true;
+        return false;
+    }
     for (size_t at = 0; at < action.size(); at += kStartActionReqSize) {
         Bytes one(action.begin() + static_cast<ptrdiff_t>(at),
                   action.begin() + static_cast<ptrdiff_t>(at + kStartActionReqSize));
         if (u32_at(one.data()) != copy) {
             why = std::format("its action {} is of actor 0x{:08X}", at / kStartActionReqSize, u32_at(one.data()));
-            return false;
-        }
-        // 12-09: a riding action needs the mount, which a copy never has (the game reads it: exe+0xBDC6F4).
-        if (puppet_is_ride_action(u32_at(one.data() + 0x04)) || puppet_is_ride_action(u32_at(one.data() + 0x08)) ||
-            puppet_is_ride_action(u32_at(one.data() + off::kActionLowerNew))) {
-            why = "it is riding (its actions need the mount)";
             return false;
         }
         replace_all(one, proto::kSelfMarker, own);  // its target may be us
@@ -1891,10 +1910,28 @@ bool check_spawn(uint32_t copy, const Bytes& spawn, Bytes& load, Bytes& action, 
 
 std::optional<proto::Vec3> spawn_place(const Bytes& spawn);
 
+// 0.5.96: riders put back to wait for an action on foot (appended to g_waiting after load_waiting's loop).
+std::vector<WaitingCopy> g_ride_requeue;
+uint32_t g_ride_waits = 0;
+
 void load_copy(WaitingCopy& w) {
     Bytes load, action;
     std::string why;
-    if (!check_spawn(w.copy, w.spawn, load, action, why)) {
+    bool ride_wait = false;
+    if (!check_spawn(w.copy, w.spawn, load, action, why, &ride_wait)) {
+        if (ride_wait && w.spawn.size() >= 8) {
+            // Its actions go; enemy_on_event puts its next StartAction behind its load (vetted again here).
+            const size_t n = u32_at(w.spawn.data() + 4);
+            if (8 + n <= w.spawn.size()) {
+                w.spawn.resize(8 + n);
+                if (g_ride_waits++ < 10) {
+                    log::info("Enemy relay: copy 0x{:08X} rides (no mount copy here): it waits and loads with its "
+                              "next action on foot", w.copy);
+                }
+                g_ride_requeue.push_back(std::move(w));
+                return;
+            }
+        }
         if (log_turn(g_refused_logged)) log::warn("Enemy relay: copy 0x{:08X} refused: {}", w.copy, why);
         return;
     }
@@ -1987,11 +2024,13 @@ void load_waiting() {
             }
             g_removed_at.erase(r);
         }
-        if (!g_load_rate.take(now)) return;
+        if (!g_load_rate.take(now)) break;
         WaitingCopy w = std::move(*it);
         it = g_waiting.erase(it);
         load_copy(w);
     }
+    for (WaitingCopy& w : g_ride_requeue) g_waiting.push_back(std::move(w));
+    g_ride_requeue.clear();
 }
 
 void note_removed(uint32_t copy) {
@@ -2041,6 +2080,12 @@ void enemy_on_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t de
         if (op == kOpStartActionReq && !g_copies.count(u32_at(req.data()))) {
             // A waiting copy that came with no action: this one goes behind its
             // load, as if sent with it (check_spawn vets it); then it may load.
+            // 0.5.96: a waiting rider's riding actions don't load it (it waits for one on foot).
+            if (req.size() >= off::kActionLowerNew + 4 &&
+                (puppet_is_ride_action(u32_at(req.data() + 0x04)) || puppet_is_ride_action(u32_at(req.data() + 0x08)) ||
+                 puppet_is_ride_action(u32_at(req.data() + off::kActionLowerNew)))) {
+                return;
+            }
             for (WaitingCopy& w : g_waiting) {
                 if (w.copy != u32_at(req.data()) || spawn_actions(w.spawn)) continue;
                 w.spawn.insert(w.spawn.end(), req.begin(), req.end());

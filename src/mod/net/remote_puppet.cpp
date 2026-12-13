@@ -767,10 +767,13 @@ bool hook_tree_here(Bytes& body) {
                 known = g_scene_gimmicks.size();
             }
             log::info("Puppet: the other player hooked tree {} [{}] with the rope (point {:.1f}, {:.1f}, {:.1f} on it); "
-                      "no tree load message for it here ({} trees, {} messages), shown by its scene id",
+                      "no tree load message for it here ({} trees, {} messages); left out (0.5.96)",
                       scene_text(id), scene_bytes(id), point[0], point[1], point[2], known, g_gimmick_acks.load());
         }
-        return true;
+        // 0.5.96: sent anyway, by its scene id, the game refused it: "RemoteCatch failed on the client, the server
+        // actor's info must be reset" + "RemoteCatchResultAck failed" (DirtyDan 12-12 23:56, the only such
+        // hook in the logs). Left out: the copy plays the rope moves without the hook, as it did then.
+        return false;
     }
     if (g_hooks_shown++ < 50) {
         log::info("Puppet: the other player hooked tree {} with the rope ({})", scene_text(id),

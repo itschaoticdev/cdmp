@@ -27,3 +27,13 @@ void test_ride_math() {
     CHECK(!rm::horse_from_rider({{1, 2, 3}, {0, 0, 0, 0}}, seat));
     CHECK(!rm::horse_from_rider({{std::nanf(""), 2, 3}, {0, 0, 0, 1}}, seat));
 }
+
+void test_enemy_ride_filter() {
+    namespace el = cdmp::enemy_load;
+    std::vector<bool> keep;
+    CHECK(el::ride_filter({}, keep) == el::RideFilter::Load && keep.empty());
+    CHECK(el::ride_filter({false, false}, keep) == el::RideFilter::Load && keep[0] && keep[1]);
+    CHECK(el::ride_filter({false, true}, keep) == el::RideFilter::Wait);   // riding now: wait
+    CHECK(el::ride_filter({true, true, false}, keep) == el::RideFilter::Load && !keep[0] && !keep[1] && keep[2]);
+    CHECK(el::ride_filter({true}, keep) == el::RideFilter::Wait);
+}

@@ -1502,6 +1502,7 @@ int main() {
     test_minigames_feed();
     test_minigames_duel();
     test_ride_math();
+    test_enemy_ride_filter();
     test_layout_camera_search();
     test_live_scrub();
     test_live_clean_and_json();
