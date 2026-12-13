@@ -32,6 +32,7 @@
 #include "common/edge_arrow.h"
 #include "common/copy_retry.h"
 #include "common/key_context.h"
+#include "common/clock.h"
 #include "common/quick_chat.h"
 #include "common/coop_scaling.h"
 #include "common/revive.h"
@@ -1485,6 +1486,14 @@ int main() {
     test_edge_arrow();
     test_copy_retry();
     test_key_context();
+    {   // 0.5.92: deadline_reached
+        CHECK(cdmp::deadline_reached(5, 0));                    // never set: no wait
+        CHECK(cdmp::deadline_reached(3000000000u, 0));          // ... also past day 24.8 of uptime
+        CHECK(!cdmp::deadline_reached(100, 200));
+        CHECK(cdmp::deadline_reached(200, 200));
+        CHECK(cdmp::deadline_reached(5, 0xFFFFFFF0u));          // set just before the wrap, now after it
+        CHECK(!cdmp::deadline_reached(0xFFFFFFF0u, 5));         // set just after the wrap, now before it
+    }
     test_quick_chat();
     test_coop_scaling();
     test_revive();

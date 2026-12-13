@@ -10,6 +10,7 @@
 #include <format>
 #include <vector>
 
+#include "common/clock.h"
 #include "common/copy_retry.h"
 #include "common/equip_state.h"
 #include "common/quick_chat.h"
@@ -370,8 +371,8 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     }
 
     // Load the other player once we are in the world ourselves.
-    if (remote_spawn_ && local_pos && !loading && static_cast<int32_t>(now_ms - spawn_not_before_ms_) >= 0 &&
-        static_cast<int32_t>(now_ms - copy_wait_until_ms_) >= 0) {
+    if (remote_spawn_ && local_pos && !loading && deadline_reached(now_ms, spawn_not_before_ms_) &&
+        deadline_reached(now_ms, copy_wait_until_ms_)) {
         if (puppet_spawned()) {
             remove_puppet(now_ms);
             return;
