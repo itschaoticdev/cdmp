@@ -126,6 +126,20 @@ LONG CALLBACK on_exception(PEXCEPTION_POINTERS ep) {
     const auto at = reinterpret_cast<uintptr_t>(er.ExceptionAddress);
     // Our own guarded reads (__try around game memory) fault on purpose.
     if (g_self.has(at)) return EXCEPTION_CONTINUE_SEARCH;
+    // 12-13 (Codfish, "running 0x13FFF000A" 1 ms after a puppet hook went in; the game ran on): while
+    // safetyhook writes a hook it makes the target and trampoline pages PAGE_READWRITE, and its own handler
+    // holds any thread that runs into them until the page is executable again. Not a fault: not logged.
+    if (er.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er.NumberParameters >= 2 &&
+        er.ExceptionInformation[0] == 8 && er.ExceptionInformation[1] == at) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        // only the exe's own code or a private page within 2 GB of it (where safetyhook puts trampolines),
+        // so a jump into heap data is still logged
+        const bool near_exe = g_exe.has(at) || (at > g_exe.lo ? at - g_exe.lo : g_exe.lo - at) < 0x80000000ull;
+        if (near_exe && VirtualQuery(er.ExceptionAddress, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT &&
+            mbi.Protect == PAGE_READWRITE && (g_exe.has(at) || mbi.Type == MEM_PRIVATE)) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+    }
     if (g_lines.load(std::memory_order_relaxed) >= kMaxLines || !first_time(at)) return EXCEPTION_CONTINUE_SEARCH;
     g_lines.fetch_add(1, std::memory_order_relaxed);
     t_inside = true;
