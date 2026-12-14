@@ -267,6 +267,33 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
         log::info("Co-op: the other player is back; reloading their character");
     }
 
+    // Their moves come but their character never did: some saves send no character load in
+    // the world, so their game has nothing to send us (live logs 12-12..12-13: BLYAT got 7000
+    // of Electro's moves in 14 min and never saw them; Gaming, vince, Azero273 the same). Only
+    // they can fix it (a save loaded again from the menu sends one): say so on this side too.
+    if (last_spawn_) {
+        moves_no_spawn_since_ms_ = 0;
+        if (no_spawn_notice_) {
+            no_spawn_notice_ = false;
+            if (!copy_notice_) render::hud_notice(render::NoticeSlot::Character, "", false);
+            log::info("Co-op: the other player's character came");
+        }
+    } else if (last_remote_states_ && now_ms - last_remote_ms_ < 2000) {
+        constexpr uint32_t kNoSpawnNoticeMs = 60000;
+        if (!moves_no_spawn_since_ms_) {
+            moves_no_spawn_since_ms_ = now_ms;
+        } else if (!no_spawn_notice_ && now_ms - moves_no_spawn_since_ms_ >= kNoSpawnNoticeMs) {
+            no_spawn_notice_ = true;
+            log::warn("Co-op: the other player's moves have come for {} s but their character never did "
+                      "(their game sent no character load); told them on screen to load their save again",
+                      kNoSpawnNoticeMs / 1000);
+            render::hud_notice(render::NoticeSlot::Character,
+                               "the other player's game hasn't sent their character, so you can't see them - ask "
+                               "them to load their save again (menu > Load)",
+                               true);
+        }
+    }
+
     // The sender dismounted: the copy would stay stuck; reload it where they are.
     if (puppet_take_reload_request() && puppet_spawned() && last_spawn_ && !remote_spawn_) {
         // Never at the map origin (0.5.34 did it from a relative Move: Ash 12-05 22:00:04,

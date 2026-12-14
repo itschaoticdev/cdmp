@@ -871,7 +871,9 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
                 g_old_player_keys.size() < 16) {
                 g_old_player_keys.push_back(actor);
             }
-            log::info("Capture: ignoring the default character load at (0, 1000, 0)");
+            log::info("Capture: ignoring the default character load at (0, 1000, 0) (user 0x{:08X}, actor 0x{:08X}, "
+                      "kind {}, {} bytes, Transform {} bytes before the end; we control 0x{:08X})",
+                      key, actor, payload[0x0D], payload.size(), tf->pos_from_end, g_controlled_key.load());
             return;
         }
         static size_t logged_from_end = static_cast<size_t>(-1);

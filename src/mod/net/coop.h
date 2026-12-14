@@ -141,6 +141,10 @@ private:
     uint32_t copy_wait_until_ms_ = 0;
     bool copy_notice_ = false;
     bool copy_diag_done_ = false;      // 0.5.91: key-context diagnostic logged this session
+    // 0.5.108: their moves arrive but their character never came (their game sent no
+    // character load in the world); since when, and whether we said so on screen.
+    uint32_t moves_no_spawn_since_ms_ = 0;
+    bool no_spawn_notice_ = false;
 
     // Equipment and state relays go reliably but the channel does not keep
     // order (a resent ApplyBuff could land after its Unapply), so they carry
