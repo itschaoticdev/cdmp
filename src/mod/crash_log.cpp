@@ -131,13 +131,35 @@ LONG CALLBACK on_exception(PEXCEPTION_POINTERS ep) {
     // holds any thread that runs into them until the page is executable again. Not a fault: not logged.
     if (er.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er.NumberParameters >= 2 &&
         er.ExceptionInformation[0] == 8 && er.ExceptionInformation[1] == at) {
+        // Dem 12-13 21:03:00 (D3D12Core.dll+0x3CF8, 2 ms after the overlay hooked ExecuteCommandLists at +0x3370,
+        // same page): the same for a DLL. Skipped only for an executable section of a loaded module, or a private
+        // page within 2 GB of the exe or in the system DLL range (where safetyhook puts trampolines), so a jump
+        // into heap or data is still logged.
         MEMORY_BASIC_INFORMATION mbi{};
-        // only the exe's own code or a private page within 2 GB of it (where safetyhook puts trampolines),
-        // so a jump into heap data is still logged
-        const bool near_exe = g_exe.has(at) || (at > g_exe.lo ? at - g_exe.lo : g_exe.lo - at) < 0x80000000ull;
-        if (near_exe && VirtualQuery(er.ExceptionAddress, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT &&
-            mbi.Protect == PAGE_READWRITE && (g_exe.has(at) || mbi.Type == MEM_PRIVATE)) {
-            return EXCEPTION_CONTINUE_SEARCH;
+        if (VirtualQuery(er.ExceptionAddress, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT &&
+            mbi.Protect == PAGE_READWRITE) {
+            bool trap = false;
+            if (mbi.Type == MEM_IMAGE) {
+                __try {
+                    const auto mod = reinterpret_cast<uintptr_t>(mbi.AllocationBase);
+                    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(mod);
+                    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(mod + dos->e_lfanew);
+                    const auto* sec = IMAGE_FIRST_SECTION(nt);
+                    const uintptr_t rva = at - mod;
+                    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec) {
+                        if (rva >= sec->VirtualAddress && rva < sec->VirtualAddress + sec->Misc.VirtualSize) {
+                            trap = (sec->Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0;
+                            break;
+                        }
+                    }
+                } __except (EXCEPTION_EXECUTE_HANDLER) {
+                    trap = false;
+                }
+            } else if (mbi.Type == MEM_PRIVATE) {
+                const uintptr_t d = at > g_exe.lo ? at - g_exe.lo : g_exe.lo - at;
+                trap = d < 0x80000000ull || at >= 0x7FF000000000ull;
+            }
+            if (trap) return EXCEPTION_CONTINUE_SEARCH;
         }
     }
     if (g_lines.load(std::memory_order_relaxed) >= kMaxLines || !first_time(at)) return EXCEPTION_CONTINUE_SEARCH;
