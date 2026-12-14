@@ -1359,6 +1359,10 @@ uint64_t g_flag_chain_skips_logged = 0;
 const uint8_t* g_zero_page = nullptr;
 std::atomic<uint64_t> g_empty_action_steps{0};
 uint64_t g_empty_action_steps_logged = 0;
+// 0.5.106: off::kActionDataArgSite - 0x2686C90 given a pointer to a null action: its own r8 == 0 path.
+uintptr_t g_fb_actarg = 0, g_fb_actarg_resume = 0;
+std::atomic<uint64_t> g_actarg_skips{0};
+uint64_t g_actarg_skips_logged = 0;
 // 0.5.47: off::kSkillUseSite (skill built from incoming data) - armed when both byte runs match.
 uintptr_t g_fb_skilluse = 0, g_fb_skilluse_exit = 0, g_fb_skilluse_err = 0;
 std::atomic<uint64_t> g_skilluse_skipped{0}, g_skilluse_ids{0};
@@ -1505,6 +1509,13 @@ LONG CALLBACK guard_fallback(PEXCEPTION_POINTERS ep) {
             return EXCEPTION_CONTINUE_EXECUTION;
         }
     }
+    // mov r10,[rax+0x28] with rax = [r8] null (0.5.106): nothing changed since its r8 null test; take that path
+    if (g_fb_actarg && rip == g_fb_actarg + off::kActionDataArgFaultAt && c.Rax == 0 &&
+        er.ExceptionInformation[1] == 0x28) {
+        c.Rip = g_fb_actarg_resume;
+        g_actarg_skips.fetch_add(1, std::memory_order_relaxed);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     // movzx eax,byte [r13+0x15] with r13 null (0.5.47): the skill built from incoming data has no data
     // here; leave through the function's own error exit with its error code
     if (g_fb_skilluse && rip == g_fb_skilluse && c.R13 == 0 && er.ExceptionInformation[1] == 0x15) {
@@ -1611,7 +1622,7 @@ void copy_layer_read(safetyhook::Context& ctx) {
 // The blank stand-in: a layer whose current action is all zero (its +0xDC float 0
 // and +0x117 flags 0 are all that function reads from it).
 uint8_t* g_blank_layer = nullptr;
-SafetyHookMid g_layer_fix1_hook, g_layer_fix2_hook, g_layer_fix3_hook, g_layer_fix4_hook;
+SafetyHookMid g_layer_fix1_hook, g_layer_fix2_hook, g_layer_fix3_hook, g_layer_fix4_hook, g_layer_fix5_hook;
 
 void layer_read_fix(safetyhook::Context& ctx) {
     __try {
@@ -1645,6 +1656,18 @@ void layer_read_fix4(safetyhook::Context& ctx) {
     g_layer_read_skipped.fetch_add(1, std::memory_order_relaxed);
     __try {
         g_layer_read_skipped_key.store(*reinterpret_cast<const uint32_t*>(ctx.rbx + off::kActor_Key),
+                                       std::memory_order_relaxed);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+// 0.5.106 (Dem 12-13): at Fix5 r10 is the layer's current ACTION (null-checked earlier for +0x111/+0x18,
+// then read at +0x115 unchecked) and r8 the actor: a null one gets the stand-in's blank action.
+void layer_read_fix5(safetyhook::Context& ctx) {
+    if (ctx.r10) return;
+    ctx.r10 = *reinterpret_cast<const uintptr_t*>(g_blank_layer + off::kLayer_Current);  // the blank action, all zero
+    g_layer_read_skipped.fetch_add(1, std::memory_order_relaxed);
+    __try {
+        g_layer_read_skipped_key.store(*reinterpret_cast<const uint32_t*>(ctx.r8 + off::kActor_Key),
                                        std::memory_order_relaxed);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
@@ -1694,6 +1717,14 @@ bool install_layer_read_fix(uintptr_t base) {
         auto h4 = safetyhook::MidHook::create(
             reinterpret_cast<void*>(base + off::kLayerActionReadSite4 + off::kLayerActionReadFix4), layer_read_fix4);
         if (h4) g_layer_fix4_hook = std::move(*h4);
+    }
+    // 0.5.106: the fifth read, optional the same way
+    uint8_t s5[sizeof off::kLayerActionReadSite5Head];
+    if (game::safe_read(base + off::kLayerActionReadSite5, s5, sizeof s5) &&
+        std::memcmp(s5, off::kLayerActionReadSite5Head, sizeof s5) == 0) {
+        auto h5 = safetyhook::MidHook::create(
+            reinterpret_cast<void*>(base + off::kLayerActionReadSite5 + off::kLayerActionReadFix5), layer_read_fix5);
+        if (h5) g_layer_fix5_hook = std::move(*h5);
     }
     return true;
 }
@@ -3694,6 +3725,16 @@ void puppet_tick() {
             g_empty_action_steps_logged = ea;
         }
     }
+    if (const uint64_t aa = g_actarg_skips.load(std::memory_order_relaxed); aa != g_actarg_skips_logged) {
+        static uint64_t last_log = 0;
+        const uint64_t now = steady_ms();
+        if (g_actarg_skips_logged == 0 || now - last_log >= 10000) {
+            log::info("Puppet: a copy's empty playing action reached exe+0x{:X}; it took the game's own "
+                      "no-action path {} times", off::kActionDataArgSite + off::kActionDataArgFaultAt, aa);
+            last_log = now;
+            g_actarg_skips_logged = aa;
+        }
+    }
     if (const uint64_t su = g_skilluse_skipped.load(std::memory_order_relaxed); su != g_skilluse_skipped_logged) {
         static uint64_t last_log = 0;
         const uint64_t now = steady_ms();
@@ -4410,6 +4451,21 @@ bool puppet_install_layer_guards() {
                         }
                         log::info("Puppet: empty action guard {} ({} of {} reads)", armed_n && g_fb_handler ? "on" : "OFF",
                                   armed_n, std::size(off::kEmptyActionReads));
+                        // 0.5.106: its callee 0x2686C90 (no hook; caught when it faults).
+                        if (zero &&
+                            fallback_bytes_ok(base + off::kActionDataArgSite, off::kActionDataArgSiteHead, 0,
+                                              sizeof off::kActionDataArgSiteHead) &&
+                            fallback_bytes_ok(base + off::kActionDataArgResume, off::kActionDataArgResumeHead, 0,
+                                              sizeof off::kActionDataArgResumeHead)) {
+                            g_fb_actarg_resume = base + off::kActionDataArgResume;
+                            g_fb_actarg = base + off::kActionDataArgSite;
+                            if (!g_fb_handler) g_fb_handler = AddVectoredExceptionHandler(/*first=*/1, guard_fallback);
+                            log::info("Puppet: action data argument guard {} (exe+0x{:X})", g_fb_handler ? "on" : "FAILED",
+                                      off::kActionDataArgSite + off::kActionDataArgFaultAt);
+                        } else {
+                            log::warn("Puppet: action data argument read (exe+0x{:X}) not recognised: not guarded",
+                                      off::kActionDataArgSite + off::kActionDataArgFaultAt);
+                        }
                     }
                     // 0.5.51: the flag chain after the second play guard (no hook; caught when it faults).
                     {
@@ -4474,6 +4530,7 @@ bool puppet_install_layer_guards() {
             g_layer_fix2_hook = {};
             g_layer_fix3_hook = {};
             g_layer_fix4_hook = {};
+            g_layer_fix5_hook = {};
             g_layer_read_fixed = false;
             g_layer_read_fixed_early = false;
             g_layer_record_hook = {};
@@ -4482,7 +4539,7 @@ bool puppet_install_layer_guards() {
             return false;
         }
         log::info("Puppet: action-layer crash guard installed (layer read guard {}, record guard {}, play guard {}, "
-                  "second play guard {}, third layer read {}, fourth layer read {})",
+                  "second play guard {}, third layer read {}, fourth layer read {}, fifth layer read {})",
                   g_layer_read_fixed ? (g_layer_read_hook ? "on, blank stand-in + entry check" : "on, blank stand-in")
                   : g_layer_read_hook ? "on, skip" : "OFF",
                   g_layer_record_hook                       ? "on"
@@ -4490,7 +4547,8 @@ bool puppet_install_layer_guards() {
                                                                       : "OFF",
                   g_layer_play_hook ? "on" : (g_fb_handler && g_fb_play) ? "fallback" : "OFF",
                   g_layer_play2_hook ? "on" : (g_fb_handler && g_fb_play2) ? "fallback" : "OFF",
-                  g_layer_fix3_hook ? "on" : "OFF", g_layer_fix4_hook ? "on" : "OFF");
+                  g_layer_fix3_hook ? "on" : "OFF", g_layer_fix4_hook ? "on" : "OFF",
+                  g_layer_fix5_hook ? "on" : "OFF");
     }
     return true;
 }
