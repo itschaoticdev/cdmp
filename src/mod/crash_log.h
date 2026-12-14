@@ -19,6 +19,8 @@ int crash_log_faults();
 // 0.5.99: where the last Fault line was ("exe+0x...", "X.asi+0x... (another mod)"), "" if none. Copied, not
 // allocated, in the handler; read by the last-exit marker.
 std::string crash_log_last_site();
+// 0.5.107: when that last Fault line was (GetTickCount64), 0 if none.
+unsigned long long crash_log_last_ms();
 
 // 0.5.102: called in the handler after each Fault line with its site ("D3D12Core.dll+0x49C1"). It runs inside
 // the crash handler: no allocation, no locks - only fixed buffers and plain Win32 file calls.

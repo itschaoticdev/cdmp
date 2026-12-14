@@ -1049,6 +1049,24 @@ void write_text_file(const std::wstring& path, const std::string& text) {
 
 bool file_exists(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
+// 0.5.107 (Codfish 12-13): the early-crash rule below turned the overlay off on his PC after two crashes that were
+// the game's own code (exe+0xA01F91, the horse-join copy), nothing to do with the overlay. When the game's crash
+// handler speaks ("[Crash]", seen by the game-error sink) and our last Fault line was in the exe within 3 s, that
+// crash is noted in cdmp_crash_in_game_code.txt; the next start reads it (g_prev_crash_in_game) and that run is not
+// counted against the overlay. A Streamline crash faults in a DLL (or not where we catch it): still counted.
+std::string g_prev_crash_in_game;
+void note_crash_cause() {
+    static std::atomic<bool> done{false};
+    if (g_overlay_dir.empty() || done.exchange(true)) return;
+    const std::string site = crash_log_last_site();
+    const unsigned long long at = crash_log_last_ms();
+    if (site.rfind("exe+", 0) != 0 || site.find("another mod") != std::string::npos || !at ||
+        GetTickCount64() - at > 3000) {
+        return;
+    }
+    write_text_file(g_overlay_dir + L"cdmp_crash_in_game_code.txt", site + "\n");
+}
+
 void install_overlay_now() {
     const std::wstring off = g_overlay_dir + L"cdmp_overlay_off.txt";
     const std::wstring probe = g_overlay_dir + L"cdmp_overlay_probe.txt";
@@ -1078,11 +1096,32 @@ void install_overlay_now() {
                       "(co-op works without it)", what);
         }
     }
+    // 0.5.107: off files from the early-crash rule (0.5.77-0.5.106) may be game-code crashes (Codfish 12-13): one
+    // more try under the rule above. A real Streamline PC is caught again by the fault note (0.5.102) at its next crash.
+    const std::wstring retried_early = g_overlay_dir + L"cdmp_overlay_retried_early.txt";
+    if (!g_overlay_dir.empty() && file_exists(off) && !file_exists(retried_early)) {
+        std::string text;
+        if (FILE* f = _wfopen(off.c_str(), L"r")) {
+            char buf[160] = {};
+            if (std::fgets(buf, sizeof(buf), f)) text = buf;
+            std::fclose(f);
+        }
+        if (text.rfind("The game crashed within 3 minutes of the overlay going in", 0) == 0) {
+            DeleteFileW(off.c_str());
+            DeleteFileW((g_overlay_dir + L"cdmp_overlay_early_crashes.txt").c_str());
+            write_text_file(retried_early, "The overlay was off after early crashes; it was tried again once (0.5.107).\n");
+            log::info("Overlay: it was off after two early crashes (older rule, which also counted the game's own "
+                      "crashes); trying it once more");
+        }
+    }
     const std::wstring armed = g_overlay_dir + L"cdmp_overlay_armed.txt";
     const std::wstring early = g_overlay_dir + L"cdmp_overlay_early_crashes.txt";
     if (!g_overlay_dir.empty() && file_exists(armed)) {
         DeleteFileW(armed.c_str());
-        if (g_prev_unclean) {
+        if (g_prev_unclean && !g_prev_crash_in_game.empty()) {
+            log::info("Overlay: the previous run crashed in the game's own code ({}), not the overlay; not counted "
+                      "against it", g_prev_crash_in_game);
+        } else if (g_prev_unclean) {
             int n = 0;
             if (FILE* f = _wfopen(early.c_str(), L"r")) {
                 if (std::fscanf(f, "%d", &n) != 1) n = 0;
@@ -1248,6 +1287,7 @@ DWORD WINAPI late_init(LPVOID param) {
         // The game's "Actor unpackInformation failed" names the actor in one
         // of its values (karna 11-29: 3rd value = the copy 0xB01F0001..3).
         game::game_errors_set_sink([](const char* text, const unsigned long long (&values)[4]) {
+            if (std::strncmp(text, "[Crash]", 7) == 0) note_crash_cause();   // 0.5.107
             if (!std::strstr(text, "unpackInformation")) return;
             for (const unsigned long long v : values) {
                 const auto key = static_cast<uint32_t>(v);
@@ -1375,6 +1415,21 @@ DWORD WINAPI worker(LPVOID) {
         dir, std::format("{} (build {:08X}{})", CDMP_VERSION, kModBuild, CDMP_BUILD_DIRTY ? "+" : ""));
     if (!previous_exit.empty()) log::warn("Last exit: {}", previous_exit);
     g_prev_unclean = !previous_exit.empty();   // 0.5.77: an early crash with the overlay on (install_overlay_now)
+    {   // 0.5.107: was the previous run's crash in the game's own code? (note_crash_cause) Read once, here, so a note
+        // from an older run never excuses a later crash.
+        const std::wstring note = dir + L"cdmp_crash_in_game_code.txt";
+        if (FILE* f = _wfopen(note.c_str(), L"r")) {
+            char buf[100] = {};
+            if (std::fgets(buf, sizeof buf, f)) g_prev_crash_in_game = buf;
+            std::fclose(f);
+            while (!g_prev_crash_in_game.empty() &&
+                   (g_prev_crash_in_game.back() == '\n' || g_prev_crash_in_game.back() == '\r')) {
+                g_prev_crash_in_game.pop_back();
+            }
+            DeleteFileW(note.c_str());
+            if (!g_prev_unclean) g_prev_crash_in_game.clear();
+        }
+    }
     check_prestart_crashes(dir, previous_exit);
 
     try {
