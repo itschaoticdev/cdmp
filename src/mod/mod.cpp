@@ -1055,6 +1055,10 @@ bool file_exists(const std::wstring& path) { return GetFileAttributesW(path.c_st
 // crash is noted in cdmp_crash_in_game_code.txt; the next start reads it (g_prev_crash_in_game) and that run is not
 // counted against the overlay. A Streamline crash faults in a DLL (or not where we catch it): still counted.
 std::string g_prev_crash_in_game;
+// 0.5.111 (TexasDog 12-14): was the overlay in, under 3 min, in the run right before this one? Read and deleted once at
+// start. A run that quit cleanly before 3 min left cdmp_overlay_armed.txt; the next run was closed at the menu before the
+// overlay went in, and the run after that counted that unclean exit as an overlay crash.
+bool g_prev_armed = false;
 void note_crash_cause() {
     static std::atomic<bool> done{false};
     if (g_overlay_dir.empty() || done.exchange(true)) return;
@@ -1116,8 +1120,8 @@ void install_overlay_now() {
     }
     const std::wstring armed = g_overlay_dir + L"cdmp_overlay_armed.txt";
     const std::wstring early = g_overlay_dir + L"cdmp_overlay_early_crashes.txt";
-    if (!g_overlay_dir.empty() && file_exists(armed)) {
-        DeleteFileW(armed.c_str());
+    if (!g_overlay_dir.empty() && g_prev_armed) {
+        g_prev_armed = false;
         if (g_prev_unclean && !g_prev_crash_in_game.empty()) {
             log::info("Overlay: the previous run crashed in the game's own code ({}), not the overlay; not counted "
                       "against it", g_prev_crash_in_game);
@@ -1429,6 +1433,11 @@ DWORD WINAPI worker(LPVOID) {
             DeleteFileW(note.c_str());
             if (!g_prev_unclean) g_prev_crash_in_game.clear();
         }
+    }
+    {   // 0.5.111: the overlay's armed mark belongs to the previous run only (g_prev_armed)
+        const std::wstring armed = dir + L"cdmp_overlay_armed.txt";
+        g_prev_armed = file_exists(armed);
+        if (g_prev_armed) DeleteFileW(armed.c_str());
     }
     check_prestart_crashes(dir, previous_exit);
 
