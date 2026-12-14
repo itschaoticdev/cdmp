@@ -136,9 +136,13 @@ LONG CALLBACK on_exception(PEXCEPTION_POINTERS ep) {
         // same page): the same for a DLL. Skipped only for an executable section of a loaded module, or a private
         // page within 2 GB of the exe or in the system DLL range (where safetyhook puts trampolines), so a jump
         // into heap or data is still logged.
+        // cmill 12-13 22:10:51 (0.5.108, D3D12Core.dll+0x3870 in the hook's page): the write had finished and the
+        // page was executable again by the time this ran, so it is RW or back to any execute protection.
         MEMORY_BASIC_INFORMATION mbi{};
-        if (VirtualQuery(er.ExceptionAddress, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT &&
-            mbi.Protect == PAGE_READWRITE) {
+        const DWORD prot = VirtualQuery(er.ExceptionAddress, &mbi, sizeof mbi) ? (mbi.Protect & 0xFF) : 0;
+        if (mbi.State == MEM_COMMIT &&
+            (prot == PAGE_READWRITE || prot == PAGE_EXECUTE || prot == PAGE_EXECUTE_READ ||
+             prot == PAGE_EXECUTE_READWRITE || prot == PAGE_EXECUTE_WRITECOPY)) {
             bool trap = false;
             if (mbi.Type == MEM_IMAGE) {
                 __try {
