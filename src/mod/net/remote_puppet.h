@@ -39,6 +39,8 @@ bool puppet_take_reload_request();
 std::optional<proto::Vec3> puppet_take_reload_at();
 // Ask co-op to reload the copy where the sender is (any thread).
 void puppet_request_reload();
+// 0.5.112: removes a horse copy the game thread gave up on (no action while ridden); session thread.
+void puppet_horse_give_up();
 // A copy of one of the sender's enemies (enemy_relay.h): its load, keys
 // already translated, moved by the puppet offset, plus its recent actions
 // (n x 725-byte StartActionReq, oldest first) queued right behind it. Network thread.

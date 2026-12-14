@@ -295,6 +295,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     }
 
     // The sender dismounted: the copy would stay stuck; reload it where they are.
+    puppet_horse_give_up();   // 0.5.112
     if (puppet_take_reload_request() && puppet_spawned() && last_spawn_ && !remote_spawn_) {
         // Never at the map origin (0.5.34 did it from a relative Move: Ash 12-05 22:00:04,
         // their game ended 20 s later): the jump target, else their state position, else

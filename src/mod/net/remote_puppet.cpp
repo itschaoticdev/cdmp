@@ -230,6 +230,7 @@ bool g_keep_horse = false;       // the next removal keeps the horse
 bool g_horse_kept = false;       // a horse copy is in the world without its rider
 uint64_t g_horse_not_before = 0; // and not before this (player packets first)
 std::atomic<bool> g_horse_enabled{false};
+std::atomic<bool> g_horse_give_up{false};  // 0.5.112: watch_horse_without_action -> puppet_horse_give_up
 std::atomic<bool> g_equip_enabled{true};
 // Serial of the equipment messages we inject. The client applies an
 // OtherEquipItemAck only if its serial is above the copy's last one
@@ -2181,6 +2182,27 @@ std::optional<proto::Vec3> puppet_take_reload_at() {
     return at;
 }
 void puppet_request_reload() { g_reload_request = true; }
+
+// 0.5.112: the removal for watch_horse_without_action, on the session thread (it takes g_mutex). The horse copy is
+// NOT removed on its own while the rider copy sits on it: the rider is reloaded, and that reload's puppet_remove takes
+// the horse and then the rider out, the same order as every link loss while they ride; with g_horse_enabled now off
+// the rider comes back with no horse copy and their riding goes the ride-follow way.
+void puppet_horse_give_up() {
+    if (!g_horse_give_up.exchange(false)) return;
+    {
+        std::lock_guard lock(g_mutex);
+        g_keep_horse = false;   // this reload removes the horse with its rider
+    }
+    const bool fresh = g_remote_world_ms && GetTickCount64() - g_remote_world_ms < kRemoteWorldFreshMs &&
+                       !move_parent::near_origin(g_remote_world.data());
+    if (fresh) {
+        request_reload_at(g_remote_world.data());
+    } else {
+        g_reload_request = true;
+    }
+    log::info("Puppet: the rider is loaded again {} without the horse copy (it goes with that reload); riding is "
+              "shown without the horse from now on", fresh ? "at their place" : "at their last known place");
+}
 int puppet_enemy_start_actions(const std::vector<uint8_t>& action_req, uint64_t due_ms) {
     // They are its pose, not movement: all stamped "now" on this client's game
     // clock. Their recorded times are the sender's, up to minutes old or ahead
@@ -3581,6 +3603,41 @@ void puppet_note_remote_position(const proto::Vec3& pos) {
     }
 }
 
+// 0.5.112 (HAMTARO + A K A 12-14, both with the launcher's "Show the other player's horse (test)"): the horse copy
+// loaded on both PCs, but its lower layer never got an action (every horse action of theirs had lower 0x00000000), so
+// the crash guard skipped its movement step 2700+ times: a horse frozen where it loaded, its rider frozen on it ("not
+// synced", "I don't see his horse"), until the host quit. A horse copy that stays without an action for
+// kHorseNoActionMs while they really ride it is given up for this session: removed (the RemoveActorAck puppet_remove
+// sends for it) and riding goes the tested way without a horse copy (ride follow reloads the rider at their place).
+constexpr uint64_t kHorseNoActionMs = 10000;
+
+void watch_horse_without_action() {
+    static uint64_t first_ms = 0, last_ms = 0, last_count = 0;
+    const uint64_t now = steady_ms();
+    if (!g_horse_enabled.load() || !horse_copy_present()) {
+        first_ms = last_ms = 0;
+        return;
+    }
+    const uint64_t n = g_motion_skipped.load(std::memory_order_relaxed);
+    if (n != last_count && g_motion_skipped_key.load(std::memory_order_relaxed) == kPuppetHorse) {
+        if (!first_ms || now - last_ms > 1000) first_ms = now;   // a new run of skips
+        last_ms = now;
+    }
+    last_count = n;
+    if (!first_ms || now - last_ms > 1000) {
+        first_ms = 0;
+        return;
+    }
+    const bool riding_it = g_move_parent == kPuppetHorse && now - g_move_parent_ms < kMoveParentFreshMs;
+    if (!riding_it || now - first_ms < kHorseNoActionMs) return;
+    g_horse_enabled = false;   // the riding decisions see it at once; the removal itself is on the session thread
+    g_horse_give_up = true;    // (g_mutex is never taken on game threads): puppet_horse_give_up
+    log::warn("Puppet: the other player's horse copy got no action in {} s while they rode it ({} movement steps "
+              "skipped); it is removed and their riding is shown without it for this session (horse=1 is a test)",
+              (now - first_ms) / 1000, n);
+    first_ms = last_ms = 0;
+}
+
 void puppet_tick() {
     horse_diag_tick();
     {
@@ -3648,6 +3705,7 @@ void puppet_tick() {
         }
     }
     watch_ride_follow();
+    watch_horse_without_action();
     watch_stuck();
     if (const bool paused = g_paused_now.load(std::memory_order_relaxed); paused != g_paused_logged) {
         log::info("Puppet: this game is {}", paused ? "paused (menu): copy movement held back"
