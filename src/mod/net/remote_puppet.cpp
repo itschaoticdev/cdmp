@@ -3861,7 +3861,10 @@ uintptr_t scene_object_manager(uintptr_t base) {
     const auto world = game::read_ptr(base + 0x70A64F0);
     const auto a = world ? game::read_ptr(*world + 0xC8) : std::nullopt;
     const auto b = a ? game::read_ptr(*a) : std::nullopt;
-    const auto m = b ? game::read_ptr(*b + 0x80) : std::nullopt;
+    // 12-14 (0.5.110): +0x88 on 4014 (+0x80 was 3850's). The port kept +0x80, which handed 0x1AC2800 the next field:
+    // every lookup on 4014 faulted at exe+0x1AC2871 (its lock's vtable read 0xC000000000000000). 14 of the game's own
+    // callers of 0x1AC2800 load the manager from [[[0x70A64F0]+0xC8]]+0x88 (0x3D6654, 0x64CC87, ...).
+    const auto m = b ? game::read_ptr(*b + 0x88) : std::nullopt;
     return m ? *m : 0;
 }
 
