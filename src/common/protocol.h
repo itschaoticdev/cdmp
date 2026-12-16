@@ -111,8 +111,12 @@ enum class RelKind : uint8_t {
     Revive = 11,
     // minigames.h: rock-paper-scissors, hunting contest, hide and seek (0.5.72). Older builds drop it.
     Game = 12,
+    // mod_list.h: the other mods this player runs, once per partner (0.5.114). Older builds drop it.
+    Mods = 13,
+    // plugin_channels.h: a message of a plugin (include/cdmp_plugin.h, 0.5.114). Older builds drop it.
+    Plugin = 14,
 };
-inline constexpr uint8_t kMaxRelKind = 12;  // newer kinds are acknowledged and dropped
+inline constexpr uint8_t kMaxRelKind = 14;  // newer kinds are acknowledged and dropped
 
 // In a sender's enemy messages, the receiver itself (the sender's copy of
 // the receiver, 0xA010F001 there; the receiver's own player key is not

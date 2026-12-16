@@ -18,6 +18,7 @@
 #include "mod/render/hud.h"
 #include "mod/game/offsets.h"
 #include "mod/log.h"
+#include "mod/plugin_api.h"
 #include "mod/save_backup_task.h"
 #include "mod/net/enemy_relay.h"
 #include "mod/net/loot_twin.h"
@@ -69,6 +70,18 @@ bool relay_is_reliable(const proto::GameEvent& ev) {
 }  // namespace
 
 void coop_set_ready() { g_ready = true; }
+
+namespace {
+std::mutex g_local_mods_mu;
+std::vector<mod_list::Entry> g_local_mods;
+bool g_local_mods_set = false;
+}  // namespace
+
+void coop_set_local_mods(std::vector<mod_list::Entry> mods) {
+    std::lock_guard lock(g_local_mods_mu);
+    g_local_mods = std::move(mods);
+    g_local_mods_set = true;
+}
 
 CoopLink::CoopLink(ClientSession& session, uint32_t delay_ms, float offset_m, bool map_pin)
     : session_(session),
@@ -139,6 +152,8 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     if (was_connected_ && !connected) {
         log::info("Co-op: link lost; removing the other player");
         forget_partner(now_ms);
+        if (mods_noticed_) render::hud_notice(render::NoticeSlot::Mods, "", false);
+        mods_sent_ = mods_noticed_ = false;
     }
     if (!was_connected_ && connected) {
         // Before anything of the other player's reaches our game.
@@ -157,6 +172,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
             forget_partner(now_ms);
         }
         ordered_out_ = 0;  // the new partner's channel starts from scratch
+        mods_sent_ = mods_noticed_ = false;  // a new partner gets our mod list and we compare theirs
         partner_ = session_.peer_name();
         // Our own copy through cdmp_peer stands where we stand and keeps
         // pushing us (it has collision): walk it beside us instead.
@@ -171,6 +187,26 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     update_quick_chat(connected, now_ms);
     update_revive(connected, now_ms);
     menu_pause_set_active(connected);
+    if (connected && !mods_sent_) {
+        std::vector<mod_list::Entry> mods;
+        bool have = false;
+        {
+            std::lock_guard lock(g_local_mods_mu);
+            mods = g_local_mods;
+            have = g_local_mods_set;
+        }
+        if (have && session_.send_reliable(proto::RelKind::Mods, mod_list::encode(mods), now_ms)) {
+            mods_sent_ = true;
+            log::info("Mods: told '{}' our {} other mod(s)", partner_, mods.size());
+        }
+    }
+    // Plugins (include/cdmp_plugin.h): their events and messages, on this thread. Their messages wait while
+    // the reliable channel is half full, so enemy and game traffic always has room.
+    plugin_api::tick({connected, session_.role() == ClientSession::Role::Responder, local_in_world_, partner_, epoch_},
+                     now_ms, [&](std::vector<uint8_t> b) {
+                         return session_.reliable_pending() < kMaxReliableBacklog / 2 &&
+                                session_.send_reliable(proto::RelKind::Plugin, b, now_ms);
+                     });
 
     // Our own events go out first: the enemy work below can take 100+ ms with
     // many copies, and everything collected before it waited that long (the
@@ -1469,6 +1505,10 @@ void CoopLink::on_reliable(const ReliableChannel::Message& msg, uint32_t now_ms)
         on_revive(msg.bytes, now_ms);
     } else if (msg.kind == proto::RelKind::Game) {
         on_game(msg.bytes, now_ms);
+    } else if (msg.kind == proto::RelKind::Mods) {
+        on_mods(msg.bytes);
+    } else if (msg.kind == proto::RelKind::Plugin) {
+        plugin_api::on_message(msg.bytes);
     } else if (msg.kind == proto::RelKind::Loading) {
         const auto loading = PeerLoadWatch::decode(msg.bytes);
         if (!loading) return;
@@ -1486,6 +1526,25 @@ void CoopLink::on_reliable(const ReliableChannel::Message& msg, uint32_t now_ms)
     }
 }
 
+void CoopLink::on_mods(const std::vector<uint8_t>& bytes) {
+    const auto theirs = mod_list::decode(bytes);
+    if (!theirs) {
+        log::warn("Mods: the other player's mod list was malformed ({} bytes); ignored", bytes.size());
+        return;
+    }
+    std::vector<mod_list::Entry> ours;
+    {
+        std::lock_guard lock(g_local_mods_mu);
+        ours = g_local_mods;
+    }
+    const auto d = mod_list::diff(ours, *theirs);
+    log::info("Mods: compared with '{}': {}", partner_, mod_list::log_line(d, theirs->size()));
+    if (!d.empty() && !mods_noticed_) {
+        mods_noticed_ = true;
+        render::hud_notice(render::NoticeSlot::Mods, mod_list::notice(d, partner_), false);
+    }
+}
+
 std::string CoopLink::describe() const {
     const auto off = clock_.offset();
     const auto target = clock_.target();
@@ -1497,7 +1556,8 @@ std::string CoopLink::describe() const {
                        events_in_, off ? std::format("{} ms", *off) : std::string("unknown"),
                        target ? std::format("{} ms", *target) : std::string("-"), delay_ms_, delay_.target(),
                        worst ? std::format("{} ms", *worst) : std::string("-"), delay_.floor_ms(), delay_.cap_ms(),
-                       delay_.snaps(), session_.reliable_pending(), outbox_dropped_, outbox_dropped_reliable_);
+                       delay_.snaps(), session_.reliable_pending(), outbox_dropped_, outbox_dropped_reliable_) +
+           " | " + plugin_api::describe();
 }
 
 }  // namespace cdmp::net

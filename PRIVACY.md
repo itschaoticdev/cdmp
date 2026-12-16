@@ -15,7 +15,7 @@ page disagree, the code is wrong or this page is out of date. Please tell us.
   room code.
 - **Steam transport (optional):** traffic goes through Steam networking to the other player,
   who then knows your Steam ID.
-- **The other player** sees your player name (`player_name` in `cdmp.ini`) and your character.
+- **The other player** sees your player name (`player_name` in `cdmp.ini`) and your character. Since 0.5.114 your game also tells theirs which other mods it runs (file names of the other `.asi` mods and of mod DLLs next to the game exe, with their sizes and a hash of each file), so the two lists can be compared; this goes only to the other player, not to us. Plugins (other mods using the CDMP plugin API) can send their own data to the other player's copy of the same plugin.
 
 ## 2. Public room list (off by default)
 

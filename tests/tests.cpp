@@ -39,6 +39,8 @@
 #include "common/revive.h"
 #include "common/minigames.h"
 #include "common/capture_format.h"
+#include "common/mod_list.h"
+#include "common/plugin_channels.h"
 #include "common/ride_math.h"
 #include "common/learnt_file.h"
 #include "common/live_log_format.h"
@@ -1434,6 +1436,8 @@ void test_enemy_zone_machine() {
 #include "copy_place_tests.inc"
 #include "live_log_tests.inc"
 #include "capture_tests.inc"
+#include "mod_list_tests.inc"
+#include "plugin_tests.inc"
 #include "update_tests.inc"
 #include "phase1_robust_tests.inc"
 #include "overlay_guard_tests.inc"
@@ -1516,6 +1520,11 @@ int main() {
     test_live_crash_upload();
     test_capture_want();
     test_capture_frames();
+    test_mod_list_wire();
+    test_mod_list_diff();
+    test_plugin_channels();
+    test_plugin_registry();
+    test_plugin_rate();
     test_capture_have();
     test_capture_ticket_file();
     test_update_version();

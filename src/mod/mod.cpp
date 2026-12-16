@@ -61,8 +61,30 @@
 namespace cdmp {
 namespace {
 
+// 0.5.114: size and fnv1a of a mod's file (its first mod_list::kHashBytes), for the co-op mod comparison.
+bool hash_mod_file(const wchar_t* path, uint32_t& size, uint32_t& hash) {
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER li{};
+    GetFileSizeEx(f, &li);
+    size = static_cast<uint32_t>(std::min<int64_t>(li.QuadPart, 0xFFFFFFFFll));
+    hash = 2166136261u;
+    std::vector<uint8_t> buf(1 << 20);
+    size_t total = 0;
+    DWORD got = 0;
+    while (total < mod_list::kHashBytes && ReadFile(f, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr) &&
+           got > 0) {
+        hash = mod_list::fnv1a(std::span<const uint8_t>(buf.data(), got), hash);
+        total += got;
+    }
+    CloseHandle(f);
+    return true;
+}
+
 // 0.5.46: the other mods in the game (names only), so a crash can be matched with them
 // (Azero273 + rkc10 12-07: a skill on the other player's character had no data here).
+// 0.5.114: the .asi mods and proxy DLLs also go to co-op (mod_list.h), compared with the other player's.
 void log_other_mods() {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
     if (snap == INVALID_HANDLE_VALUE) return;
@@ -85,6 +107,14 @@ void log_other_mods() {
     };
     std::string asi, dlls;
     int n = 0, nd = 0;
+    std::vector<mod_list::Entry> mods;
+    auto add_mod = [&](const MODULEENTRY32W& m) {
+        mod_list::Entry e;
+        e.name = mod_list::clean_name(narrow(m.szModule));
+        if (e.name.empty() || mods.size() >= mod_list::kMaxEntries) return;
+        hash_mod_file(m.szExePath, e.size, e.hash);
+        mods.push_back(std::move(e));
+    };
     MODULEENTRY32W me{};
     me.dwSize = sizeof me;
     for (BOOL ok = Module32FirstW(snap, &me); ok; ok = Module32NextW(snap, &me)) {
@@ -94,14 +124,17 @@ void log_other_mods() {
         if (ext == L".asi") {
             if (_wcsicmp(name.c_str(), L"cdmp.asi") == 0) continue;
             asi += (n++ ? ", " : "") + narrow(name);
+            add_mod(me);
         } else if (lower(me.szExePath).rfind(ldir, 0) == 0 && ext != L".exe") {
             std::wstring rel = std::wstring(me.szExePath).substr(dir.size());
             dlls += (nd++ ? ", " : "") + narrow(rel);
+            if (mod_list::is_proxy_dll(mod_list::clean_name(narrow(name)))) add_mod(me);
         }
     }
     CloseHandle(snap);
     log::info("Mods: {} other .asi mod(s) loaded{}{}", n, n ? ": " : "", asi);
     log::info("Mods: {} DLL(s) loaded from the game folder{}{}", nd, nd ? ": " : "", dlls);
+    net::coop_set_local_mods(std::move(mods));
 }
 
 std::wstring module_path(HMODULE module);

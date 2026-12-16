@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CrimsonDesertMultiplayer VERSION 0.5.113 LANGUAGES CXX)
+project(CrimsonDesertMultiplayer VERSION 0.5.114 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build with MSVC for x64 (the game is 64-bit Windows only). Use scripts/build.ps1.")
@@ -103,6 +103,7 @@ add_library(cdmp_mod SHARED
     src/mod/live_log.cpp
     src/mod/http_client.cpp
     src/mod/capture_upload.cpp
+    src/mod/plugin_api.cpp
     src/mod/room_announce.cpp
     src/mod/updater.cpp
     src/mod/game/safe_memory.cpp
@@ -160,6 +161,17 @@ target_link_libraries(cdmp_relay PRIVATE cdmp_common)
 add_executable(cdmp_capture_smoke tools/capture_smoke/main.cpp src/mod/capture_upload.cpp src/mod/http_client.cpp src/mod/log.cpp)
 target_include_directories(cdmp_capture_smoke PRIVATE src)
 target_link_libraries(cdmp_capture_smoke PRIVATE cdmp_common winhttp Cabinet)
+
+# 0.5.114: plugin API smoke test (crashing callbacks are caught, events, queue, rate): exit 0 = OK.
+add_executable(cdmp_plugin_smoke tools/plugin_smoke/main.cpp src/mod/plugin_api.cpp src/mod/log.cpp)
+target_include_directories(cdmp_plugin_smoke PRIVATE src)
+target_link_libraries(cdmp_plugin_smoke PRIVATE cdmp_common)
+
+# 0.5.114: example plugin for other mod authors (include/cdmp_plugin.h, docs/PLUGINS.md). Built, never shipped.
+add_library(cdmp_example_plugin SHARED examples/hello_plugin/hello_plugin.cpp)
+cdmp_strict(cdmp_example_plugin)
+target_include_directories(cdmp_example_plugin PRIVATE include)
+set_target_properties(cdmp_example_plugin PROPERTIES OUTPUT_NAME "cdmp_hello_plugin" PREFIX "" SUFFIX ".asi")
 
 add_executable(cdmp_host tools/host/main.cpp)
 cdmp_strict(cdmp_host)

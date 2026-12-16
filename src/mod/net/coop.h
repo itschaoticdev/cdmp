@@ -24,11 +24,14 @@
 #include "common/quick_chat.h"
 #include "common/revive.h"
 #include "common/minigames.h"
+#include "common/mod_list.h"
 
 namespace cdmp::net {
 
 // Called once the sniffer (injection) is installed and the puppet is set up.
 void coop_set_ready();
+// 0.5.114: our other mods (mod.cpp log_other_mods), sent to each partner as RelKind::Mods.
+void coop_set_local_mods(std::vector<mod_list::Entry> mods);
 
 class CoopLink {
 public:
@@ -90,6 +93,10 @@ private:
     void update_map_pin(bool connected, uint32_t now_ms);
     void update_enemy_zone(bool linked, const std::optional<proto::Vec3>& local_pos, uint32_t now_ms);
     void on_enemy_zone(const std::vector<uint8_t>& bytes, uint32_t now_ms);
+    // 0.5.114: mod lists (mod_list.h): ours sent once per partner, theirs compared once.
+    void on_mods(const std::vector<uint8_t>& bytes);
+    bool mods_sent_ = false;
+    bool mods_noticed_ = false;
     std::deque<uint32_t> zone_msgs_in_;  // when the other side's EnemyZone messages came lately
     uint64_t zone_refused_ = 0;
 

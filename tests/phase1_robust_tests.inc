@@ -251,7 +251,9 @@ void test_session_loading_kind_is_new() {
     // Loading is a known kind now; an older build (kMaxRelKind 8) acknowledges
     // and drops it, which is what made a protocol bump unnecessary.
     // 0.5.69: Chat (10) came after it the same way.
-    static_assert(static_cast<uint8_t>(proto::RelKind::Game) == proto::kMaxRelKind);
+    // 0.5.114: Mods (13) and Plugin (14) the same way; Game (12) was the newest an older build knows.
+    static_assert(static_cast<uint8_t>(proto::RelKind::Plugin) == proto::kMaxRelKind);
+    static_assert(static_cast<uint8_t>(proto::RelKind::Game) == 12);
     static_assert(static_cast<uint8_t>(proto::RelKind::Loading) < proto::kMaxRelKind);
     static_assert(static_cast<uint8_t>(proto::RelKind::Loading) > 8);
     Harness h;
