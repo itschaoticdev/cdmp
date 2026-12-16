@@ -641,6 +641,52 @@ Check(MainForm.SaveBackupFolder().EndsWith(@"\Pearl Abyss\CD\save_cdmp_backups")
     Check(MainForm.FooterLinks(MainForm.DiscordUrl).Text.StartsWith("Not affiliated with Pearl Abyss"), "lang: footer English by default");
 }
 
+// Mods window (ModsForm.cs): list, turn off/on, proxies, last comparison from cdmp.log.
+{
+    var mb = Path.Combine(Path.GetTempPath(), "cdmp_mods_test_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(mb);
+    try
+    {
+        File.WriteAllText(Path.Combine(mb, "cdmp.asi"), "x");
+        File.WriteAllText(Path.Combine(mb, "Zoom.asi"), "abc");
+        File.WriteAllText(Path.Combine(mb, "AutoLoot.asi"), "a");
+        File.WriteAllText(Path.Combine(mb, "dxgi.dll"), "d");
+        File.WriteAllText(Path.Combine(mb, "winmm.dll"), "d");
+        File.WriteAllText(Path.Combine(mb, "steam_api64.dll"), "d");
+        var l = ModList.Asi(mb);
+        Check(l.Count == 2 && l[0].Name == "AutoLoot.asi" && l[1].Name == "Zoom.asi" && l.All(e => e.On), "mods: lists other .asi sorted, not cdmp.asi");
+        Check(l[1].Size == 3, "mods: size");
+        var px = ModList.Proxies(mb);
+        Check(px.Count == 2 && px[0] == "dxgi.dll" && px[1] == "winmm.dll", "mods: proxies only (not steam_api64)");
+        Check(ModList.SetOn(mb, "cdmp.asi", false) != null && File.Exists(Path.Combine(mb, "cdmp.asi")), "mods: cdmp.asi can't be turned off");
+        Check(ModList.SetOn(mb, "..\\x.asi", false) != null && ModList.SetOn(mb, "dxgi.dll", false) != null, "mods: odd names refused");
+        Check(ModList.SetOn(mb, "Zoom.asi", false) == null && !File.Exists(Path.Combine(mb, "Zoom.asi"))
+              && File.Exists(Path.Combine(mb, ModList.DisabledFolder, "Zoom.asi")), "mods: off moves to the disabled folder");
+        l = ModList.Asi(mb);
+        Check(l.Count == 2 && l.Single(e => e.Name == "Zoom.asi").On == false, "mods: off one listed as off");
+        Check(ModList.SetOn(mb, "Zoom.asi", false) == null, "mods: off twice is fine");
+        File.WriteAllText(Path.Combine(mb, "Zoom.asi"), "new");
+        Check(ModList.SetOn(mb, "Zoom.asi", true) != null && File.ReadAllText(Path.Combine(mb, "Zoom.asi")) == "new", "mods: on refuses to overwrite a newer copy");
+        Check(ModList.Asi(mb).Count(e => e.Name == "Zoom.asi") == 1, "mods: same name on and off listed once (on)");
+        File.Delete(Path.Combine(mb, "Zoom.asi"));
+        Check(ModList.SetOn(mb, "Zoom.asi", true) == null && File.Exists(Path.Combine(mb, "Zoom.asi")), "mods: on moves it back");
+        Check(ModList.LastComparisonIn(mb) == null, "mods: no log, no comparison");
+        File.WriteAllText(Path.Combine(mb, "cdmp.1.log"), "[i] Mods: compared with 'Old': the other player runs the same 1 other mod(s) as we do\n");
+        var c0 = ModList.LastComparisonIn(mb);
+        Check(c0 is { Same: true, TheirCount: 1, Partner: "Old" }, "mods: falls back to cdmp.1.log");
+        File.WriteAllText(Path.Combine(mb, "cdmp.log"),
+            "[i] Mods: compared with 'A': the other player runs the same 2 other mod(s) as we do\n" +
+            "[i] Mods: compared with 'Bob K': only ours: [Zoom.asi, dxgi.dll] only theirs: [] other version: [AutoLoot.asi]\n");
+        var c = ModList.LastComparisonIn(mb);
+        Check(c is { Same: false, Partner: "Bob K" } && c.OnlyOurs.SequenceEqual(new[] { "Zoom.asi", "dxgi.dll" }) && c.OnlyTheirs.Length == 0
+              && c.Differ.SequenceEqual(new[] { "AutoLoot.asi" }), "mods: newest comparison parsed");
+        var d = ModList.Describe(c!);
+        Check(d.Contains("Bob K") && d.Contains("only you have: Zoom.asi, dxgi.dll") && !d.Contains("only they have") && d.Contains("other version: AutoLoot.asi"), "mods: describe");
+        Check(ModList.Describe(c0!).Contains("same 1 other mod"), "mods: describe same");
+    }
+    finally { try { Directory.Delete(mb, true); } catch (IOException) { } }
+}
+
 Console.WriteLine(failures == 0 ? "All launcher tests passed" : $"{failures} failed");
 return failures == 0 ? 0 : 1;
 

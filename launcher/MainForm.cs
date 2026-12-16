@@ -75,6 +75,7 @@ public sealed class MainForm : Form
     private readonly Button _backups = new() { Text = "Save backups", Width = 120, Height = 28 };
     private readonly Button _discord = new() { Text = "Discord", Width = 100, Height = 28 };
     private readonly Button _coopSettings = new() { Text = "Co-op settings", Width = 120, Height = 28 };
+    private readonly Button _mods = new() { Text = "Mods", Width = 120, Height = 28 };
     private readonly CheckBox _liveLog = new() { Text = "Share my log live with the CDMP developer while playing", AutoSize = true };
     private readonly Label _liveLogNote = new()
     {
@@ -174,7 +175,7 @@ public sealed class MainForm : Form
         root.Controls.Add(_ping);
         root.Controls.Add(_status);
         root.Controls.Add(Row(_sendLogs, _diagnose, _backups, _discord));
-        root.Controls.Add(Row(_coopSettings));
+        root.Controls.Add(Row(_coopSettings, _mods));
         root.Controls.Add(Row(_liveLog));
         _liveLogNote.Margin = new Padding(22, 0, 3, 0);
         root.Controls.Add(_liveLogNote);
@@ -226,8 +227,14 @@ public sealed class MainForm : Form
         _diagnose.Click += (_, _) => MakeDiagnoseZip();
         _discord.Click += (_, _) => Open(DiscordUrl);
         _coopSettings.Click += (_, _) => { using var f = new CoopSettingsForm(_s); f.ShowDialog(this); };
+        _mods.Click += (_, _) =>
+        {
+            if (Bin is not { } bin) { _status.Text = L.T("Pick the Crimson Desert folder first."); return; }
+            using var f = new ModsForm(bin);
+            f.ShowDialog(this);
+        };
         // Buttons grow with their text (Spanish and Korean labels are longer); never narrower than designed.
-        foreach (var b in new[] { _browse, _install, _vanilla, _copy, _newCode, _sendLogs, _diagnose, _backups, _discord, _refreshServers, _joinServer })
+        foreach (var b in new[] { _browse, _install, _vanilla, _copy, _newCode, _sendLogs, _diagnose, _backups, _discord, _refreshServers, _joinServer, _coopSettings, _mods })
         {
             b.MinimumSize = b.Size;
             b.AutoSize = true;
@@ -424,6 +431,7 @@ public sealed class MainForm : Form
         _diagnose.Text = L.T("Diagnose");
         _backups.Text = L.T("Save backups");
         _coopSettings.Text = L.T("Co-op settings");
+        _mods.Text = L.T("Mods");
         _refreshServers.Text = L.T("Refresh");
         _joinServer.Text = L.T("Join selected");
         _liveLog.Text = L.T("Share my log live with the CDMP developer while playing");
