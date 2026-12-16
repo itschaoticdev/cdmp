@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "common/byte_ring.h"
+#include "common/capture_format.h"
 #include "mod/game/actor_lookup.h"
 #include "mod/game/game_clock.h"
 #include "mod/game/hook_head.h"
@@ -588,6 +589,21 @@ struct ThreadArgs {
     bool record;
 };
 
+// Capture on request (sniffer_record_request): the ticket waiting to be written, and this
+// session's file stem once its files are open.
+std::mutex g_rec_mutex;
+std::string g_rec_ticket;            // under g_rec_mutex
+std::atomic<bool> g_rec_wanted{false};
+std::wstring g_rec_stem;             // under g_rec_mutex
+
+bool write_ticket_file(const std::wstring& stem, const std::string& text) {
+    FILE* f = _wfsopen((stem + L".ticket").c_str(), L"wb", _SH_DENYNO);
+    if (!f) return false;
+    const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    std::fclose(f);
+    return ok;
+}
+
 DWORD WINAPI writer_thread(LPVOID p) {
     std::unique_ptr<ThreadArgs> args(static_cast<ThreadArgs*>(p));
     Writer w;
@@ -598,13 +614,16 @@ DWORD WINAPI writer_thread(LPVOID p) {
     swprintf_s(stamp, L"%04d%02d%02d-%02d%02d%02d", st.wYear, st.wMonth, st.wDay, st.wHour,
                st.wMinute, st.wSecond);
     const std::wstring stem = args->dir + L"cdmp_packets_" + stamp;
-    if (args->record) {
-        // Shared access so the capture can be read (e.g. by an analysis script) while the game runs.
+    // Shared access so the capture can be read (e.g. by an analysis script) while the game runs.
+    auto open_files = [&]() -> bool {
         w.text = _wfsopen((stem + L".log").c_str(), L"w", _SH_DENYNO);
         w.bin = _wfsopen((stem + L".bin").c_str(), L"wb", _SH_DENYNO);
         if (!w.text || !w.bin) {
+            if (w.text) std::fclose(w.text);
+            if (w.bin) std::fclose(w.bin);
+            w.text = w.bin = nullptr;
             log::error("Sniffer: cannot open output files");
-            return 0;
+            return false;
         }
         std::setvbuf(w.text, nullptr, _IOFBF, 1 << 20);
         std::setvbuf(w.bin, nullptr, _IOFBF, 4 << 20);
@@ -613,9 +632,35 @@ DWORD WINAPI writer_thread(LPVOID p) {
         std::fprintf(w.text, "# cdmp packet sniffer v2 | %zu message types known | t = seconds since first packet\n",
                      g_trocs.size());
         std::fprintf(w.text, "#       t dir name                                   opcode slot      len | payload preview\n");
+        std::lock_guard lock(g_rec_mutex);
+        g_rec_stem = stem;
+        return true;
+    };
+    // A request from the server (sniffer_record_request): open the files if they aren't, then
+    // the ticket file that tells the next start to send them.
+    auto take_request = [&]() {
+        if (!g_rec_wanted.exchange(false)) return;
+        std::string ticket;
+        {
+            std::lock_guard lock(g_rec_mutex);
+            ticket = g_rec_ticket;
+        }
+        const bool own = w.bin != nullptr;  // [sniffer] record=1 was on anyway
+        if (!w.bin && !open_files()) return;
+        if (write_ticket_file(stem, capture::ticket_file_text(ticket, !own))) {
+            log::info("Sniffer: recording this session's packets for the CDMP developer (they asked for a "
+                      "capture to fix a bug); it is sent at the next start, then {}",
+                      own ? "kept ([sniffer] record=1)" : "deleted. [report] capture=0 in cdmp.user.ini says no");
+        } else {
+            log::warn("Sniffer: could not write the capture ticket next to the packet files");
+        }
+    };
+    if (args->record) {
+        if (!open_files()) return 0;
     } else {
         log::info("Sniffer: not recording packets to disk ([sniffer] record=0)");
     }
+    take_request();
 
     ULONGLONG last_stats = GetTickCount64();
     for (;;) {
@@ -639,6 +684,7 @@ DWORD WINAPI writer_thread(LPVOID p) {
         capture_tick();
         puppet_tick();
         game::game_errors_drain();
+        take_request();
 
         if (GetTickCount64() - last_stats >= 10000) {
             last_stats = GetTickCount64();
@@ -670,6 +716,21 @@ bool head_matches(uintptr_t addr, const uint8_t* expected, size_t n) {
 }  // namespace
 
 bool sniffer_world_loading() { return world_loading(); }
+
+void sniffer_record_request(const std::string& ticket) {
+    if (!capture::valid_ticket(ticket)) return;
+    {
+        std::lock_guard lock(g_rec_mutex);
+        if (!g_rec_ticket.empty()) return;  // the first ticket wins
+        g_rec_ticket = ticket;
+    }
+    g_rec_wanted = true;
+}
+
+std::wstring sniffer_current_stem() {
+    std::lock_guard lock(g_rec_mutex);
+    return g_rec_stem;
+}
 
 std::string sniffer_enemy_delivery(uint32_t key) {
     std::lock_guard lock(g_enemy_delivery_mutex);

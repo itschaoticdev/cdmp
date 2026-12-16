@@ -49,7 +49,25 @@ The launcher's **Send logs** button sends the end of `cdmp.log`, the probe's `cd
 `cdmp.breakneckhosting.com/api/report`. The server stores them with your IP address and posts
 them to the private staff channels above (#crash-reports in the CDMP Discord).
 
-## 5. Updates
+## 5. Packet capture (only if the developer asks for yours)
+
+To fix some bugs the maintainer needs a recording of the game's own network messages for one
+session (the mod's `cdmp_packets_<date>.bin`). Since 0.5.113 this only happens for players the
+maintainer has named on the server, usually after you report a bug:
+
+- At game start the mod asks `cdmp.breakneckhosting.com/api/capture/want` (with your player name,
+  host/guest, mod version and game build) whether your session is wanted. For almost everyone the
+  answer is no and nothing else happens.
+- If yes, that session is recorded (the log says so) and sent **at your next start**, compressed, to
+  `/api/capture`. Then the files are deleted from your PC.
+- **What is in it:** the messages between your game and the game's server for that session:
+  what your character, its horse and the enemies around do, and where (positions, actions, loads),
+  item and quest messages. No passwords, no chat, nothing from outside the game.
+- **What the server adds:** your IP address (not kept in the stored capture), and the time.
+  The capture is readable by the maintainer only; a short notice goes to a private staff channel.
+- **Turn it off:** `capture=0` under `[report]` in `bin64\cdmp.user.ini`, or turn off the live log.
+
+## 6. Updates
 
 The launcher and the mod download the signed update list
 (`cdmp.breakneckhosting.com/update/manifest.txt`) and, when there is a newer version, the new

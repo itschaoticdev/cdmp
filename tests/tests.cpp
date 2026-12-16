@@ -38,6 +38,7 @@
 #include "common/coop_scaling.h"
 #include "common/revive.h"
 #include "common/minigames.h"
+#include "common/capture_format.h"
 #include "common/ride_math.h"
 #include "common/learnt_file.h"
 #include "common/live_log_format.h"
@@ -1432,6 +1433,7 @@ void test_enemy_zone_machine() {
 #include "character_no_tests.inc"
 #include "copy_place_tests.inc"
 #include "live_log_tests.inc"
+#include "capture_tests.inc"
 #include "update_tests.inc"
 #include "phase1_robust_tests.inc"
 #include "overlay_guard_tests.inc"
@@ -1512,6 +1514,10 @@ int main() {
     test_live_clean_and_json();
     test_live_queue();
     test_live_crash_upload();
+    test_capture_want();
+    test_capture_frames();
+    test_capture_have();
+    test_capture_ticket_file();
     test_update_version();
     test_update_manifest();
     test_update_notice_status();

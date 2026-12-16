@@ -171,6 +171,10 @@ struct Config {
     // 11-29: on by default); the log says so at start, with how to turn it
     // off. The log has their player name; room codes are removed.
     bool report_live_log = true;
+    // [report] capture: when the CDMP developer asks for this player's packets (their server's
+    // capture_rules.json), record the session and send it compressed at the next start
+    // (mod/capture_upload.h). Needs the live log. Kody 12-15: "make it so we can get these".
+    bool report_capture = true;
     // [report] freeze_watch: a stop in frames is logged with where the game was (freeze_watch.h).
     bool report_freeze_watch = true;
 

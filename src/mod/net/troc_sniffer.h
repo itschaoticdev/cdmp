@@ -19,6 +19,14 @@ namespace cdmp::net {
 // record=false the hooks still feed co-op but nothing is written to disk.
 bool sniffer_install(const std::wstring& dir, HANDLE stop, bool record = true);
 
+// Capture on request (common/capture_format.h, mod/capture_upload.cpp): the CDMP developer's
+// server asked for this session's packets. Recording starts within ~10 ms if it was off
+// (before or after sniffer_install), and <stem>.ticket is written next to this session's
+// cdmp_packets_<stamp>.bin so the next start sends it. Any thread; the first ticket wins.
+void sniffer_record_request(const std::string& ticket);
+// "C:\...\cdmp_packets_<stamp>" of this session's files, or "" when none are written (yet).
+std::wstring sniffer_current_stem();
+
 // Experimental (combat tests): queue a client->server packet (u16 opcode |
 // u8 slot | u16 len | payload) for the game's own in-process server. It is
 // posted from inside the next real ClientNet::PostPacket call, on that game

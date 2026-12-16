@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common/live_log_format.h"
+#include "mod/http_client.h"
 #include "mod/log.h"
 
 namespace cdmp::live_log {
@@ -61,34 +62,7 @@ std::string new_session_id() {
 
 // POST body to https://kServer/path; the HTTP status, or 0 if it never got there.
 int post(const wchar_t* path, const std::string& body) {
-    int status = 0;
-    const std::wstring ua = L"cdmp/" + std::wstring(g_header.version.begin(), g_header.version.end());
-    HINTERNET s = WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-                              WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!s) return 0;
-    WinHttpSetTimeouts(s, 5000, 5000, 5000, 5000);
-    const std::string host = kServer;
-    const std::wstring whost(host.begin(), host.end());
-    HINTERNET c = WinHttpConnect(s, whost.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
-    HINTERNET r = c ? WinHttpOpenRequest(c, L"POST", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                         WINHTTP_FLAG_SECURE)
-                    : nullptr;
-    if (r) {
-        static const wchar_t kHeaders[] = L"Content-Type: application/json\r\n";
-        if (WinHttpSendRequest(r, kHeaders, static_cast<DWORD>(-1L), const_cast<char*>(body.data()),
-                               static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()), 0) &&
-            WinHttpReceiveResponse(r, nullptr)) {
-            DWORD code = 0, len = sizeof code;
-            if (WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                                    &code, &len, WINHTTP_NO_HEADER_INDEX)) {
-                status = static_cast<int>(code);
-            }
-        }
-        WinHttpCloseHandle(r);
-    }
-    if (c) WinHttpCloseHandle(c);
-    WinHttpCloseHandle(s);
-    return status;
+    return http::request(L"POST", path, L"application/json", body, g_header.version).status;
 }
 
 bool read_file(const std::wstring& path, std::string& head, std::string& tail) {

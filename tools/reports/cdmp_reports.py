@@ -21,6 +21,13 @@ POST /api/rooms {"code": room code, "name", "players", "max", "build": game PE h
 [, "closing": true]} every 60 s while hosting; a room not announced again for 90 s is gone. Only the address
 that first announced a code may update it until it expires. GET /api/rooms[?build=XXXXXXXX] ->
 {"ok": true, "rooms": [{"code", "name", "players", "max", "build", "version", "age"}], "ttl": 90}: never an IP.
+
+Capture on request (12-15, src/common/capture_format.h, src/mod/capture_upload.cpp): <dir>\\capture_rules.json
+names the players whose next session's packets we want (capture_rules.py add NAME). GET /api/capture/want?name=..
+&role=..&build=..&version=.. -> {"ok": true, "record": true, "ticket": 32 hex} for a match, else "record": false.
+The mod records that session and, at its next start, POSTs /api/capture?ticket=..&part=N&of=M&raw=R (one
+compressed frame per part; GET /api/capture/status?ticket=.. -> {"have": [...]} to resume). When all parts are
+in, they are joined into <dir>\\captures\\<when>-<name>-<ticket8>\\capture.cdz (capture_unpack.py -> the .bin).
 """
 import argparse
 import json
@@ -28,6 +35,7 @@ import os
 import re
 import threading
 import time
+import urllib.parse
 import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -71,6 +79,18 @@ BUILD_RE = re.compile(r"^[0-9A-F]{8}$")
 VERSION_RE = re.compile(r"^[0-9]{1,3}(\.[0-9]{1,4}){1,3}$")
 _rooms = {}           # code -> {"name", "players", "max", "build", "version", "ip", "first", "at"}
 _rooms_hits = {}      # (kind, ip) -> [times]
+
+# Capture on request (/api/capture*).
+CAPTURE_TICKET_TTL = 7 * 24 * 3600   # the mod sends at the next start; a week covers a weekend break
+CAPTURE_PART_MAX = 9 * 1024 * 1024   # capture_format.h kMaxPartBody
+CAPTURE_BLOCK = 8 * 1024 * 1024      # capture_format.h kBlockBytes (raw bytes per part)
+CAPTURE_MAX_PARTS = 80               # capture_format.h kMaxParts
+CAPTURE_DISK_CAP = 4 * 1024 ** 3     # all of captures\ together
+CAPTURE_WANT_LIMIT = (20, 600)       # asks per address per window (s): one per game start
+CAPTURE_PART_LIMIT = (400, 600)      # parts (and status checks) per address per window (s)
+TICKET_RE = re.compile(r"^[0-9a-f]{32}$")
+_capture_lock = threading.Lock()     # rules + tickets files
+_capture_hits = {}    # (kind, ip) -> [times]
 
 
 def clean_text(s, limit):
@@ -170,6 +190,8 @@ def post_discord(webhook, rep, rid):
     def part(headers, data):
         parts.append(("--" + boundary + "\r\n" + headers + "\r\n\r\n").encode() + data + b"\r\n")
     payload = {"content": summary(rep, rid), "allowed_mentions": {"parse": []}}
+    if "auto crash upload" in str(rep.get("note") or ""):
+        payload["flags"] = SILENT   # 12-06 Kody: automatic posts don't notify (Claude watches the logs)
     part('Content-Disposition: form-data; name="payload_json"\r\nContent-Type: application/json',
          json.dumps(payload).encode())
     for i, (name, text) in enumerate(sorted(rep["files"].items())):
@@ -280,8 +302,12 @@ def live_append(root, batch, ip, now=None):
         return (st, new, alerts), None
 
 
+SILENT = 4096   # Discord SUPPRESS_NOTIFICATIONS (@silent): posted, but no ping / sound
+
+
 def post_discord_text(webhook, content):
-    data = json.dumps({"content": content[:1990], "allowed_mentions": {"parse": []}}).encode()
+    # 12-06 Kody: "silent the notifications on discord" - live-log lines are posted silently
+    data = json.dumps({"content": content[:1990], "allowed_mentions": {"parse": []}, "flags": SILENT}).encode()
     req = urllib.request.Request(webhook, data=data, method="POST",
                                  headers={"Content-Type": "application/json", "User-Agent": UA})
     with urllib.request.urlopen(req, timeout=30) as r:
@@ -419,6 +445,204 @@ def rooms_rate_ok(kind, ip, now=None):
         return ok
 
 
+def capture_rate_ok(kind, ip, now=None):
+    now = now or time.time()
+    limit, window = CAPTURE_WANT_LIMIT if kind == "want" else CAPTURE_PART_LIMIT
+    with _lock:
+        if len(_capture_hits) > 50000:
+            _capture_hits.clear()
+        t = [x for x in _capture_hits.get((kind, ip), []) if now - x < window]
+        ok = len(t) < limit
+        if ok:
+            t.append(now)
+        _capture_hits[(kind, ip)] = t
+        return ok
+
+
+def _load_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            v = json.load(f)
+        return v if isinstance(v, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+def _save_json(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=1)
+    os.replace(tmp, path)
+
+
+def load_rules(root):
+    """capture_rules.json: {"rules": [{"name", "role": any|host|guest, "until": epoch, "left": n, "note"}]}"""
+    rules = _load_json(os.path.join(root, "capture_rules.json"), {}).get("rules")
+    return rules if isinstance(rules, list) else []
+
+
+def save_rules(root, rules):
+    _save_json(os.path.join(root, "capture_rules.json"), {"rules": rules})
+
+
+def rule_match(rules, name, role, now):
+    """Index of the first live rule for this player, or None. A name matches case-insensitively; "*" = anyone."""
+    n = (name or "").strip().casefold()
+    for i, ru in enumerate(rules):
+        if not isinstance(ru, dict):
+            continue
+        if int(ru.get("left") or 0) <= 0 or float(ru.get("until") or 0) < now:
+            continue
+        want = str(ru.get("name") or "").strip().casefold()
+        if want != "*" and (not n or want != n):
+            continue
+        if ru.get("role", "any") not in ("any", role):
+            continue
+        return i
+    return None
+
+
+def _query(path):
+    out = {}
+    for part in path.partition("?")[2].split("&"):
+        k, _, v = part.partition("=")
+        if k:
+            out[k] = urllib.parse.unquote(v)[:100]
+    return out
+
+
+def capture_want(root, q, ip, now=None):
+    """-> the answer to /api/capture/want. A match spends one of the rule's captures and makes a ticket."""
+    now = now or time.time()
+    name = clean_text(q.get("name") or "", 32).strip()
+    role = q.get("role") if q.get("role") in ("host", "guest") else "?"
+    with _capture_lock:
+        rules = load_rules(root)
+        i = rule_match(rules, name, role, now)
+        if i is None:
+            return {"ok": True, "record": False}
+        rules[i]["left"] = int(rules[i].get("left") or 0) - 1
+        save_rules(root, rules)
+        tpath = os.path.join(root, "capture_tickets.json")
+        tickets = {t: v for t, v in _load_json(tpath, {}).items()
+                   if isinstance(v, dict) and float(v.get("expires") or 0) > now}
+        ticket = uuid.uuid4().hex
+        tickets[ticket] = {
+            "name": name, "role": role, "ip": ip, "created": int(now), "expires": int(now + CAPTURE_TICKET_TTL),
+            "build": q.get("build", "")[:8], "version": clean_text(q.get("version") or "", 60),
+            "note": str(rules[i].get("note") or "")[:200],
+            "dir": "{}-{}-{}".format(time.strftime("%Y%m%d-%H%M%S", time.localtime(now)), safe_name(name), ticket[:8]),
+        }
+        _save_json(tpath, tickets)
+    print("capture: asked {} ({}, {}) for a capture, ticket {}".format(name, role, ip, ticket[:8]), flush=True)
+    return {"ok": True, "record": True, "ticket": ticket}
+
+
+def _ticket(root, ticket, now):
+    if not TICKET_RE.match(ticket or ""):
+        return None
+    t = _load_json(os.path.join(root, "capture_tickets.json"), {}).get(ticket)
+    if not isinstance(t, dict) or float(t.get("expires") or 0) < now:
+        return None
+    return t
+
+
+def _parts_dir(root, t):
+    return os.path.join(root, "captures", t["dir"])
+
+
+def capture_have(root, ticket, now=None):
+    """-> sorted part numbers already here, or None for an unknown/expired ticket."""
+    now = now or time.time()
+    with _capture_lock:
+        t = _ticket(root, ticket, now)
+    if t is None:
+        return None
+    d = _parts_dir(root, t)
+    if t.get("done"):
+        return list(range(int(t.get("of") or 0)))
+    try:
+        return sorted(int(n[5:9]) for n in os.listdir(d) if re.match(r"^part_\d{4}\.cdz$", n))
+    except OSError:
+        return []
+
+
+def _dir_bytes(path):
+    total = 0
+    for base, _, files in os.walk(path):
+        for n in files:
+            try:
+                total += os.path.getsize(os.path.join(base, n))
+            except OSError:
+                pass
+    return total
+
+
+def parse_frame(body):
+    """capture_format.h frame header -> (index, count, raw_len, comp_len) or None."""
+    if len(body) < 20 or body[:4] != b"CDZ1":
+        return None
+    index, count, raw_len, comp_len = (int.from_bytes(body[i:i + 4], "little") for i in (4, 8, 12, 16))
+    if count == 0 or index >= count or raw_len > CAPTURE_BLOCK or comp_len != len(body) - 20:
+        return None
+    return index, count, raw_len, comp_len
+
+
+def capture_part(root, q, body, now=None):
+    """Stores one part. -> (http status, answer, finished ticket info or None)."""
+    now = now or time.time()
+    ticket = q.get("ticket", "")
+    try:
+        part, of, raw = int(q.get("part", "")), int(q.get("of", "")), int(q.get("raw", ""))
+    except ValueError:
+        return 400, {"ok": False, "error": "bad part"}, None
+    if not (0 <= part < of <= CAPTURE_MAX_PARTS) or not (0 < raw <= CAPTURE_BLOCK):
+        return 400, {"ok": False, "error": "bad part"}, None
+    f = parse_frame(body)
+    if f is None or f[0] != part or f[1] != of or f[2] != raw:
+        return 400, {"ok": False, "error": "bad frame"}, None
+    with _capture_lock:
+        tpath = os.path.join(root, "capture_tickets.json")
+        tickets = _load_json(tpath, {})
+        t = _ticket(root, ticket, now)
+        if t is None:
+            return 404, {"ok": False, "error": "unknown or expired ticket"}, None
+        if t.get("done"):
+            return 200, {"ok": True, "done": True}, None
+        if t.get("of") not in (None, of):
+            return 400, {"ok": False, "error": "part count changed"}, None
+        cap = os.path.join(root, "captures")
+        if _dir_bytes(cap) + len(body) > CAPTURE_DISK_CAP:
+            return 507, {"ok": False, "error": "no room"}, None
+        d = _parts_dir(root, t)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "part_{:04d}.cdz".format(part)), "wb") as fh:
+            fh.write(body)
+        have = [n for n in os.listdir(d) if re.match(r"^part_\d{4}\.cdz$", n)]
+        t["of"] = of
+        finished = None
+        if len(have) == of:
+            out = os.path.join(d, "capture.cdz")
+            with open(out, "wb") as fo:
+                for i in range(of):
+                    pp = os.path.join(d, "part_{:04d}.cdz".format(i))
+                    with open(pp, "rb") as fi:
+                        fo.write(fi.read())
+            for i in range(of):
+                os.remove(os.path.join(d, "part_{:04d}.cdz".format(i)))
+            t["done"] = int(now)
+            t["bytes"] = os.path.getsize(out)
+            meta = {k: v for k, v in t.items() if k != "ip"}
+            _save_json(os.path.join(d, "meta.json"), dict(meta, ticket=ticket))
+            finished = dict(t, ticket=ticket)
+        tickets[ticket] = t
+        _save_json(tpath, tickets)
+    if finished:
+        print("capture: {} complete ({} parts, {} MB) -> {}".format(
+            ticket[:8], of, finished["bytes"] >> 20, _parts_dir(root, finished)), flush=True)
+    return 200, {"ok": True, "done": bool(finished)}, finished
+
+
 def make_handler(root):
     class H(BaseHTTPRequestHandler):
         server_version = "cdmp-reports"
@@ -433,7 +657,7 @@ def make_handler(root):
 
         def log_message(self, fmt, *args):
             msg = fmt % args
-            if ("/api/live" in msg or "/api/rooms" in msg) and '" 200 ' in msg:
+            if ("/api/live" in msg or "/api/rooms" in msg or "/api/capture" in msg) and '" 200 ' in msg:
                 return  # frequent: only failures go to the pm2 log
             print("%s %s" % (self.client_ip(), msg), flush=True)
 
@@ -491,7 +715,31 @@ def make_handler(root):
                 return self._send(status, {"ok": False, "error": err})
             return self._send(200, {"ok": True, "ttl": ROOMS_TTL})
 
+        def do_capture(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n <= 0 or n > CAPTURE_PART_MAX:
+                return self._send(413, {"ok": False, "error": "too large"})
+            ip = self.client_ip()
+            if not capture_rate_ok("part", ip):
+                return self._send(429, {"ok": False, "error": "slow down"})
+            status, answer, done = capture_part(root, _query(self.path), self.rfile.read(n))
+            if done:
+                try:
+                    cfg = json.load(open(os.path.join(root, "config.json"), encoding="utf-8"))
+                except (OSError, ValueError):
+                    cfg = {}
+                text = ("**CDMP capture** from {} ({}, {}): {} MB compressed{} - on the box: "
+                        "`py -3.12 -I C:\\cdmp_reports\\srv\\capture_unpack.py {}`").format(
+                    (done["name"] or "?").replace("`", "'"), done["role"], done["version"].replace("`", "'") or "?",
+                    max(1, done["bytes"] >> 20), " ({})".format(done["note"].replace("`", "'")) if done["note"] else "",
+                    done["dir"])
+                for hook in [h for h in [cfg.get("webhook")] if h]:
+                    threading.Thread(target=_post_text_bg, args=(hook, text), daemon=True).start()
+            return self._send(status, answer)
+
         def do_POST(self):
+            if self.path.split("?")[0] == "/api/capture":
+                return self.do_capture()
             if self.path.split("?")[0] == "/api/live":
                 return self.do_live()
             if self.path.split("?")[0] == "/api/rooms":
@@ -520,6 +768,17 @@ def make_handler(root):
 
         def do_GET(self):
             path, _, query = self.path.partition("?")
+            if path == "/api/capture/want":
+                if not capture_rate_ok("want", self.client_ip()):
+                    return self._send(429, {"ok": False, "error": "slow down"})
+                return self._send(200, capture_want(root, _query(self.path), self.client_ip()))
+            if path == "/api/capture/status":
+                if not capture_rate_ok("part", self.client_ip()):
+                    return self._send(429, {"ok": False, "error": "slow down"})
+                have = capture_have(root, _query(self.path).get("ticket", ""))
+                if have is None:
+                    return self._send(404, {"ok": False, "error": "unknown or expired ticket"})
+                return self._send(200, {"ok": True, "have": have})
             if path != "/api/rooms":
                 return self._send(404, {"ok": False})
             if not rooms_rate_ok("get", self.client_ip()):

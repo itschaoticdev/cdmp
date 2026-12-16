@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CrimsonDesertMultiplayer VERSION 0.5.112 LANGUAGES CXX)
+project(CrimsonDesertMultiplayer VERSION 0.5.113 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build with MSVC for x64 (the game is 64-bit Windows only). Use scripts/build.ps1.")
@@ -101,6 +101,8 @@ add_library(cdmp_mod SHARED
     src/mod/last_exit.cpp
     src/mod/save_backup_task.cpp
     src/mod/live_log.cpp
+    src/mod/http_client.cpp
+    src/mod/capture_upload.cpp
     src/mod/room_announce.cpp
     src/mod/updater.cpp
     src/mod/game/safe_memory.cpp
@@ -133,7 +135,7 @@ add_library(cdmp_mod SHARED
     src/mod/render/hud.cpp
 )
 cdmp_strict(cdmp_mod)
-target_link_libraries(cdmp_mod PRIVATE cdmp_common imgui safetyhook::safetyhook winhttp version)
+target_link_libraries(cdmp_mod PRIVATE cdmp_common imgui safetyhook::safetyhook winhttp version Cabinet)
 target_include_directories(cdmp_mod PRIVATE ${CMAKE_BINARY_DIR}/generated)
 set_target_properties(cdmp_mod PROPERTIES OUTPUT_NAME "cdmp" PREFIX "" SUFFIX ".asi")
 # Version resource (FileVersion = PROJECT_VERSION): the launcher reads it to never downgrade.
@@ -153,6 +155,11 @@ target_link_libraries(cdmp_peer PRIVATE cdmp_common)
 add_executable(cdmp_relay tools/relay/main.cpp)
 cdmp_strict(cdmp_relay)
 target_link_libraries(cdmp_relay PRIVATE cdmp_common)
+
+# Capture on request against the real server: tools/capture_smoke/main.cpp (needs a capture rule for "cdmp-smoke").
+add_executable(cdmp_capture_smoke tools/capture_smoke/main.cpp src/mod/capture_upload.cpp src/mod/http_client.cpp src/mod/log.cpp)
+target_include_directories(cdmp_capture_smoke PRIVATE src)
+target_link_libraries(cdmp_capture_smoke PRIVATE cdmp_common winhttp Cabinet)
 
 add_executable(cdmp_host tools/host/main.cpp)
 cdmp_strict(cdmp_host)

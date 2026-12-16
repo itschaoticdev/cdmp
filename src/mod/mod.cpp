@@ -23,6 +23,7 @@
 #include "mod/freeze_watch.h"
 #include "mod/last_exit.h"
 #include "mod/live_log.h"
+#include "mod/capture_upload.h"
 #include "mod/room_announce.h"
 #include "mod/updater.h"
 #include "mod/game/game_errors.h"
@@ -1475,6 +1476,16 @@ DWORD WINAPI worker(LPVOID) {
             ls.host = cfg.net_role_host;
             ls.previous_exit = previous_exit;
             live_log::start(ls);
+            if (cfg.report_live_log && cfg.report_capture && in_game) {
+                capture_upload::Settings cs;
+                cs.dir = dir;
+                cs.version = ls.version;
+                cs.name = cfg.player_name;
+                cs.role = cfg.net_role_host ? "host" : "guest";
+                cs.build = std::format("{:08X}", game::build_4014::kPeTimestamp);
+                cs.ask = cfg.sniffer_enabled;
+                capture_upload::start(cs);
+            }
         }
         {
             updater::Settings us;
@@ -1612,6 +1623,7 @@ void stop() {
     g_thread = nullptr;
     g_stop = nullptr;
     last_exit::mark_clean();
+    capture_upload::stop();
     live_log::stop();
     log::close();
 }
