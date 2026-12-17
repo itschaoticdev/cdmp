@@ -2554,7 +2554,20 @@ void ride_horse(const Bytes& rider_req, uint64_t now, uint64_t delay_ms) {
     float pose[7];  // x y z, qx qy qz qw
     std::memcpy(pose, rider_req.data() + off::kMoveWorld, sizeof pose);
     static std::atomic<int> s_logged{0};
-    if (pose[0] == 0.0f && pose[1] == 0.0f && pose[2] == 0.0f) {
+    // 0.5.120: on game 4090 Path.world is no longer all zero while riding but a small offset near the
+    // map origin ((-0.86, 0.11, 0.66), MoustiKas<->YeaZy 12-17): taken as the horse's world position it
+    // sent ~40 horse Moves a second to the map origin (each replaced by its last real one: the horse
+    // copy stood still under a riding player). Only a real world position counts as the horse's pose.
+    const bool path_world_zero = pose[0] == 0.0f && pose[1] == 0.0f && pose[2] == 0.0f;
+    if (!path_world_zero && std::isfinite(pose[0]) && move_parent::near_origin(pose)) {
+        static std::atomic<bool> s_small{false};
+        if (!s_small.exchange(true)) {
+            log::info("Puppet: the rider's Path.world is a small offset ({:.2f}, {:.2f}, {:.2f}), not the horse's "
+                      "world position: the horse pose comes from the rider's seat",
+                      pose[0], pose[1], pose[2]);
+        }
+    }
+    if (path_world_zero || !std::isfinite(pose[0]) || move_parent::near_origin(pose)) {
         auto f = [&](size_t o) {
             float v;
             std::memcpy(&v, rider_req.data() + o, 4);
