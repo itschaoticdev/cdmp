@@ -144,7 +144,7 @@ void die_test(const char* what, uint32_t attacker) {
         std::memcpy(b.data() + 4, &stat, 4);
         std::memcpy(b.data() + 8, &delta, 8);
         Bytes pkt(5 + b.size());
-        const uint16_t op = cdmp::game::build_4014::kOpVaryStatByAccInputReq, len = 16;
+        const uint16_t op = cdmp::game::build_4090::kOpVaryStatByAccInputReq, len = 16;
         std::memcpy(pkt.data(), &op, 2);
         std::memcpy(pkt.data() + 3, &len, 2);
         std::memcpy(pkt.data() + 5, b.data(), b.size());
@@ -162,7 +162,7 @@ void die_test(const char* what, uint32_t attacker) {
     std::memcpy(b.data() + 24, dir, sizeof dir);
     std::memcpy(b.data() + 36, &projectile, 4);
     Bytes pkt(5 + b.size());
-    const uint16_t op = cdmp::game::build_4014::kOpAttackByCollisionReq, len = static_cast<uint16_t>(b.size());
+    const uint16_t op = cdmp::game::build_4090::kOpAttackByCollisionReq, len = static_cast<uint16_t>(b.size());
     std::memcpy(pkt.data(), &op, 2);
     std::memcpy(pkt.data() + 3, &len, 2);
     std::memcpy(pkt.data() + 5, b.data(), b.size());

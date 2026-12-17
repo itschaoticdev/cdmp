@@ -23,17 +23,17 @@
 
 namespace cdmp::net {
 namespace {
-namespace off = game::build_4014;
+namespace off = game::build_4090;
 
 constexpr uint32_t kPuppetPlayer = 0xA010F001;
 constexpr uint16_t kOpCurrentTargetChangeReq = 3142;   // u32 actor | u32 target | u64 seq | u8 | u8 reason
 constexpr uint16_t kOpCurrentTargetChangedAck = 2462;  // same 18 B; u8 at +0x10 = force
 constexpr uint16_t kOpDoFrameEventReq = 2606;
 
-constexpr uintptr_t kIsTargetable = 0x2555430;    // (target comp, actor* candidate, u8 mode)
+constexpr uintptr_t kIsTargetable = 0x2557BE0;    // (target comp, actor* candidate, u8 mode)
 constexpr uint8_t kIsTargetableHead[] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x74,
                                          0x24, 0x18, 0x48, 0x89, 0x7C, 0x24, 0x20, 0x55};
-constexpr uintptr_t kSetCurrentTarget = 0x2559140;  // (comp, int* res, u32 target, u64* seq, ...)
+constexpr uintptr_t kSetCurrentTarget = 0x255B8F0;  // (comp, int* res, u32 target, u64* seq, ...)
 constexpr uint8_t kSetCurrentTargetHead[] = {0x48, 0x8B, 0xC4, 0x4C, 0x89, 0x48, 0x20, 0x44,
                                              0x89, 0x40, 0x18, 0x48, 0x89, 0x50, 0x10, 0x55};
 
@@ -48,8 +48,8 @@ constexpr uint8_t kSetCurrentTargetHead[] = {0x48, 0x8B, 0xC4, 0x4C, 0x89, 0x48,
 // protected code): 0 = the head check fails and the aggro hook stays off ("NOT recognised"). 3850: 0x2618070.
 // 0.5.64: back on for game 1.0.0.4014 (off since 1.0.0.3999: no RTTI). Found by the class's vtable: slot 2
 // = "mov eax, 0x1F1; ret" (its class id), slot 1 = this jmp (tools/port/port_thunk_slot.py from 3850 0x2618070).
-constexpr uintptr_t kCheckAIBattleType = 0x2635730;  // vtable slot 1 thunk (AICondition_CheckAIBattleType, vtable 0x5E90D48)
-constexpr uint8_t kCheckAIBattleTypeHead[] = {0xE9, 0xAB, 0x99, 0x5B, 0x0A};
+constexpr uintptr_t kCheckAIBattleType = 0x2637EE0;  // vtable slot 1 thunk (AICondition_CheckAIBattleType, vtable 0x5E90D48)
+constexpr uint8_t kCheckAIBattleTypeHead[] = {0xE9, 0xFB, 0xC9, 0x8A, 0x0A};
 
 SafetyHookInline g_is_targetable;
 SafetyHookInline g_battle_type;

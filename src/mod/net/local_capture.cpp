@@ -40,7 +40,7 @@
 
 namespace cdmp::net {
 namespace {
-namespace off = game::build_4014;
+namespace off = game::build_4090;
 using Bytes = std::vector<uint8_t>;
 
 // Keys our own puppet uses (remote_puppet.cpp): never learn templates from those.

@@ -37,6 +37,8 @@ CFG = {
               alloc={0x4D2CB0C: 'rdx', 0x4D2CB00: 'rdx', 0x4D2D010: 'rdx', 0x4D2C7AC: 'rcx', 0x4D2C874: 'rcx'}),
  '4014': dict(read=(0x16F9960, 0x2C),
               alloc={0x4D2CBDC: 'rdx', 0x4D2CBD0: 'rdx', 0x4D2D0E0: 'rdx', 0x4D2C87C: 'rcx', 0x4D2C944: 'rcx'}),  # auto-port 2026-12-11
+ '4090': dict(read=(0x16FBF10, 0x2C),
+              alloc={0x4D2F4AC: 'rdx', 0x4D2F4A0: 'rdx', 0x4D2F9B0: 'rdx', 0x4D2F14C: 'rcx', 0x4D2F214: 'rcx'}),  # auto-port 2026-12-17
 }
 if sys.argv[1] == '--diff':
     a, b = json.load(open(sys.argv[2])), json.load(open(sys.argv[3]))

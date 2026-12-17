@@ -47,7 +47,7 @@ constexpr size_t kHitBaseSize = 16;
 constexpr uint8_t kHitHasTemplates = 1, kHitStaggers = 2;
 constexpr uint32_t kStatHP = 0x000F4240;
 constexpr uint32_t kPuppetPlayer = 0xA010F001;
-constexpr size_t kTargetEntry = cdmp::game::build_4014::kFrameEventEntry;  // DoFrameEventReq target entry size (game/offsets.h)
+constexpr size_t kTargetEntry = cdmp::game::build_4090::kFrameEventEntry;  // DoFrameEventReq target entry size (game/offsets.h)
 constexpr size_t kAccessor = 0x1F7;      // FrameEventAccessor: u8 type | ...
 constexpr size_t kAccessorHash = 0x1F9;  // type 0: u8 type | u8 slot | u32 action hash
 constexpr size_t kFirstEntry = 0x203;
@@ -539,7 +539,7 @@ bool die_by_collision(uint32_t own) {
     std::memcpy(b + 24, dir, sizeof dir);
     std::memcpy(b + 36, &projectile, 4);
     Bytes pkt(5 + sizeof b);
-    const uint16_t op = cdmp::game::build_4014::kOpAttackByCollisionReq, len = sizeof b;
+    const uint16_t op = cdmp::game::build_4090::kOpAttackByCollisionReq, len = sizeof b;
     std::memcpy(pkt.data(), &op, 2);
     std::memcpy(pkt.data() + 3, &len, 2);
     std::memcpy(pkt.data() + 5, b, sizeof b);

@@ -45,7 +45,7 @@ std::mutex g_enemy_delivery_mutex;
 std::map<uint32_t, EnemyDelivery> g_enemy_delivery;
 
 void note_enemy_delivery(uint32_t key, bool move, const uint8_t* payload, size_t size) {
-    const size_t ts_at = move ? cdmp::game::build_4014::kMoveTs : cdmp::game::build_4014::kActionTs + 1;
+    const size_t ts_at = move ? cdmp::game::build_4090::kMoveTs : cdmp::game::build_4090::kActionTs + 1;
     if (ts_at + 8 > size) return;
     uint64_t ts;
     std::memcpy(&ts, payload + ts_at, 8);
@@ -68,7 +68,7 @@ void note_enemy_delivery(uint32_t key, bool move, const uint8_t* payload, size_t
 
 namespace cdmp::net {
 namespace {
-namespace off = game::build_4014;
+namespace off = game::build_4090;
 
 enum class Dir : uint8_t { ClientToServer = 1, ServerToClient = 2 };
 

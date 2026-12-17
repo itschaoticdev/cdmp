@@ -20,7 +20,7 @@
 namespace cdmp::net {
 namespace {
 std::atomic<bool> g_marks_hidden{false};
-namespace off = game::build_4014;
+namespace off = game::build_4090;
 
 constexpr uint32_t kPuppetPlayer = 0xA010F001;
 

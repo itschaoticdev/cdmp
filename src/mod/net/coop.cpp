@@ -61,7 +61,7 @@ bool relay_is_reliable(const proto::GameEvent& ev) {
     if (ev.payload.size() < 2) return false;
     uint16_t op = 0;
     std::memcpy(&op, ev.payload.data(), 2);
-    for (const auto& r : game::build_4014::kRelayedAcks) {
+    for (const auto& r : game::build_4090::kRelayedAcks) {
         if (r.op == op) return r.reliable;
     }
     return false;
@@ -1139,7 +1139,7 @@ void CoopLink::on_revive(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
             if (!own) return;
             // ReviveReq{player, type 0, 1, 0, 0}: the game's own "Instant Revive".
             std::vector<uint8_t> p(5 + 8, 0);
-            const uint16_t op = game::build_4014::kOpReviveReq, len = 8;
+            const uint16_t op = game::build_4090::kOpReviveReq, len = 8;
             std::memcpy(p.data(), &op, 2);
             std::memcpy(p.data() + 3, &len, 2);
             std::memcpy(p.data() + 5, &own, 4);

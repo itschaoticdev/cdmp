@@ -349,7 +349,7 @@ public:
     explicit LocalSource(bool in_game) : in_game_(in_game) {
         if (!in_game_) return;
         if (reader_.init()) {
-            log::info("Game reader enabled (build 1.0.0.4014 offsets)");
+            log::info("Game reader enabled (build 1.0.0.4090 offsets)");
         } else {
             log::warn("Game reader DISABLED: {}. Only networking will run.",
                       reader_.last_failure());
@@ -906,7 +906,7 @@ void minimap_cycle_loop() {
         if (down && !was_down) {
             const bool back = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
             int at = net::puppet_minimap_offset();
-            if (at < 0xEA || at > 0x16C) at = game::build_4014::kMinimapIconPlayerArrow;
+            if (at < 0xEA || at > 0x16C) at = game::build_4090::kMinimapIconPlayerArrow;
             else at += back ? -2 : 2;
             if (at > 0x16C) at = 0xEA;
             if (at < 0xEA) at = 0x16C;
@@ -960,7 +960,7 @@ void combat_test_loop() {
                 std::memcpy(b.data(), &npc->key, 4);
                 std::memcpy(b.data() + 4, &hp_stat, 4);
                 std::memcpy(b.data() + 8, &delta, 8);
-                const bool ok = net::sniffer_inject_c2s(packet(cdmp::game::build_4014::kOpVaryStatByAccInputReq, b));
+                const bool ok = net::sniffer_inject_c2s(packet(cdmp::game::build_4090::kOpVaryStatByAccInputReq, b));
                 log::info("Combat test T2: VaryStatByAccInputReq(0x{:08X} at {:.1f} m, HP, -5) {}",
                           npc->key, npc->distance, ok ? "queued" : "NOT queued");
             } else {
@@ -978,7 +978,7 @@ void combat_test_loop() {
                 std::memcpy(b.data() + 12, pos, 12);
                 std::memcpy(b.data() + 24, dir, 12);
                 std::memcpy(b.data() + 36, &hash, 4);
-                const bool ok = net::sniffer_inject_c2s(packet(cdmp::game::build_4014::kOpAttackByCollisionReq, b));
+                const bool ok = net::sniffer_inject_c2s(packet(cdmp::game::build_4090::kOpAttackByCollisionReq, b));
                 log::info("Combat test T3: AttackByCollisionReq(0x{:08X} at {:.1f} m, hash 0x{:08X}) {}",
                           npc->key, npc->distance, hash, ok ? "queued" : "NOT queued");
             }
@@ -1084,7 +1084,7 @@ void write_text_file(const std::wstring& path, const std::string& text) {
 bool file_exists(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
 // 0.5.107 (Codfish 12-13): the early-crash rule below turned the overlay off on his PC after two crashes that were
-// the game's own code (exe+0xA01F91, the horse-join copy), nothing to do with the overlay. When the game's crash
+// the game's own code (exe+0xA02681, the horse-join copy), nothing to do with the overlay. When the game's crash
 // handler speaks ("[Crash]", seen by the game-error sink) and our last Fault line was in the exe within 3 s, that
 // crash is noted in cdmp_crash_in_game_code.txt; the next start reads it (g_prev_crash_in_game) and that run is not
 // counted against the overlay. A Streamline crash faults in a DLL (or not where we catch it): still counted.
@@ -1305,7 +1305,7 @@ DWORD WINAPI late_init(LPVOID param) {
     if (init->in_game) {
         log::info("Late init: waiting for the game to finish starting up");
         const auto world_slot = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) +
-                                game::build_4014::kWorldSystemSlot;
+                                game::build_4090::kWorldSystemSlot;
         // WorldSystem exists from the title screen on, i.e. after the game
         // created its device and swap chain and started presenting.
         while (!stop_requested(500)) {
@@ -1515,7 +1515,7 @@ DWORD WINAPI worker(LPVOID) {
                 cs.version = ls.version;
                 cs.name = cfg.player_name;
                 cs.role = cfg.net_role_host ? "host" : "guest";
-                cs.build = std::format("{:08X}", game::build_4014::kPeTimestamp);
+                cs.build = std::format("{:08X}", game::build_4090::kPeTimestamp);
                 cs.ask = cfg.sniffer_enabled;
                 capture_upload::start(cs);
             }
