@@ -34,7 +34,19 @@ constexpr Site kRestore = {0x9D0E80, {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x20, 
 constexpr Site kPending = {0x2691D90, {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x48, 0x89,
                                        0x74, 0x24, 0x20, 0x57}, "pending actions"};
 
-SafetyHookMid g_cc_hook, g_post_hook, g_restore_hook, g_pending_hook;
+// 0.5.124: inside the layer update 0x9CEC00 (rsi = the CC), the block that plays layer 0: it reads that layer's
+// current action at exe+0xBFD965 (0xBFD920, [r8+0x10]+0x115) and its playing one at 0x9CF0B8 ([r14]+0x28), both
+// unchecked. A copy loaded with no action crashed there (MoustiKas x4 horse copy, Friend 12-17 16:59:54 enemy
+// copy 0xB01F0001: RESTORE with no action, then PENDING -> exe+0xBFD965 reading 0x115). For our copies with an
+// empty layer 0 the block is skipped: on to 0x9CF253, the function's own ending (the game ignores its result).
+constexpr Site kLayerBlock = {0x9CF08C, {0x4C, 0x8B, 0xAE, 0x88, 0x00, 0x00, 0x00, 0x4D, 0x8D, 0x75, 0x18, 0x4C,
+                                         0x89, 0x74, 0x24, 0x20}, "layer 0 block"};
+constexpr uintptr_t kLayerBlockEnd = 0x9CF253;
+constexpr uint8_t kLayerBlockEndHead[9] = {0x44, 0x0F, 0xB6, 0x45, 0x6F, 0x41, 0x0F, 0xB6, 0xD7};
+
+SafetyHookMid g_cc_hook, g_post_hook, g_restore_hook, g_pending_hook, g_block_hook;
+uintptr_t g_block_end = 0;
+std::atomic<uint64_t> g_skipped_block{0};
 uint8_t* g_ret = nullptr;
 bool g_contain = false;
 std::atomic<uint32_t> g_watch_real{0};
@@ -236,6 +248,22 @@ void on_pending(safetyhook::Context& ctx) {
     if (s.pending) log_state("PENDING(0x2691D90)", s);
 }
 
+// At kLayerBlock: rsi = the CC. Our copy whose layer 0 has no current or no playing action skips the block.
+void on_layer_block(safetyhook::Context& ctx) {
+    uint32_t key = 0;
+    if (!read_key(ctx.rsi, key) || !is_copy(key)) return;
+    bool empty = false;
+    __try {
+        const auto l0 = *reinterpret_cast<const uintptr_t*>(ctx.rsi + 0x88);
+        empty = !l0 || !*reinterpret_cast<const uintptr_t*>(l0 + 0x10) || !*reinterpret_cast<const uintptr_t*>(l0 + 0x18);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+    if (!empty) return;
+    g_skipped_block.fetch_add(1, std::memory_order_relaxed);
+    ctx.rip = g_block_end;
+}
+
 bool hook(const Site& site, SafetyHookMid& out, safetyhook::MidHookFn fn) {
     const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     // 0.5.66: another mod's jump at the head no longer turns horse and enemy copies off (Alice 12-09, ASCC
@@ -280,7 +308,20 @@ bool horse_diag_install(bool contain) {
         return false;
     }
     g_contain = contain && hook(kCcPost, g_post_hook, on_cc_post);
-    log::info("HorseDiag: installed (containment {})", g_contain ? "on" : "off");
+    bool block = false;
+    if (g_contain) {
+        const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        uint8_t end[sizeof kLayerBlockEndHead] = {};
+        if (game::safe_read(base + kLayerBlockEnd, end, sizeof end) &&
+            std::memcmp(end, kLayerBlockEndHead, sizeof end) == 0) {
+            g_block_end = base + kLayerBlockEnd;
+            block = hook(kLayerBlock, g_block_hook, on_layer_block);
+        } else {
+            log::warn("HorseDiag: layer 0 block end (exe+0x{:X}) not recognised", kLayerBlockEnd);
+        }
+    }
+    log::info("HorseDiag: installed (containment {}, layer 0 block guard {})", g_contain ? "on" : "off",
+              block ? "on" : "off");
     return true;
 }
 
@@ -317,13 +358,16 @@ void horse_diag_watch(uint32_t key) {
 }
 
 void horse_diag_tick() {
-    static uint64_t logged = 0, logged_post = 0, last = 0;
+    static uint64_t logged = 0, logged_post = 0, logged_block = 0, last = 0;
     const uint64_t a = g_skipped.load(std::memory_order_relaxed), b = g_skipped_post.load(std::memory_order_relaxed);
+    const uint64_t c = g_skipped_block.load(std::memory_order_relaxed);
     const uint64_t t = now_ms();
-    if ((a != logged || b != logged_post) && t - last >= 2000) {
-        log::info("HorseDiag: copy's update skipped {} times (post-update {}) while it has no action", a, b);
+    if ((a != logged || b != logged_post || c != logged_block) && t - last >= 2000) {
+        log::info("HorseDiag: copy's update skipped {} times (post-update {}, layer 0 block {}) while it has no "
+                  "action", a, b, c);
         logged = a;
         logged_post = b;
+        logged_block = c;
         last = t;
     }
 }
