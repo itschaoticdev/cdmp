@@ -4,6 +4,7 @@
 #include <winhttp.h>
 
 #include <chrono>
+#include <cstring>
 #include <ctime>
 #include <mutex>
 #include <optional>
@@ -102,25 +103,6 @@ bool write_file(const std::wstring& path, const std::string& data) {
     return ok;
 }
 
-// FileVersion a.b.c of a PE file's version resource (cmake/cdmp_version.rc.in).
-std::optional<update::Version> file_version(const std::wstring& path) {
-    DWORD ignored = 0;
-    const DWORD n = GetFileVersionInfoSizeW(path.c_str(), &ignored);
-    if (!n) return std::nullopt;
-    std::vector<uint8_t> data(n);
-    VS_FIXEDFILEINFO* info = nullptr;
-    UINT len = 0;
-    if (!GetFileVersionInfoW(path.c_str(), 0, n, data.data()) ||
-        !VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&info), &len) || !info || len < sizeof *info) {
-        return std::nullopt;
-    }
-    update::Version v;
-    v.major = HIWORD(info->dwFileVersionMS);
-    v.minor = LOWORD(info->dwFileVersionMS);
-    v.patch = HIWORD(info->dwFileVersionLS);
-    return v;
-}
-
 uint32_t game_pe_timestamp() {
     __try {
         const auto base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
@@ -165,6 +147,27 @@ bool read_file(const std::wstring& path, std::string& out) {
     CloseHandle(h);
     if (!ok) out.clear();
     return ok;
+}
+
+// The FileVersion in a file's bytes (VS_FIXEDFILEINFO, as the launcher reads it). Not GetFileVersionInfo: for
+// "cdmp.asi" that can answer with the module of that name already loaded (the old mod), not the file on disk.
+std::optional<update::Version> version_in(const std::string& data) {
+    static const char kSig[4] = {'\xBD', '\x04', '\xEF', '\xFE'};
+    const size_t at = data.rfind(std::string_view(kSig, 4));
+    if (at == std::string::npos || at + 16 > data.size()) return std::nullopt;
+    uint32_t ms = 0, ls = 0;
+    std::memcpy(&ms, data.data() + at + 8, 4);
+    std::memcpy(&ls, data.data() + at + 12, 4);
+    update::Version v;
+    v.major = ms >> 16;
+    v.minor = ms & 0xFFFF;
+    v.patch = ls >> 16;
+    return v;
+}
+
+std::optional<update::Version> version_of_file(const std::wstring& path) {
+    std::string data;
+    return read_file(path, data) ? version_in(data) : std::nullopt;
 }
 
 // Downloads a listed file and checks its size and SHA-256 against the signed list.
@@ -224,14 +227,9 @@ void update_mod(const update::Manifest& m, uint32_t pe, const update::Version& c
         return;
     }
     const std::wstring asi = g_settings.asi_path;
-    if (!write_file(asi + L".new", file)) {
-        log::warn("Update: could not write {} (error {}); not installed", narrow(asi + L".new"), GetLastError());
-        return;
-    }
     // The file must say it is the version the list promised: a mislabelled
     // one would be downloaded again at every start (as the launcher checks).
-    const auto fv = file_version(asi + L".new");
-    DeleteFileW((asi + L".new").c_str());
+    const auto fv = version_in(file);
     if (!fv || !(*fv == e->version)) {
         log::warn("Update: the downloaded file is version {}, not {} as listed; not installed",
                   fv ? update::to_string(*fv) : std::string("unknown"), update::to_string(e->version));
@@ -250,6 +248,7 @@ void update_mod(const update::Manifest& m, uint32_t pe, const update::Version& c
 }
 
 bool g_switch_refused_logged = false;
+bool g_loader_done = false;
 
 // 12-17, old layout (cdmp.asi is the mod): once the list has a signed loader, the mod moves to cdmp-core.dll
 // and the loader becomes cdmp.asi, from the next start. Only a mod file carrying our signature moves (the
@@ -269,7 +268,7 @@ void switch_to_loader(const update::Manifest& m) {
     const std::string what = "signed loader " + update::to_string(m.loader->version);
     std::string loader;
     if (!download(m.loader->url, m.loader->size, m.loader->sha256, what, loader)) return;
-    const auto mod_version = file_version(asi);
+    const auto mod_version = version_in(mod);
     // The mod first (nothing loads cdmp-core.dll yet), then the loader over cdmp.asi.
     if (!put_file(core, mod, false, "cdmp-core.dll")) return;
     if (!put_file(asi, loader, !g_installed, "cdmp.asi")) {
@@ -279,17 +278,18 @@ void switch_to_loader(const update::Manifest& m) {
     log::info("Update: switched to the signed loader: from the next start cdmp.asi is the {} (code-signed) and "
               "the mod is cdmp-core.dll ({}), which the loader checks before it runs",
               what, mod_version ? update::to_string(*mod_version) : std::string("?"));
-    // From here on, updates go to cdmp-core.dll, which nothing has loaded: replaced in place.
+    // From here on, updates go to cdmp-core.dll, which nothing has loaded: replaced in place. The loader just
+    // came from the list: no loader update this session (cdmp.asi.old is the loaded mod, it cannot move aside).
     g_settings.asi_path = core;
+    g_loader_done = true;
     if (mod_version) g_installed = mod_version;
 }
 
 // New layout: a newer signed loader on the list replaces cdmp.asi (loaded: renamed aside), from the next start.
-bool g_loader_done = false;
 void update_loader(const update::Manifest& m) {
     if (!core_mode() || !m.loader || g_loader_done) return;
     const std::wstring loader_path = dir_of_path(g_settings.asi_path) + L"cdmp.asi";
-    const auto have = file_version(loader_path);
+    const auto have = version_of_file(loader_path);
     if (have && !(*have < m.loader->version)) return;
     const std::string what = "signed loader " + update::to_string(m.loader->version);
     std::string loader;
