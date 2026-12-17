@@ -1,25 +1,24 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <OutputType>WinExe</OutputType>
+    <OutputType>Library</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AssemblyName>CDMP-Launcher</AssemblyName>
+    <AssemblyName>CdmpLauncherApp</AssemblyName>
     <RootNamespace>Cdmp.Launcher</RootNamespace>
     <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
-    <Version>0.6.16</Version>
+    <Version>0.7.0</Version>
     <Company>BreakNeck LLC</Company>
     <Product>Crimson Desert Multiplayer Launcher</Product>
     <Description>Unofficial co-op mod launcher for Crimson Desert</Description>
     <Copyright>Copyright (C) 2026 BreakNeck LLC; original work (C) 2026 ByJunter. GPL-3.0. Not affiliated with Pearl Abyss.</Copyright>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
-    <!-- one exe for players: no .NET install needed -->
+    <!-- 12-17: the launcher's code as a library. Players run launcher.shell (CDMP-Launcher.exe, signed once),
+         which carries this dll and runs newer copies from the signed update list ("app" line). -->
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <PublishSingleFile>true</PublishSingleFile>
-    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <SelfContained>false</SelfContained>
   </PropertyGroup>
 
   <ItemGroup>

@@ -2,6 +2,7 @@
 
     py -3.12 -I publish_update.py --asi PATH --mod-version 0.4.6 --game-pe 6B07E5E9
     py -3.12 -I publish_update.py --launcher PATH --launcher-version 0.6.4
+    py -3.12 -I publish_update.py --app PATH\CdmpLauncherApp.dll --app-version 0.7.1 [--min-shell 1]
     py -3.12 -I publish_update.py --remove-mod 6B07E5E9          (drop that game build's line)
     py -3.12 -I publish_update.py --resign                       (sign the manifest as it is)
     py -3.12 -I publish_update.py --notice warn "Game patch out: co-op is off until the mod catches up."
@@ -14,6 +15,8 @@ Manifest (https://cdmp.breakneckhosting.com/update/manifest.txt, ASCII, LF):
     cdmp-update 1
     mod <a.b.c> <game PE timestamp, 8 uppercase hex> <sha256> <size> <https url>   (one per game build)
     launcher <a.b.c> <sha256> <size> <https url>
+    app <a.b.c> <min shell api> <sha256> <size> <https url>   (12-17: launcher CODE update - CdmpLauncherApp.dll
+                                                              run by the signed shell exe; no new exe, no code-signing)
     notice <info|warn> <text to the end of the line>                (at most one: the launcher's banner)
     status <game PE timestamp> <ok|off> <text to the end of the line>   (one per game build; off = co-op
                                                                      known broken there, Start asks first)
@@ -53,7 +56,7 @@ def text_ok(t):
 
 
 def empty_manifest():
-    return {"mods": {}, "launcher": None, "notice": None, "status": {}}
+    return {"mods": {}, "launcher": None, "app": None, "notice": None, "status": {}}
 
 
 def parse_manifest(text):
@@ -77,6 +80,11 @@ def parse_manifest(text):
                     or not f[4].startswith("https://"):
                 raise ValueError("bad launcher line: " + line)
             out["launcher"] = (f[1], f[2], int(f[3]), f[4])
+        elif f[0] == "app":
+            if len(f) != 6 or not VERSION.match(f[1]) or not f[2].isdigit() or int(f[2]) < 1 or not SHA.match(f[3]) \
+                    or not f[4].isdigit() or not f[5].startswith("https://"):
+                raise ValueError("bad app line: " + line)
+            out["app"] = (f[1], int(f[2]), f[3], int(f[4]), f[5])
         elif f[0] == "notice":
             p = line.split(" ", 2)
             if len(p) != 3 or p[1] not in LEVELS or not p[2] or not text_ok(p[2]):
@@ -100,6 +108,8 @@ def build_manifest(m):
     if m["launcher"]:
         ver, sha, size, url = m["launcher"]
         lines.append("launcher {} {} {} {}".format(ver, sha, size, url))
+    if m.get("app"):
+        lines.append("app {} {} {} {} {}".format(*m["app"]))
     if m.get("notice"):
         lines.append("notice {} {}".format(*m["notice"]))
     for pe in sorted(m.get("status", {})):
@@ -181,6 +191,10 @@ def main(argv=None):
     ap.add_argument("--launcher-version")
     ap.add_argument("--remove-mod", action="append", default=[])
     ap.add_argument("--remove-launcher", action="store_true")
+    ap.add_argument("--app", help="CdmpLauncherApp.dll: launcher code for the signed shell exe")
+    ap.add_argument("--app-version")
+    ap.add_argument("--min-shell", type=int, default=1, help="AppPacks.ShellApi the app needs (default 1)")
+    ap.add_argument("--remove-app", action="store_true")
     ap.add_argument("--resign", action="store_true")
     ap.add_argument("--notice", nargs=2, metavar=("LEVEL", "TEXT"), help="info|warn and the banner text")
     ap.add_argument("--clear-notice", action="store_true")
@@ -192,7 +206,7 @@ def main(argv=None):
     ap.add_argument("--key", default=KEY)
     ap.add_argument("--no-fetch", action="store_true", help="skip the check through the public site")
     a = ap.parse_args(argv)
-    if not (a.asi or a.launcher or a.remove_mod or a.remove_launcher or a.resign or a.notice or a.clear_notice
+    if not (a.asi or a.launcher or a.app or a.remove_app or a.remove_mod or a.remove_launcher or a.resign or a.notice or a.clear_notice
             or a.status or a.clear_status):
         ap.error("nothing to do")
     if a.notice and a.clear_notice:
@@ -227,6 +241,21 @@ def main(argv=None):
             ap.error("--launcher needs --launcher-version a.b.c")
         sha, size, url = add_file(a.launcher, "CDMP-Launcher-{}.exe".format(a.launcher_version), a.www, a.dry_run)
         m["launcher"] = (a.launcher_version, sha, size, url)
+    if a.app:
+        if not (a.app_version and VERSION.match(a.app_version)) or a.min_shell < 1:
+            ap.error("--app needs --app-version a.b.c (and --min-shell >= 1)")
+        import pefile
+        fv = pefile.PE(a.app, fast_load=True)
+        fv.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_RESOURCE"]])
+        got = next((v.decode() for fi in getattr(fv, "FileInfo", []) for e in fi for st in getattr(e, "StringTable", [])
+                    for k, v in st.entries.items() if k == b"FileVersion"), "")
+        fv.close()
+        if ".".join(got.split(".")[:3]) != a.app_version:
+            ap.error("--app: the dll says it is {!r}, not {}".format(got, a.app_version))
+        sha, size, url = add_file(a.app, "CdmpLauncherApp-{}.dll".format(a.app_version), a.www, a.dry_run)
+        m["app"] = (a.app_version, a.min_shell, sha, size, url)
+    if a.remove_app:
+        m["app"] = None
     for pe in a.remove_mod:
         m["mods"].pop(pe.upper().replace("0X", ""), None)
     if a.remove_launcher:

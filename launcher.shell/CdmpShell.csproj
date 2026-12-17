@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 12-17: the signed exe players run (CDMP-Launcher.exe). It never has to change: it carries the
+       launcher's code (launcher/ = CdmpLauncherApp.dll) and runs a newer copy only when the signed update
+       list vouches for it (launcher/AppPacks.cs, compiled in here too). New signed exe only when THIS project
+       changes, or AppPacks.ShellApi has to go up. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>CDMP-Launcher</AssemblyName>
+    <RootNamespace>Cdmp.Shell</RootNamespace>
+    <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+    <Version>0.7.0</Version>
+    <Company>BreakNeck LLC</Company>
+    <Product>Crimson Desert Multiplayer Launcher</Product>
+    <Description>Unofficial co-op mod launcher for Crimson Desert</Description>
+    <Copyright>Copyright (C) 2026 BreakNeck LLC; original work (C) 2026 ByJunter. GPL-3.0. Not affiliated with Pearl Abyss.</Copyright>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>true</SelfContained>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\launcher\AppPacks.cs" Link="AppPacks.cs" />
+    <Compile Include="..\launcher\UpdateKey.cs" Link="UpdateKey.cs" />
+    <ProjectReference Include="..\launcher\CdmpLauncher.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <EmbeddedResource Include="..\launcher\bin\$(Configuration)\net10.0-windows\win-x64\CdmpLauncherApp.dll" LogicalName="app.dll" />
+  </ItemGroup>
+
+</Project>

@@ -263,6 +263,7 @@ public sealed class MainForm : Form
             if (_autoUpdate.Checked) await CheckUpdatesAsync();
             else UpdateNote("Automatic updates are off.");
         };
+        Shown += (_, _) => AppPacks.MarkGood(AppPacks.Dir(), ShellInfo.RunningPack);   // 12-17: this code starts fine
         Shown += async (_, _) => await CheckUpdatesAsync();
         Shown += async (_, _) => await MeasurePingAsync();
 
@@ -722,7 +723,9 @@ public sealed class MainForm : Form
             if (!_s.AutoUpdate) { UpdateNote("Automatic updates are off."); return; }
             if (m == null) { UpdateNote("Couldn't check for updates right now."); return; }
             var notes = new List<string>();
-            if (m.Launcher is { } l && l.Version > Updater.OwnVersion())
+            // 12-17: under the shell the exe's version is the shell's (the code may be a newer app pack)
+            var exeVersion = ShellInfo.ShellVersion ?? Updater.OwnVersion();
+            if (m.Launcher is { } l && l.Version > exeVersion)
             {
                 if (exe == null) notes.Add($"Launcher {l.Version} is out (this copy can't update itself).");
                 else
@@ -743,6 +746,20 @@ public sealed class MainForm : Form
                     }
                     catch (Exception e) { notes.Add($"Launcher update failed ({e.Message}); keeping this one."); }
                 }
+            }
+            // 12-17: launcher code updates without a new exe: the "app" line's dll, kept with the signed list
+            if (ShellInfo.ShellVersion != null && m.App is { } app && app.Version > Updater.OwnVersion()
+                && app.MinShell <= ShellInfo.ShellApi && AppPacks.Load(AppPacks.Dir()) is var ps
+                && ps.Current != app.Version.ToString(3) && !ps.Bad.Contains(app.Version.ToString(3)))
+            {
+                try
+                {
+                    UpdateNote($"Downloading launcher update {app.Version}...");
+                    var data = await Updater.DownloadAsync(new UpdateEntry(app.Version, app.Sha256, app.Size, app.Url), launcher: true);
+                    AppPacks.Install(AppPacks.Dir(), data, m.Raw, m.Sig, UpdateKey.PublicKey);
+                    notes.Add($"Launcher update {app.Version} downloaded; it's used the next time you open the launcher.");
+                }
+                catch (Exception e) { notes.Add($"Launcher update failed ({e.Message})."); }
             }
             // 0.6.9 (laurence 12-09: 0.5.53 auto-installed, next start 0.5.52 again): Remove + Install, or Start after
             // Remove, put the mod this launcher carries back over the newer one the mod had updated itself to. Keep the

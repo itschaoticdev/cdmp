@@ -687,6 +687,47 @@ Check(MainForm.SaveBackupFolder().EndsWith(@"\Pearl Abyss\CD\save_cdmp_backups")
     finally { try { Directory.Delete(mb, true); } catch (IOException) { } }
 }
 
+// 12-17 app packs (AppPacks.cs): launcher code updates without a new signed exe.
+{
+    using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+    var kp = key.ExportParameters(false); var pub = kp.Q.X!.Concat(kp.Q.Y!).ToArray();
+    using var other = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+    string SignM(byte[] d, System.Security.Cryptography.ECDsa k) => Convert.ToBase64String(k.SignData(d, System.Security.Cryptography.HashAlgorithmName.SHA256,
+        System.Security.Cryptography.DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+    byte[] ManifestFor(byte[] dll, string v, int minShell) => System.Text.Encoding.ASCII.GetBytes(
+        $"cdmp-update 1\nlauncher 0.7.0 {new string('a', 64)} 10 https://x/l.exe\napp {v} {minShell} {Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(dll))} {dll.Length} https://x/app-{v}.dll\n");
+    var dllA = System.Text.Encoding.ASCII.GetBytes("pretend app 0.7.1");
+    var manA = ManifestFor(dllA, "0.7.1", 1); var sigA = SignM(manA, key);
+    var pdir = Path.Combine(Path.GetTempPath(), "cdmp_packs_" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        Check(AppPacks.ParseLine("app 0.7.1 1 " + new string('b', 64) + " 5 https://x/a.dll") is { MinShell: 1 }, "app line parses");
+        Check(AppPacks.ParseLine("app 0.7.1 1 " + new string('b', 64) + " 5 http://x/a.dll") == null, "app line: https only");
+        Check(UpdateManifest.Parse(manA)?.App?.Version == new Version(0, 7, 1), "manifest carries the app line");
+        Check(UpdateManifest.Parse(System.Text.Encoding.ASCII.GetBytes("cdmp-update 1\napp junk\n")) is { App: null }, "malformed app line skipped, list still read");
+        Check(AppPacks.Check(dllA, manA, sigA, pub) != null, "pack vouched for by the signed list");
+        Check(AppPacks.Check(dllA, manA, SignM(manA, other), pub) == null, "list signed by another key: refused");
+        var bent = (byte[])dllA.Clone(); bent[0] ^= 1;
+        Check(AppPacks.Check(bent, manA, sigA, pub) == null, "pack changed after download: refused");
+        var manNew = ManifestFor(dllA, "0.7.1", 2);
+        Check(AppPacks.Check(dllA, manNew, SignM(manNew, key), pub, shellApi: 1) == null, "pack needing a newer shell: refused");
+
+        AppPacks.Install(pdir, dllA, manA, sigA, pub);
+        Check(AppPacks.Choose(pdir, new Version(0, 7, 0), pub) is { } c1 && c1.Version == new Version(0, 7, 1), "installed pack chosen over older built-in");
+        AppPacks.MarkGood(pdir, "0.7.1");
+        Check(AppPacks.Load(pdir).Trial == 0, "window up: trial cleared");
+        Check(AppPacks.Choose(pdir, new Version(0, 7, 1), pub) == null, "built-in as new as the pack: built-in runs");
+        File.WriteAllBytes(Path.Combine(pdir, "app-0.7.1.dll"), bent);
+        Check(AppPacks.Choose(pdir, new Version(0, 7, 0), pub) == null, "pack swapped on disk: never run");
+        File.WriteAllBytes(Path.Combine(pdir, "app-0.7.1.dll"), dllA);
+        Check(AppPacks.Choose(pdir, new Version(0, 7, 0), pub) != null, "start 1 without a window");
+        Check(AppPacks.Choose(pdir, new Version(0, 7, 0), pub) != null, "start 2 without a window");
+        Check(AppPacks.Choose(pdir, new Version(0, 7, 0), pub) == null && AppPacks.Load(pdir).Bad.Contains("0.7.1"), "after 2 failed starts the pack is dropped");
+        Check(ShellInfo.ShellVersion == null && ShellInfo.RunningPack == null, "no shell info outside the shell");
+    }
+    finally { try { Directory.Delete(pdir, true); } catch (IOException) { } }
+}
+
 Console.WriteLine(failures == 0 ? "All launcher tests passed" : $"{failures} failed");
 return failures == 0 ? 0 : 1;
 

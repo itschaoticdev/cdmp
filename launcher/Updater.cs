@@ -34,6 +34,11 @@ internal sealed class UpdateManifest
     public UpdateEntry? Launcher { get; private set; }
     public UpdateNotice? Notice { get; private set; }
     public Dictionary<uint, BuildStatus> Statuses { get; } = new();
+    /// <summary>12-17: a newer launcher code pack (AppPacks.cs); null if none or malformed (skipped, never fatal).</summary>
+    public AppLine? App { get; private set; }
+    /// <summary>The exact signed bytes + signature: a downloaded app pack is kept with them (the shell re-checks it).</summary>
+    public byte[] Raw { get; set; } = Array.Empty<byte>();
+    public string Sig { get; set; } = "";
 
     public static UpdateManifest? Parse(byte[] data)
     {
@@ -41,6 +46,7 @@ internal sealed class UpdateManifest
         var lines = Encoding.ASCII.GetString(data).Split('\n');
         if (lines.Length == 0 || lines[0] != Header) return null;
         var m = new UpdateManifest();
+        m.App = AppPacks.ParseLine(Encoding.ASCII.GetString(data));
         foreach (var line in lines.Skip(1))
         {
             if (line.Length == 0) continue;
@@ -155,7 +161,9 @@ internal static class Updater
             var data = await GetAsync($"{ManifestUrl}?t={t}", MaxManifest, ct);
             var sig = Encoding.ASCII.GetString(await GetAsync($"{ManifestUrl}.sig?t={t}", 1024, ct));
             if (!Verify(data, sig, UpdateKey.PublicKey)) return null;
-            return UpdateManifest.Parse(data);
+            var m = UpdateManifest.Parse(data);
+            if (m != null) { m.Raw = data; m.Sig = sig.Trim(); }
+            return m;
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException or InvalidDataException)
         {
