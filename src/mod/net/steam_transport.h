@@ -60,6 +60,8 @@ private:
     uint64_t peer_ = 0;
     uint32_t last_poll_ms_ = 0;
     uint32_t started_ms_ = 0;
+    uint32_t retry_at_ms_ = 0;  // != 0: Steam starts again at this time (after an exception)
+    int retries_ = 0;
     int last_session_state_ = -1;
     int last_relay_status_ = -999;
     std::string last_status_ = "-";  // ping, throughput, queue of the session

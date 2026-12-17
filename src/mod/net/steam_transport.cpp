@@ -79,6 +79,12 @@ constexpr int kResultOK = 1;
 constexpr uint32_t kAppId = 3321460;  // Crimson Desert
 constexpr uint32_t kPollEveryMs = 500;
 constexpr uint32_t kReadyTimeoutMs = 120000;
+// 12-17 shadowmaxxl: one exception in ReceiveMessagesOnChannel 0.35 s after
+// login switched Steam off for the whole session (his friend could not join).
+// The first exception now costs a 10 s pause and a fresh start (interfaces
+// fetched again); only a second one switches Steam off.
+constexpr uint32_t kRetryAfterMs = 10000;
+constexpr int kMaxRetries = 1;
 
 SteamNetworkingIdentity identity(uint64_t id) {
     SteamNetworkingIdentity i;
@@ -90,16 +96,51 @@ SteamNetworkingIdentity identity(uint64_t id) {
 }
 
 // Every call into Steam goes through one of these: a crash in there would be
-// reported to Pearl Abyss as a game crash, so the first exception disables
-// the transport instead. Templates with only trivially copyable arguments,
-// so __try is allowed.
+// reported to Pearl Abyss as a game crash, so an exception is caught here and
+// the transport stops (see fail(): one retry, then off). The filter keeps the
+// exception code and address for the log. Templates with only trivially
+// copyable arguments, so __try is allowed.
+struct LastException {
+    DWORD code = 0;
+    void* addr = nullptr;
+};
+thread_local LastException t_last;
+
+int note_exception(EXCEPTION_POINTERS* ep) {
+    t_last.code = ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionCode : 0;
+    t_last.addr = ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionAddress : nullptr;
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+// "code 0xC0000005 at steamnetworkingsockets.dll+0x1234"
+std::string describe_last_exception() {
+    std::string where = "?";
+    HMODULE mod = nullptr;
+    if (t_last.addr &&
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCWSTR>(t_last.addr), &mod) &&
+        mod) {
+        char path[MAX_PATH] = {};
+        const DWORD n = GetModuleFileNameA(mod, path, MAX_PATH);
+        const char* base = path;
+        for (DWORD i = 0; i < n; ++i) {
+            if (path[i] == '\\' || path[i] == '/') base = path + i + 1;
+        }
+        where = std::format("{}+0x{:X}", n ? base : "?",
+                            reinterpret_cast<uintptr_t>(t_last.addr) - reinterpret_cast<uintptr_t>(mod));
+    } else if (t_last.addr) {
+        where = std::format("0x{:X}", reinterpret_cast<uintptr_t>(t_last.addr));
+    }
+    return std::format("code 0x{:08X} at {}", static_cast<uint32_t>(t_last.code), where);
+}
+
 template <class R, class... P, class... A>
 bool call(R& out, R (*fn)(P...), A... args) {
     if (!fn) return false;
     __try {
         out = fn(args...);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (note_exception(GetExceptionInformation())) {
         return false;
     }
 }
@@ -109,7 +150,7 @@ bool call_void(void (*fn)(P...), A... args) {
     __try {
         fn(args...);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (note_exception(GetExceptionInformation())) {
         return false;
     }
 }
@@ -167,9 +208,18 @@ SteamTransport::~SteamTransport() {
 }
 
 void SteamTransport::fail(const char* what) {
-    if (!disabled_) log::error("Steam: exception in {}; Steam transport disabled", what);
-    disabled_ = true;
+    if (disabled_) return;
+    const std::string why = describe_last_exception();
     ready_ = false;
+    if (retries_ < kMaxRetries) {
+        ++retries_;
+        retry_at_ms_ = now_ms() + kRetryAfterMs;
+        inbox_.clear();
+        log::warn("Steam: exception in {} ({}); starting Steam again in {} s", what, why, kRetryAfterMs / 1000);
+        return;
+    }
+    log::error("Steam: exception in {} ({}) after a restart; Steam transport disabled", what, why);
+    disabled_ = true;
 }
 
 bool SteamTransport::resolve() {
@@ -257,6 +307,14 @@ void SteamTransport::poll(uint32_t now_ms) {
     last_poll_ms_ = now_ms;
     Api& a = *api_;
     if (!ready_) {
+        if (retry_at_ms_) {
+            if (static_cast<int32_t>(now_ms - retry_at_ms_) < 0) return;
+            retry_at_ms_ = 0;
+            started_ms_ = now_ms;  // the login timeout counts from the restart
+            last_session_state_ = -1;
+            last_relay_status_ = -999;
+            log::info("Steam: starting again after the exception");
+        }
         become_ready();
         if (!ready_ && !disabled_ && now_ms - started_ms_ > kReadyTimeoutMs) {
             log::error("Steam: not logged on after {} s (offline mode?); no co-op over Steam",
@@ -404,6 +462,7 @@ std::optional<size_t> SteamTransport::recv(PeerAddr& from, std::span<uint8_t> bu
 
 std::string SteamTransport::status() const {
     if (disabled_) return "steam: disabled (see earlier errors)";
+    if (retry_at_ms_) return "steam: starting again after an exception";
     if (!ready_) return "steam: waiting for the game's Steam login";
     return std::format("steam: id {} | sent {} recv {} send errors {} | session {} | relay {} | {}", own_id_,
                        sent_, received_, send_errors_, last_session_state_, last_relay_status_, last_status_);
