@@ -138,11 +138,16 @@ LONG CALLBACK on_exception(PEXCEPTION_POINTERS ep) {
         // into heap or data is still logged.
         // cmill 12-13 22:10:51 (0.5.108, D3D12Core.dll+0x3870 in the hook's page): the write had finished and the
         // page was executable again by the time this ran, so it is RW or back to any execute protection.
+        // MoustiKas 12-17 (3x, exe+0x3BB018, the sniffer hooking 0x3BB980 on the same page): PAGE_READWRITE asked
+        // for an image page reads back as PAGE_WRITECOPY until the first write, which this list missed. In an
+        // executable section of a module the protection no longer matters (an execute fault there means someone
+        // changed it); it is checked only for private memory.
         MEMORY_BASIC_INFORMATION mbi{};
         const DWORD prot = VirtualQuery(er.ExceptionAddress, &mbi, sizeof mbi) ? (mbi.Protect & 0xFF) : 0;
-        if (mbi.State == MEM_COMMIT &&
-            (prot == PAGE_READWRITE || prot == PAGE_EXECUTE || prot == PAGE_EXECUTE_READ ||
-             prot == PAGE_EXECUTE_READWRITE || prot == PAGE_EXECUTE_WRITECOPY)) {
+        const bool prot_ok = prot == PAGE_READWRITE || prot == PAGE_WRITECOPY || prot == PAGE_EXECUTE ||
+                             prot == PAGE_EXECUTE_READ || prot == PAGE_EXECUTE_READWRITE ||
+                             prot == PAGE_EXECUTE_WRITECOPY;
+        if (mbi.State == MEM_COMMIT && (prot_ok || mbi.Type == MEM_IMAGE)) {
             bool trap = false;
             if (mbi.Type == MEM_IMAGE) {
                 __try {
@@ -160,7 +165,7 @@ LONG CALLBACK on_exception(PEXCEPTION_POINTERS ep) {
                 } __except (EXCEPTION_EXECUTE_HANDLER) {
                     trap = false;
                 }
-            } else if (mbi.Type == MEM_PRIVATE) {
+            } else if (mbi.Type == MEM_PRIVATE && prot_ok) {
                 const uintptr_t d = at > g_exe.lo ? at - g_exe.lo : g_exe.lo - at;
                 trap = d < 0x80000000ull || at >= 0x7FF000000000ull;
             }
