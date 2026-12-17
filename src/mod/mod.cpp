@@ -1581,7 +1581,16 @@ DWORD WINAPI worker(LPVOID) {
                   cfg.coop_suppress_restore_state, cfg.coop_suppress_wait_fight_s, cfg.coop_suppress_node_events,
                   cfg.coop_suppress_lab, cfg.coop_suppress_lab_radius_m);
         if (in_game && cfg.coop_enabled) {
-            net::enemy_set_auto(cfg.coop_enemy_auto && !cfg.coop_suppress_lab);
+            // 0.5.124 (Friend 12-17, a guest with the host's cdmp.ini): over Steam or the relay the host takes
+            // enemies and the time of day only from the host, so a guest set to send them only made copies the
+            // host threw away (1000+ "only the other role sends" a session). A guest leaves both to the host.
+            const bool guest_strict = !cfg.net_role_host && (cfg.net_transport_steam || cfg.net_transport_relay);
+            if (guest_strict && (cfg.coop_enemy_auto || cfg.coop_time_sync == 1)) {
+                log::info("Config: you join as guest, so the host's settings here are not used:{}{}",
+                          cfg.coop_enemy_auto ? " enemy_auto=1 (the host sends the enemies)" : "",
+                          cfg.coop_time_sync == 1 ? " time sync 'send ours' (the host's time of day is taken)" : "");
+            }
+            net::enemy_set_auto(cfg.coop_enemy_auto && !cfg.coop_suppress_lab && !guest_strict);
             net::guest_hits_set_finish_arrow(cfg.coop_finish_arrow);
             net::guest_hits_set_hp_scale(cfg.coop_enemy_hp_scale);
             if (cfg.coop_no_menu_pause) net::menu_pause_install();
@@ -1589,7 +1598,9 @@ DWORD WINAPI worker(LPVOID) {
             net::loot_set_enabled(cfg.coop_guest_loot && !cfg.net_role_host);
             net::puppet_minimap_set_enemy_offset(cfg.coop_enemy_minimap_icon);
             net::puppet_want_rope_bend(cfg.dev_rope_bend);
-            net::time_sync_set_mode(static_cast<net::TimeSyncMode>(cfg.coop_time_sync));
+            net::time_sync_set_mode(guest_strict && cfg.coop_time_sync == 1
+                                        ? net::TimeSyncMode::Apply
+                                        : static_cast<net::TimeSyncMode>(cfg.coop_time_sync));
             net::time_sync_set_dev_key(cfg.dev_time_sync_key);
             // Phase 5: only the guest hides its own enemies (the host relays them).
             if (!cfg.net_role_host && cfg.coop_suppress != 0) {
