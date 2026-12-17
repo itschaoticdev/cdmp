@@ -142,14 +142,176 @@ std::optional<update::Version> g_installed;
 std::mutex g_installed_text_mutex;
 std::string g_installed_text;
 
+std::wstring dir_of_path(const std::wstring& p) { return p.substr(0, p.find_last_of(L"\\/") + 1); }
+
+std::wstring name_of_path(const std::wstring& p) { return p.substr(p.find_last_of(L"\\/") + 1); }
+
+// 12-17: we are cdmp-core.dll, loaded by the signed loader (cdmp.asi). Otherwise cdmp.asi is this mod itself
+// (installs from before 0.5.116), and the updater switches it to the loader layout.
+bool core_mode() { return _wcsicmp(name_of_path(g_settings.asi_path).c_str(), update::kCoreName) == 0; }
+
+bool read_file(const std::wstring& path, std::string& out) {
+    out.clear();
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    bool ok = GetFileSizeEx(h, &size) && size.QuadPart > 0 && size.QuadPart <= static_cast<LONGLONG>(update::kMaxModBytes);
+    if (ok) {
+        out.resize(static_cast<size_t>(size.QuadPart));
+        DWORD got = 0;
+        ok = ReadFile(h, out.data(), static_cast<DWORD>(out.size()), &got, nullptr) && got == out.size();
+    }
+    CloseHandle(h);
+    if (!ok) out.clear();
+    return ok;
+}
+
+// Downloads a listed file and checks its size and SHA-256 against the signed list.
+bool download(const std::string& url, uint64_t size, const std::string& sha, const std::string& what, std::string& file) {
+    int status = 0;
+    if (!http_get(path_of(url), static_cast<size_t>(size), file, status) || file.size() != size) {
+        log::warn("Update: download of {} failed (HTTP {}, {} of {} bytes); trying again later", what, status,
+                  file.size(), size);
+        return false;
+    }
+    if (update::sha256_hex(file.data(), file.size()) != sha) {
+        log::warn("Update: the downloaded {} does not match the update list (SHA-256); not installed", what);
+        return false;
+    }
+    return true;
+}
+
+// Puts `data` at `path`, which may be a loaded DLL (it is renamed to .old first; Windows allows that) or a
+// file downloaded earlier this session (`loaded` false: replaced in place).
+bool put_file(const std::wstring& path, const std::string& data, bool loaded, const std::string& what) {
+    const std::wstring tmp = path + L".new", old = path + L".old";
+    if (!write_file(tmp, data)) {
+        log::warn("Update: could not write {} (error {}); not installed", narrow(tmp), GetLastError());
+        return false;
+    }
+    if (loaded && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES &&
+        !MoveFileExW(path.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        log::warn("Update: could not move the current {} aside (error {}); not installed", what, GetLastError());
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        const DWORD err = GetLastError();
+        if (loaded) MoveFileExW(old.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);  // put ours back
+        DeleteFileW(tmp.c_str());
+        log::warn("Update: could not put the new {} in place (error {}); not installed", what, err);
+        return false;
+    }
+    return true;
+}
+
+// The mod update for this game build. Returns nothing: the caller keeps looking either way.
+void update_mod(const update::Manifest& m, uint32_t pe, const update::Version& current, bool first) {
+    const auto e = update::newer_mod(m, pe, current);
+    if (!e) {
+        if (first) log::info("Update: {} is the newest version for game build {:08X}", g_settings.version, pe);
+        return;
+    }
+    log::info("Update: version {} is out for this game build; downloading ({} KB)", update::to_string(e->version),
+              e->size / 1024);
+    std::string file;
+    if (!download(e->url, e->size, e->sha256, "mod " + update::to_string(e->version), file)) return;
+    // Under the signed loader only a file carrying our signature can run: never install one that would not.
+    if (core_mode() && !update::verify_core(update::kPublicKey, file)) {
+        log::warn("Update: {} carries no valid CDMP signature, so the loader would refuse it; not installed",
+                  update::to_string(e->version));
+        return;
+    }
+    const std::wstring asi = g_settings.asi_path;
+    if (!write_file(asi + L".new", file)) {
+        log::warn("Update: could not write {} (error {}); not installed", narrow(asi + L".new"), GetLastError());
+        return;
+    }
+    // The file must say it is the version the list promised: a mislabelled
+    // one would be downloaded again at every start (as the launcher checks).
+    const auto fv = file_version(asi + L".new");
+    DeleteFileW((asi + L".new").c_str());
+    if (!fv || !(*fv == e->version)) {
+        log::warn("Update: the downloaded file is version {}, not {} as listed; not installed",
+                  fv ? update::to_string(*fv) : std::string("unknown"), update::to_string(e->version));
+        return;
+    }
+    // Loaded = our own running file; after an install this session it is our (unloaded) download.
+    if (!put_file(asi, file, !g_installed, narrow(name_of_path(asi)))) return;
+    log::info("Update: version {} installed; it runs the next time you start the game "
+              "([update] auto=0 in cdmp.ini turns updates off)",
+              update::to_string(e->version));
+    render::hud_notice(render::NoticeSlot::Update,
+                       "CDMP " + update::to_string(e->version) + " is downloaded. Restart the game to use it.", false);
+    g_installed = e->version;
+    std::lock_guard lock(g_installed_text_mutex);
+    g_installed_text = update::to_string(e->version);
+}
+
+bool g_switch_refused_logged = false;
+
+// 12-17, old layout (cdmp.asi is the mod): once the list has a signed loader, the mod moves to cdmp-core.dll
+// and the loader becomes cdmp.asi, from the next start. Only a mod file carrying our signature moves (the
+// loader would refuse anything else): builds published before 0.5.116 wait for their next update.
+void switch_to_loader(const update::Manifest& m) {
+    if (core_mode() || !m.loader) return;
+    const std::wstring asi = g_settings.asi_path, dir = dir_of_path(asi), core = dir + update::kCoreName;
+    std::string mod;
+    if (!read_file(asi, mod) || !update::verify_core(update::kPublicKey, mod)) {
+        if (!g_switch_refused_logged) {
+            log::info("Update: the signed loader is out, but this cdmp.asi carries no CDMP signature yet; it switches "
+                      "with the next mod update");
+        }
+        g_switch_refused_logged = true;
+        return;
+    }
+    const std::string what = "signed loader " + update::to_string(m.loader->version);
+    std::string loader;
+    if (!download(m.loader->url, m.loader->size, m.loader->sha256, what, loader)) return;
+    const auto mod_version = file_version(asi);
+    // The mod first (nothing loads cdmp-core.dll yet), then the loader over cdmp.asi.
+    if (!put_file(core, mod, false, "cdmp-core.dll")) return;
+    if (!put_file(asi, loader, !g_installed, "cdmp.asi")) {
+        DeleteFileW(core.c_str());  // stay on the old layout, whole
+        return;
+    }
+    log::info("Update: switched to the signed loader: from the next start cdmp.asi is the {} (code-signed) and "
+              "the mod is cdmp-core.dll ({}), which the loader checks before it runs",
+              what, mod_version ? update::to_string(*mod_version) : std::string("?"));
+    // From here on, updates go to cdmp-core.dll, which nothing has loaded: replaced in place.
+    g_settings.asi_path = core;
+    if (mod_version) g_installed = mod_version;
+}
+
+// New layout: a newer signed loader on the list replaces cdmp.asi (loaded: renamed aside), from the next start.
+bool g_loader_done = false;
+void update_loader(const update::Manifest& m) {
+    if (!core_mode() || !m.loader || g_loader_done) return;
+    const std::wstring loader_path = dir_of_path(g_settings.asi_path) + L"cdmp.asi";
+    const auto have = file_version(loader_path);
+    if (have && !(*have < m.loader->version)) return;
+    const std::string what = "signed loader " + update::to_string(m.loader->version);
+    std::string loader;
+    if (!download(m.loader->url, m.loader->size, m.loader->sha256, what, loader)) return;
+    if (!put_file(loader_path, loader, true, "cdmp.asi")) return;
+    g_loader_done = true;
+    log::info("Update: {} installed as cdmp.asi; it runs the next time you start the game", what);
+}
+
 // true when checking again could not change anything this game session.
 bool run(bool first) {
-    const std::wstring asi = g_settings.asi_path, old_asi = asi + L".old", new_asi = asi + L".new";
-    // Last start's swap: the old file is no longer loaded by anyone.
-    if (first && GetFileAttributesW(old_asi.c_str()) != INVALID_FILE_ATTRIBUTES && DeleteFileW(old_asi.c_str())) {
-        log::info("Update: the previous version's file (cdmp.asi.old) removed");
+    const std::wstring asi = g_settings.asi_path;
+    // Last start's swaps: the old files are no longer loaded by anyone.
+    if (first) {
+        const std::wstring dir = dir_of_path(asi);
+        for (const std::wstring& old : {asi + L".old", dir + L"cdmp.asi.old", dir + update::kCoreName + L".old"}) {
+            if (GetFileAttributesW(old.c_str()) != INVALID_FILE_ATTRIBUTES && DeleteFileW(old.c_str())) {
+                log::info("Update: the previous version's file ({}) removed", narrow(name_of_path(old)));
+            }
+        }
     }
-    DeleteFileW(new_asi.c_str());
+    DeleteFileW((asi + L".new").c_str());
     const auto current = g_installed ? g_installed : update::parse_version(g_settings.version);
     const uint32_t pe = game_pe_timestamp();
     if (!current || !pe) {
@@ -188,65 +350,9 @@ bool run(bool first) {
                                (st->text.empty() ? std::string(".") : ": " + st->text),
                            true);
     }
-    const auto e = update::newer_mod(*m, pe, *current);
-    if (!e) {
-        if (first) log::info("Update: {} is the newest version for game build {:08X}", g_settings.version, pe);
-        return false;
-    }
-    log::info("Update: version {} is out for this game build; downloading ({} KB)", update::to_string(e->version),
-              e->size / 1024);
-    std::string file;
-    if (!http_get(path_of(e->url), static_cast<size_t>(e->size), file, status) || file.size() != e->size) {
-        log::warn("Update: download of {} failed (HTTP {}, {} of {} bytes); trying again next start",
-                  update::to_string(e->version), status, file.size(), e->size);
-        return false;
-    }
-    if (update::sha256_hex(file.data(), file.size()) != e->sha256) {
-        log::warn("Update: the downloaded file does not match the update list (SHA-256); not installed");
-        return false;
-    }
-    if (!write_file(new_asi, file)) {
-        log::warn("Update: could not write {} (error {}); not installed", narrow(new_asi), GetLastError());
-        return false;
-    }
-    // The file must say it is the version the list promised: a mislabelled
-    // one would be downloaded again at every start (as the launcher checks).
-    if (const auto fv = file_version(new_asi); !fv || !(*fv == e->version)) {
-        log::warn("Update: the downloaded file is version {}, not {} as listed; not installed",
-                  fv ? update::to_string(*fv) : std::string("unknown"), update::to_string(e->version));
-        DeleteFileW(new_asi.c_str());
-        return false;
-    }
-    if (g_installed) {
-        // cdmp.asi is our earlier download, not loaded: replace it in place.
-        if (!MoveFileExW(new_asi.c_str(), asi.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-            log::warn("Update: could not replace the downloaded {} (error {}); it runs next start",
-                      update::to_string(*g_installed), GetLastError());
-            DeleteFileW(new_asi.c_str());
-            return false;
-        }
-    } else if (!MoveFileExW(asi.c_str(), old_asi.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        log::warn("Update: could not move the current cdmp.asi aside (error {}); not installed", GetLastError());
-        DeleteFileW(new_asi.c_str());
-        return false;
-    }
-    if (!g_installed && !MoveFileExW(new_asi.c_str(), asi.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        const DWORD err = GetLastError();
-        MoveFileExW(old_asi.c_str(), asi.c_str(), MOVEFILE_REPLACE_EXISTING);  // put ours back
-        DeleteFileW(new_asi.c_str());
-        log::warn("Update: could not put the new cdmp.asi in place (error {}); kept {}", err, g_settings.version);
-        return false;
-    }
-    log::info("Update: version {} installed; it runs the next time you start the game "
-              "([update] auto=0 in cdmp.ini turns updates off)",
-              update::to_string(e->version));
-    render::hud_notice(render::NoticeSlot::Update,
-                       "CDMP " + update::to_string(e->version) + " is downloaded. Restart the game to use it.", false);
-    g_installed = e->version;
-    {
-        std::lock_guard lock(g_installed_text_mutex);
-        g_installed_text = update::to_string(e->version);
-    }
+    update_mod(*m, pe, *current, first);
+    switch_to_loader(*m);
+    update_loader(*m);
     return false;  // keep looking: a newer one can still replace it this session
 }
 

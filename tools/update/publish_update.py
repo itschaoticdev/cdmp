@@ -1,8 +1,10 @@
-"""Publishes a CDMP auto-update: copies the files, rewrites the signed manifest, verifies it live.
+r"""Publishes a CDMP auto-update: copies the files, rewrites the signed manifest, verifies it live.
 
     py -3.12 -I publish_update.py --asi PATH --mod-version 0.4.6 --game-pe 6B07E5E9
     py -3.12 -I publish_update.py --launcher PATH --launcher-version 0.6.4
     py -3.12 -I publish_update.py --app PATH\CdmpLauncherApp.dll --app-version 0.7.1 [--min-shell 1]
+    py -3.12 -I publish_update.py --loader PATH/cdmp-loader.asi --loader-version 1.0.0   (the signed loader)
+    py -3.12 -I publish_update.py --sign-core IN.asi OUT.dll     (only make a signed core file, publish nothing)
     py -3.12 -I publish_update.py --remove-mod 6B07E5E9          (drop that game build's line)
     py -3.12 -I publish_update.py --resign                       (sign the manifest as it is)
     py -3.12 -I publish_update.py --notice warn "Game patch out: co-op is off until the mod catches up."
@@ -17,6 +19,8 @@ Manifest (https://cdmp.breakneckhosting.com/update/manifest.txt, ASCII, LF):
     launcher <a.b.c> <sha256> <size> <https url>
     app <a.b.c> <min shell api> <sha256> <size> <https url>   (12-17: launcher CODE update - CdmpLauncherApp.dll
                                                               run by the signed shell exe; no new exe, no code-signing)
+    loader <a.b.c> <sha256> <size> <https url>   (12-17: cdmp.asi = small Authenticode-signed loader, signed ONCE;
+                                                 the mod itself is cdmp-core.dll, see below)
     notice <info|warn> <text to the end of the line>                (at most one: the launcher's banner)
     status <game PE timestamp> <ok|off> <text to the end of the line>   (one per game build; off = co-op
                                                                      known broken there, Start asks first)
@@ -26,6 +30,11 @@ manifest.txt.sig = base64 of the raw 64-byte r||s (IEEE P1363) ECDSA P-256 / SHA
 the exact manifest bytes. Clients (src/mod/updater.cpp, launcher/Updater.cs) verify it with the
 public key in src/common/update_key.h / launcher/UpdateKey.cs. Binaries live at versioned names
 under /update/files/ and are never overwritten.
+
+Signed mod files (12-17): every mod published here gets a 72-byte trailer that Windows ignores: the raw
+64-byte r||s signature (same key) of SHA-256 over every byte before it, then b"CDMPSIG1". The loader
+(src/loader, installed as cdmp.asi) loads cdmp-core.dll only if that verifies - so mod updates never need
+an eSigner signature. Never Authenticode-sign a mod (the trailer would break the certificate): refused.
 """
 import argparse
 import base64
@@ -50,13 +59,56 @@ MAX_TEXT = 300  # launcher/Updater.cs MaxText, src/common/update_manifest.h kMax
 UA = "cdmp-publish (+https://cdmp.breakneckhosting.com)"
 
 
+CORE_MAGIC = b"CDMPSIG1"
+CORE_TRAILER = 64 + len(CORE_MAGIC)
+
+
+def authenticode_size(data):
+    """Size of a PE's certificate table (0 if none, or not a PE)."""
+    try:
+        if data[:2] != b"MZ":
+            return 0
+        nt = int.from_bytes(data[0x3C:0x40], "little")
+        if data[nt:nt + 4] != b"PE\0\0":
+            return 0
+        opt = nt + 24
+        magic = int.from_bytes(data[opt:opt + 2], "little")
+        dirs = opt + (112 if magic == 0x20B else 96)
+        return int.from_bytes(data[dirs + 4 * 8 + 4:dirs + 4 * 8 + 8], "little")
+    except (IndexError, ValueError):
+        return 0
+
+
+def core_verifies(data, pub_raw):
+    """data ends in our trailer and it signs the rest (what src/loader checks)."""
+    if len(data) <= CORE_TRAILER or data[-len(CORE_MAGIC):] != CORE_MAGIC:
+        return False
+    body, sig = data[:-CORE_TRAILER], data[-CORE_TRAILER:-len(CORE_MAGIC)]
+    return verify(body, base64.b64encode(sig), pub_raw)
+
+
+def sign_core(data, key_pem):
+    """data + signature + magic. A file that already carries a valid trailer is returned as it is."""
+    pub = public_raw(key_pem)
+    if core_verifies(data, pub):
+        return data
+    if data[-len(CORE_MAGIC):] == CORE_MAGIC:
+        raise ValueError("the file ends in a CDMP signature that does not verify (another key, or changed)")
+    if authenticode_size(data):
+        raise ValueError("the file is Authenticode-signed: publish the unsigned build (the update key signs mods now)")
+    out = data + base64.b64decode(sign(data, key_pem)) + CORE_MAGIC
+    if not core_verifies(out, pub):
+        raise ValueError("signed core does not verify")
+    return out
+
+
 def text_ok(t):
     """Notice/status text the clients accept: printable ASCII (no control characters), at most MAX_TEXT."""
     return len(t) <= MAX_TEXT and all(" " <= c <= "~" for c in t) and t == t.strip()
 
 
 def empty_manifest():
-    return {"mods": {}, "launcher": None, "app": None, "notice": None, "status": {}}
+    return {"mods": {}, "launcher": None, "app": None, "loader": None, "notice": None, "status": {}}
 
 
 def parse_manifest(text):
@@ -85,6 +137,11 @@ def parse_manifest(text):
                     or not f[4].isdigit() or not f[5].startswith("https://"):
                 raise ValueError("bad app line: " + line)
             out["app"] = (f[1], int(f[2]), f[3], int(f[4]), f[5])
+        elif f[0] == "loader":
+            if len(f) != 5 or not VERSION.match(f[1]) or not SHA.match(f[2]) or not f[3].isdigit() \
+                    or not f[4].startswith("https://"):
+                raise ValueError("bad loader line: " + line)
+            out["loader"] = (f[1], f[2], int(f[3]), f[4])
         elif f[0] == "notice":
             p = line.split(" ", 2)
             if len(p) != 3 or p[1] not in LEVELS or not p[2] or not text_ok(p[2]):
@@ -110,6 +167,8 @@ def build_manifest(m):
         lines.append("launcher {} {} {} {}".format(ver, sha, size, url))
     if m.get("app"):
         lines.append("app {} {} {} {} {}".format(*m["app"]))
+    if m.get("loader"):
+        lines.append("loader {} {} {} {}".format(*m["loader"]))
     if m.get("notice"):
         lines.append("notice {} {}".format(*m["notice"]))
     for pe in sorted(m.get("status", {})):
@@ -195,6 +254,10 @@ def main(argv=None):
     ap.add_argument("--app-version")
     ap.add_argument("--min-shell", type=int, default=1, help="AppPacks.ShellApi the app needs (default 1)")
     ap.add_argument("--remove-app", action="store_true")
+    ap.add_argument("--loader", help="cdmp-loader.asi: the Authenticode-signed loader, installed as cdmp.asi")
+    ap.add_argument("--loader-version")
+    ap.add_argument("--remove-loader", action="store_true")
+    ap.add_argument("--sign-core", nargs=2, metavar=("IN", "OUT"), help="write a signed core file, publish nothing")
     ap.add_argument("--resign", action="store_true")
     ap.add_argument("--notice", nargs=2, metavar=("LEVEL", "TEXT"), help="info|warn and the banner text")
     ap.add_argument("--clear-notice", action="store_true")
@@ -206,7 +269,13 @@ def main(argv=None):
     ap.add_argument("--key", default=KEY)
     ap.add_argument("--no-fetch", action="store_true", help="skip the check through the public site")
     a = ap.parse_args(argv)
-    if not (a.asi or a.launcher or a.app or a.remove_app or a.remove_mod or a.remove_launcher or a.resign or a.notice or a.clear_notice
+    if a.sign_core:
+        data = sign_core(open(a.sign_core[0], "rb").read(), open(a.key, "rb").read())
+        with open(a.sign_core[1], "wb") as f:
+            f.write(data)
+        print("signed core: {} ({} bytes, sha256 {})".format(a.sign_core[1], len(data), hashlib.sha256(data).hexdigest()))
+        return 0
+    if not (a.loader or a.remove_loader or a.asi or a.launcher or a.app or a.remove_app or a.remove_mod or a.remove_launcher or a.resign or a.notice or a.clear_notice
             or a.status or a.clear_status):
         ap.error("nothing to do")
     if a.notice and a.clear_notice:
@@ -234,8 +303,32 @@ def main(argv=None):
         pe = a.game_pe.upper().replace("0X", "")
         if not PE.match(pe):
             ap.error("--game-pe: 8 hex digits")
-        sha, size, url = add_file(a.asi, "cdmp-{}-{}.asi".format(a.mod_version, pe), a.www, a.dry_run)
+        name = "cdmp-{}-{}.asi".format(a.mod_version, pe)
+        try:
+            signed = sign_core(open(a.asi, "rb").read(), key_pem)
+        except ValueError as e:
+            sys.exit("--asi: {}".format(e))
+        dst = os.path.join(a.www, "files", name)
+        if os.path.exists(dst):  # a re-run: ECDSA signatures differ each time, so keep the published copy if it is this build
+            old = open(dst, "rb").read()
+            if old[:-CORE_TRAILER] == signed[:-CORE_TRAILER] and core_verifies(old, public_raw(key_pem)):
+                signed = old
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            tmp = os.path.join(td, name)
+            with open(tmp, "wb") as f:
+                f.write(signed)
+            sha, size, url = add_file(tmp, name, a.www, a.dry_run)
         m["mods"][pe] = (a.mod_version, sha, size, url)
+    if a.loader:
+        if not (a.loader_version and VERSION.match(a.loader_version)):
+            ap.error("--loader needs --loader-version a.b.c")
+        if not authenticode_size(open(a.loader, "rb").read()):
+            ap.error("--loader: the loader must be Authenticode-signed (it is the file Windows and antivirus see)")
+        sha, size, url = add_file(a.loader, "cdmp-loader-{}.asi".format(a.loader_version), a.www, a.dry_run)
+        m["loader"] = (a.loader_version, sha, size, url)
+    if a.remove_loader:
+        m["loader"] = None
     if a.launcher:
         if not (a.launcher_version and VERSION.match(a.launcher_version)):
             ap.error("--launcher needs --launcher-version a.b.c")
@@ -299,11 +392,12 @@ def main(argv=None):
     live, live_sig = fetch(SITE + "/update/manifest.txt"), fetch(SITE + "/update/manifest.txt.sig")
     if live != data or not verify(live, live_sig, pub):
         sys.exit("the public site serves another manifest (cache?)")
-    for entry in list(m["mods"].values()) + ([m["launcher"]] if m["launcher"] else []):
+    extra = [e for e in (m["launcher"], m.get("loader")) if e]
+    for entry in list(m["mods"].values()) + extra:
         body = fetch(entry[3])
         if len(body) != entry[2] or hashlib.sha256(body).hexdigest() != entry[1]:
             sys.exit("the public site serves other bytes for " + entry[3])
-    print("verified through {}: manifest, signature and {} file(s)".format(SITE, len(m["mods"]) + bool(m["launcher"])))
+    print("verified through {}: manifest, signature and {} file(s)".format(SITE, len(m["mods"]) + len(extra)))
     return 0
 
 

@@ -29,6 +29,7 @@ sha = "ab" * 32
 m = {"mods": {"6B07E5E9": ("0.4.6", sha, 4446208, "https://x/update/files/cdmp-0.4.6-6B07E5E9.asi"),
               "00000001": ("0.1.0", sha, 1, "https://x/a")},
      "launcher": ("0.6.4", sha, 55000000, "https://x/update/files/CDMP-Launcher-0.6.4.exe"),
+     "app": None, "loader": None,
      "notice": ("warn", "Game patch out: co-op is off until the mod catches up."),
      "status": {"6B07E5E9": ("off", "Broken since the patch;  fix coming"), "6AE58024": ("ok", "")}}
 data = pu.build_manifest(m)
@@ -70,6 +71,34 @@ check("verify fails on changed manifest", not pu.verify(data.replace(b"0.4.6", b
 check("verify fails with another key", not pu.verify(data, sig, pu.public_raw(test_key())))
 check("verify fails on garbage signature", not pu.verify(data, b"!!!", pub))
 
+# signed core files (12-17): what src/loader checks
+body = b"MZ" + bytes(range(256)) * 20
+core = pu.sign_core(body, key)
+check("core = body + 64-byte signature + CDMPSIG1", core[:len(body)] == body and core.endswith(b"CDMPSIG1")
+      and len(core) == len(body) + 72)
+check("core verifies", pu.core_verifies(core, pub))
+check("signing a signed core keeps it", pu.sign_core(core, key) == core)
+check("core fails with another key", not pu.core_verifies(core, pu.public_raw(test_key())))
+check("core fails when a byte changed", not pu.core_verifies(core[:50] + b"\0" + core[51:], pub))
+check("plain body does not verify", not pu.core_verifies(body, pub))
+try:
+    pu.sign_core(pu.sign_core(body, test_key()), key)
+    check("refuses a core signed by another key", False)
+except ValueError:
+    check("refuses a core signed by another key", True)
+pe = bytearray(512)
+pe[:2] = b"MZ"; pe[0x3C:0x40] = (64).to_bytes(4, "little"); pe[64:68] = b"PE\0\0"
+pe[88:90] = (0x20B).to_bytes(2, "little"); pe[88 + 112 + 36:88 + 112 + 40] = (100).to_bytes(4, "little")
+check("authenticode_size reads the certificate directory", pu.authenticode_size(bytes(pe)) == 100)
+try:
+    pu.sign_core(bytes(pe), key)
+    check("refuses an Authenticode-signed mod", False)
+except ValueError:
+    check("refuses an Authenticode-signed mod", True)
+vec = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_core_vector.bin")
+VEC_PUB = bytes.fromhex("0e5aba1e8d09266e21eca37196ed3b04e3ddcb412ddb6ffbdff46ad89d3fab3571b42780f0d3bbdfc17608905b69183da6376669bf028c6829f6472bad7553cf")
+check("test_core_vector.bin (used by the C++ tests) verifies", pu.core_verifies(open(vec, "rb").read(), VEC_PUB))
+
 # publish into a temp www with a test key, no network
 with tempfile.TemporaryDirectory() as d:
     kp = os.path.join(d, "k.pem")
@@ -81,7 +110,12 @@ with tempfile.TemporaryDirectory() as d:
                   "--no-fetch"])
     got = pu.parse_manifest(open(os.path.join(www, "manifest.txt"), encoding="ascii").read())
     check("publish writes the mod line", rc == 0 and got["mods"]["00000000"][0] == "0.0.1")
-    check("publish copies the file at its versioned name", os.path.exists(os.path.join(www, "files", "cdmp-0.0.1-00000000.asi")))
+    pub_file = os.path.join(www, "files", "cdmp-0.0.1-00000000.asi")
+    check("publish copies the file at its versioned name", os.path.exists(pub_file))
+    check("the published mod is a signed core", pu.core_verifies(open(pub_file, "rb").read(), pub))
+    rc = pu.main(["--asi", asi, "--mod-version", "0.0.1", "--game-pe", "00000000", "--www", www, "--key", kp,
+                  "--no-fetch"])
+    check("re-publishing the same build keeps the published copy", rc == 0)
     check("published manifest verifies", pu.verify(open(os.path.join(www, "manifest.txt"), "rb").read(),
                                                    open(os.path.join(www, "manifest.txt.sig"), "rb").read(), pub))
     open(asi, "wb").write(b"other bytes")
@@ -121,6 +155,23 @@ with tempfile.TemporaryDirectory() as d:
             check("refuses " + " ".join(args)[:40], manifest() == before)
     run("--notice", "info", "Hi", "--dry-run")
     check("--dry-run writes nothing", manifest() == before)
+    lp = os.path.join(d, "loader.asi")
+    open(lp, "wb").write(b"unsigned loader")
+    try:
+        run("--loader", lp, "--loader-version", "1.0.0")
+        check("refuses an unsigned loader", False)
+    except SystemExit:
+        check("refuses an unsigned loader", manifest() == before)
+    open(lp, "wb").write(bytes(pe))
+    run("--loader", lp, "--loader-version", "1.0.0")
+    got = pu.parse_manifest(manifest().decode())
+    check("--loader writes the loader line", got["loader"] and got["loader"][0] == "1.0.0"
+          and got["loader"][3].endswith("/cdmp-loader-1.0.0.asi"))
+    run("--remove-loader")
+    check("--remove-loader", pu.parse_manifest(manifest().decode())["loader"] is None)
+    out = os.path.join(d, "core.dll")
+    pu.main(["--sign-core", asi, out, "--key", kp])
+    check("--sign-core writes a signed core", pu.core_verifies(open(out, "rb").read(), pub))
 
 print("ALL PASS" if not fails else "{} FAILED".format(fails))
 sys.exit(1 if fails else 0)

@@ -17,6 +17,7 @@
 #include "common/traffic_stats.h"
 #include "common/transport.h"
 #include "common/udp.h"
+#include "common/update_manifest.h"
 #include "mod/config.h"
 #include "common/overlay_guard.h"
 #include "mod/crash_log.h"
@@ -125,7 +126,8 @@ void log_other_mods() {
             if (_wcsicmp(name.c_str(), L"cdmp.asi") == 0) continue;
             asi += (n++ ? ", " : "") + narrow(name);
             add_mod(me);
-        } else if (lower(me.szExePath).rfind(ldir, 0) == 0 && ext != L".exe") {
+        } else if (lower(me.szExePath).rfind(ldir, 0) == 0 && ext != L".exe" &&
+                   _wcsicmp(name.c_str(), update::kCoreName) != 0) {  // cdmp-core.dll: this mod
             std::wstring rel = std::wstring(me.szExePath).substr(dir.size());
             dlls += (nd++ ? ", " : "") + narrow(rel);
             if (mod_list::is_proxy_dll(mod_list::clean_name(narrow(name)))) add_mod(me);
@@ -219,7 +221,9 @@ void handle_duplicate_copies(HMODULE self) {
     const std::wstring own = module_path(self);
     const size_t own_slash = own.find_last_of(L"\\/");
     const std::wstring own_name = own_slash == std::wstring::npos ? own : own.substr(own_slash + 1);
-    const bool canonical = _wcsicmp(own_name.c_str(), L"cdmp.asi") == 0;
+    // 12-17: under the signed loader the mod is cdmp-core.dll, and cdmp.asi is the loader (not a copy).
+    const bool canonical = _wcsicmp(own_name.c_str(), L"cdmp.asi") == 0 ||
+                           _wcsicmp(own_name.c_str(), update::kCoreName) == 0;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
     if (snap == INVALID_HANDLE_VALUE) return;
     std::vector<std::wstring> others;
@@ -229,6 +233,7 @@ void handle_duplicate_copies(HMODULE self) {
         if (me.hModule == self) continue;
         const std::wstring path = me.szExePath;
         if (path.size() < 4 || _wcsicmp(path.c_str() + path.size() - 4, L".asi") != 0) continue;
+        if (GetProcAddress(me.hModule, "cdmp_loader_version")) continue;  // the signed loader that loaded us
         if (is_cdmp_file(path)) others.push_back(path);
     }
     CloseHandle(snap);
@@ -258,6 +263,20 @@ void handle_duplicate_copies(HMODULE self) {
 constexpr uint32_t kModBuild = CDMP_BUILD_ID;
 
 HMODULE g_self = nullptr;
+
+// 12-17: which file loaded us, for the logs: the signed loader (cdmp.asi -> cdmp-core.dll) or cdmp.asi itself.
+void log_loader() {
+    HMODULE ld = GetModuleHandleW(L"cdmp.asi");
+    const auto version = ld && ld != g_self ? reinterpret_cast<int (*)()>(GetProcAddress(ld, "cdmp_loader_version")) : nullptr;
+    if (!version) {
+        log::info("Loader: none (cdmp.asi is this mod; it moves to the signed loader by itself)");
+        return;
+    }
+    const auto status = reinterpret_cast<const wchar_t* (*)()>(GetProcAddress(ld, "cdmp_loader_status"));
+    log::info("Loader: signed loader (API {}) {}, {}", version(), narrow(module_path(ld)),
+              status ? narrow(status()) : std::string("no status"));
+}
+
 HANDLE g_thread = nullptr;
 HANDLE g_stop = nullptr;
 HANDLE g_late_thread = nullptr;
@@ -1447,6 +1466,7 @@ DWORD WINAPI worker(LPVOID) {
     log::info("=== Crimson Desert Multiplayer {} (build {:08X}{}, protocol {}) ===", CDMP_VERSION, kModBuild,
               CDMP_BUILD_DIRTY ? " + local changes" : "", proto::kVersion);
     log::info("Mod file: {}", narrow(module_path(g_self)));
+    log_loader();
     handle_duplicate_copies(g_self);
     // Before anything else rewrites it: how did the previous run end?
     const std::string previous_exit = last_exit::begin(

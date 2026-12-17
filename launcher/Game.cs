@@ -100,12 +100,19 @@ internal static class Game
 
 internal enum ModState { NotInstalled, Installed, Outdated, ForeignLoader, Off }
 
-/// <summary>The files the launcher carries (cdmp.asi and the ASI loader) and puts in bin64.</summary>
+/// <summary>
+/// The files the launcher carries and puts in bin64. Since 12-17 (mod 0.5.116, launcher 0.7.1): cdmp.asi is the small
+/// code-signed loader (src/loader, signed once) and the mod is cdmp-core.dll, which ends in our own signature
+/// (update key) that the loader checks before loading it. Before that cdmp.asi was the mod itself ("old layout");
+/// Install moves such a folder to the new layout. Plus Ultimate ASI Loader as winmm.dll.
+/// </summary>
 internal static class Mod
 {
     internal const string AsiName = "cdmp.asi";
+    internal const string CoreName = "cdmp-core.dll";
     // The game imports WINMM.dll, so Ultimate ASI Loader goes in as winmm.dll.
     private const string LoaderName = "winmm.dll";
+    private const string CorePayload = "payload.cdmp-core.dll", SignedLoaderPayload = "payload.cdmp-loader.asi";
 
     public static byte[] Payload(string name)
     {
@@ -120,7 +127,7 @@ internal static class Mod
         System.Text.Encoding.UTF8.GetString(Payload(host ? "template.host.ini" : "template.guest.ini"));
 
     /// <summary>
-    /// The version in a cdmp.asi's version resource (VS_FIXEDFILEINFO, cmake/cdmp_version.rc.in), or null for
+    /// The version in a mod file's version resource (VS_FIXEDFILEINFO, cmake/cdmp_version.rc.in), or null for
     /// builds before 0.4.6, which have none (they count as older than any versioned build).
     /// </summary>
     public static Version? AsiVersion(byte[] asi)
@@ -133,14 +140,44 @@ internal static class Mod
         return new Version((int)(ms >> 16), (int)(ms & 0xFFFF), (int)(ls >> 16));
     }
 
-    public static Version? InstalledVersion(string bin)
+    private static readonly byte[] CoreMagic = "CDMPSIG1"u8.ToArray();
+    private const int CoreTrailer = 64 + 8;
+
+    /// <summary>Tests only: the key VerifyCore checks instead of the update key.</summary>
+    internal static byte[]? TestCoreKey;
+
+    /// <summary>The mod file ends in our signature over everything before it (what the signed loader checks).</summary>
+    public static bool VerifyCore(byte[] data, byte[]? publicKey = null)
     {
-        var asi = Path.Combine(bin, AsiName);
-        try { return File.Exists(asi) ? AsiVersion(File.ReadAllBytes(asi)) : null; }
-        catch (IOException) { return null; }
+        publicKey ??= TestCoreKey;
+        if (data.Length <= CoreTrailer || !data.AsSpan(data.Length - 8).SequenceEqual(CoreMagic)) return false;
+        var body = data[..^CoreTrailer];
+        var sig = Convert.ToBase64String(data, data.Length - CoreTrailer, 64);
+        return Updater.Verify(body, sig, publicKey ?? UpdateKey.PublicKey);
     }
 
-    public static Version? EmbeddedVersion() => AsiVersion(Payload("payload.cdmp.asi"));
+    /// <summary>The signed loader (its ProductName "CDMP loader", UTF-16 in the version resource), not a mod build.</summary>
+    public static bool IsSignedLoader(byte[] data) =>
+        data.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes("CDMP loader")) >= 0
+        && data.AsSpan().IndexOf("Crimson Desert Multiplayer"u8) < 0;
+
+    private static byte[]? ReadOrNull(string path)
+    {
+        try { return File.Exists(path) ? File.ReadAllBytes(path) : null; }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>cdmp.asi is our signed loader (the new layout).</summary>
+    public static bool HasSignedLoader(string bin) => ReadOrNull(Path.Combine(bin, AsiName)) is { } d && IsSignedLoader(d);
+
+    /// <summary>The file holding the mod: cdmp-core.dll under the signed loader, else cdmp.asi (old layout).</summary>
+    public static string ModFile(string bin) => Path.Combine(bin, HasSignedLoader(bin) ? CoreName : AsiName);
+
+    public static Version? InstalledVersion(string bin) => ReadOrNull(ModFile(bin)) is { } d ? AsiVersion(d) : null;
+
+    public static Version? EmbeddedVersion() => AsiVersion(Payload(CorePayload));
+    public static Version? EmbeddedLoaderVersion() => AsiVersion(Payload(SignedLoaderPayload));
 
     public const string DuplicateSuffix = ".duplicate-off";
 
@@ -195,9 +232,14 @@ internal static class Mod
         // Switched off (vanilla): the loader only loads *.asi, so cdmp.asi.off sits there unused, settings kept.
         if (!File.Exists(asi) && File.Exists(asi + OffSuffix)) return ModState.Off;
         if (!File.Exists(asi) || !File.Exists(loader)) return ModState.NotInstalled;
-        if (SameBytes(asi, Payload("payload.cdmp.asi"))) return ModState.Installed;
+        // Old layout (cdmp.asi is the mod): Start moves it to the signed loader.
+        if (!HasSignedLoader(bin)) return ModState.Outdated;
+        var core = ReadOrNull(Path.Combine(bin, CoreName));
+        if (core == null || !VerifyCore(core)) return ModState.Outdated;  // Start repairs it
+        if (IsNewer(EmbeddedLoaderVersion(), AsiVersion(File.ReadAllBytes(asi)))) return ModState.Outdated;
+        if (core.AsSpan().SequenceEqual(Payload(CorePayload))) return ModState.Installed;
         // A newer mod than ours (the auto-update put it there) is installed, not outdated: never replaced by ours.
-        return IsNewer(InstalledVersion(bin), EmbeddedVersion()) ? ModState.Installed : ModState.Outdated;
+        return IsNewer(AsiVersion(core), EmbeddedVersion()) ? ModState.Installed : ModState.Outdated;
     }
 
     public const string OffSuffix = ".off";
@@ -232,33 +274,56 @@ internal static class Mod
     public static bool IsNewer(Version? a, Version? b) => a != null && (b == null || a > b);
 
     /// <summary>
-    /// Installs `asi` (a verified download) or the carried one, never over a newer installed mod.
-    /// Returns whether cdmp.asi was written.
+    /// Installs the signed loader as cdmp.asi and the mod as cdmp-core.dll: `core` (a verified download) or the
+    /// carried one, never over a newer installed mod, and only a mod carrying our signature (the loader refuses
+    /// anything else). An old-layout folder is moved over, keeping its mod if that is newer and signed.
+    /// Returns whether cdmp-core.dll was written.
     /// </summary>
-    public static bool Install(string bin, byte[]? asi = null)
+    public static bool Install(string bin, byte[]? core = null)
     {
         if (Game.Running()) throw new InvalidOperationException("Close Crimson Desert first (its files are locked while it runs).");
         if (State(bin) == ModState.ForeignLoader)
             throw new InvalidOperationException("Another mod's winmm.dll is in the game folder. Remove it first, or install the mod by hand.");
-        asi ??= Payload("payload.cdmp.asi");
-        var path = Path.Combine(bin, AsiName);
-        bool write = !File.Exists(path) || !IsNewer(InstalledVersion(bin), AsiVersion(asi));
-        if (write) File.WriteAllBytes(path, asi);
-        if (File.Exists(path + OffSuffix)) File.Delete(path + OffSuffix);  // installed = on
+        var ours = Payload(CorePayload);
+        if (core == null || !VerifyCore(core)) core = ours;
+        var asiPath = Path.Combine(bin, AsiName);
+        var corePath = Path.Combine(bin, CoreName);
+        var asi = ReadOrNull(asiPath);
+        // Old layout: cdmp.asi is the mod. Keep it if it is newer than what we have and signed.
+        if (asi != null && !IsSignedLoader(asi) && IsNewer(AsiVersion(asi), AsiVersion(core)) && VerifyCore(asi)) core = asi;
+        var have = ReadOrNull(corePath);
+        bool write = have == null || !VerifyCore(have) || !IsNewer(AsiVersion(have), AsiVersion(core));
+        if (write && have != null && have.AsSpan().SequenceEqual(core)) write = false;
+        // The mod first: the loader never sees a folder without its core.
+        if (write) WriteReplace(corePath, core);
+        var signedLoader = Payload(SignedLoaderPayload);
+        if (asi == null || !IsSignedLoader(asi) || IsNewer(AsiVersion(signedLoader), AsiVersion(asi)))
+            WriteReplace(asiPath, signedLoader);
+        if (File.Exists(asiPath + OffSuffix)) File.Delete(asiPath + OffSuffix);  // installed = on
         var loader = Path.Combine(bin, LoaderName);
         if (!File.Exists(loader)) File.WriteAllBytes(loader, Payload("payload.winmm.dll"));
         return write;
+    }
+
+    private static void WriteReplace(string path, byte[] data)
+    {
+        var tmp = path + ".new";
+        File.WriteAllBytes(tmp, data);
+        File.Move(tmp, path, overwrite: true);
     }
 
     /// <summary>Removes what we installed. cdmp.ini and the logs stay.</summary>
     public static void Remove(string bin)
     {
         if (Game.Running()) throw new InvalidOperationException("Close Crimson Desert first (its files are locked while it runs).");
-        var asi = Path.Combine(bin, AsiName);
-        if (File.Exists(asi)) File.Delete(asi);
-        // What the mod's own auto-update may have left (src/mod/updater.cpp).
-        foreach (var leftover in new[] { asi + ".new", asi + ".old", asi + OffSuffix })
-            if (File.Exists(leftover)) File.Delete(leftover);
+        foreach (var name in new[] { AsiName, CoreName })
+        {
+            var path = Path.Combine(bin, name);
+            if (File.Exists(path)) File.Delete(path);
+            // What the mod's own auto-update may have left (src/mod/updater.cpp).
+            foreach (var leftover in new[] { path + ".new", path + ".old", path + OffSuffix })
+                if (File.Exists(leftover)) File.Delete(leftover);
+        }
         var loader = Path.Combine(bin, LoaderName);
         // Only our loader: never someone else's winmm.dll.
         if (File.Exists(loader) && IsOurLoader(loader)) File.Delete(loader);

@@ -91,10 +91,13 @@ typedef struct cdmp_api {
 
 #if defined(_WIN32) && !defined(CDMP_PLUGIN_NO_LOADER)
 #include <windows.h>
-/* Fills *api from the loaded cdmp.asi. Returns 1 when every function was found, else 0 (CDMP not loaded, or
+/* Fills *api from the loaded mod (cdmp-core.dll, or cdmp.asi before 0.5.116). Returns 1 when every function was found, else 0 (CDMP not loaded, or
    older than API 1). */
 static int cdmp_load(cdmp_api* api) {
-    HMODULE m = GetModuleHandleW(L"cdmp.asi");
+    /* Since 0.5.116 the mod is cdmp-core.dll, loaded by the signed loader cdmp.asi (which also forwards
+       these calls, for plugins built against older copies of this header). */
+    HMODULE m = GetModuleHandleW(L"cdmp-core.dll");
+    if (!m) m = GetModuleHandleW(L"cdmp.asi");
     if (!m || !api) return 0;
 #define CDMP_GET(field, name) *(FARPROC*)&api->field = GetProcAddress(m, name); if (!api->field) return 0
     CDMP_GET(api_version, "cdmp_api_version");

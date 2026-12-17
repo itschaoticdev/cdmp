@@ -238,7 +238,8 @@ internal static class Diagnose
         sb.AppendLine($"Game: {ver ?? "unknown"} (build stamp {(pe is { } p ? $"0x{p:X8}" : "unreadable")}; the mod is for {Game.SupportedBuild})");
         sb.AppendLine($"Game folder: {bin}");
         sb.AppendLine($"Mod: {Mod.State(bin)}, installed version {Mod.InstalledVersion(bin)?.ToString() ?? "none"}, launcher carries {Mod.EmbeddedVersion()?.ToString() ?? "?"}");
-        foreach (var f in new[] { "cdmp.asi", "cdmp.asi.off", "winmm.dll", "cdmp.ini" })
+        sb.AppendLine($"Layout: {(Mod.HasSignedLoader(bin) ? "signed loader (cdmp.asi) + cdmp-core.dll" : "old (cdmp.asi is the mod)")}");
+        foreach (var f in new[] { "cdmp.asi", "cdmp.asi.off", "cdmp-core.dll", "cdmp_loader.txt", "winmm.dll", "cdmp.ini" })
         {
             var fi = new FileInfo(Path.Combine(bin, f));
             if (fi.Exists) sb.AppendLine($"  {f}: {fi.Length} bytes, {fi.LastWriteTime:yyyy-MM-dd HH:mm}");

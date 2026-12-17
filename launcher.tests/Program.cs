@@ -142,14 +142,59 @@ Check(bin.EndsWith("bin64"), "bin64 found from the game root");
 Check(Mod.State(bin) == ModState.NotInstalled, "starts not installed");
 Mod.Install(bin);
 Check(Mod.State(bin) == ModState.Installed, "installed");
-Check(File.ReadAllBytes(Path.Combine(bin, "cdmp.asi")).SequenceEqual(Mod.Payload("payload.cdmp.asi")), "asi is the payload");
+var coreBytes = Mod.Payload("payload.cdmp-core.dll");
+var signedLoaderBytes = Mod.Payload("payload.cdmp-loader.asi");
+Check(File.ReadAllBytes(Path.Combine(bin, "cdmp.asi")).SequenceEqual(signedLoaderBytes), "cdmp.asi is the signed loader");
+Check(File.ReadAllBytes(Path.Combine(bin, "cdmp-core.dll")).SequenceEqual(coreBytes), "cdmp-core.dll is the carried mod");
+Check(Mod.VerifyCore(coreBytes), "the carried mod carries our signature (the loader would load it)");
+Check(Mod.IsSignedLoader(signedLoaderBytes) && !Mod.IsSignedLoader(coreBytes), "loader and mod told apart");
+Check(Mod.EmbeddedLoaderVersion() is { Major: >= 1 } && Mod.EmbeddedVersion() is { Major: 0 }, "loader 1.x, mod 0.x");
+Check(Mod.HasSignedLoader(bin) && Mod.ModFile(bin).EndsWith("cdmp-core.dll") && Mod.InstalledVersion(bin) == Mod.EmbeddedVersion(),
+      "the installed version is the mod's, not the loader's");
+// Old layout (cdmp.asi = the mod, before 0.5.116): outdated, Install moves it to loader + core.
+File.Delete(Path.Combine(bin, "cdmp-core.dll"));
 File.WriteAllText(Path.Combine(bin, "cdmp.asi"), "old build");
-Check(Mod.State(bin) == ModState.Outdated, "older asi is outdated");
+Check(Mod.State(bin) == ModState.Outdated, "old layout is outdated");
 Mod.Install(bin);
-Check(Mod.State(bin) == ModState.Installed, "update");
+Check(Mod.State(bin) == ModState.Installed && Mod.HasSignedLoader(bin)
+      && File.ReadAllBytes(Path.Combine(bin, "cdmp-core.dll")).SequenceEqual(coreBytes), "old layout moved to loader + core");
+// A changed core: the loader would refuse it, so it is outdated and Start puts the signed one back.
+var tampered = (byte[])coreBytes.Clone();
+tampered[1000] ^= 1;
+File.WriteAllBytes(Path.Combine(bin, "cdmp-core.dll"), tampered);
+Check(!Mod.VerifyCore(tampered) && Mod.State(bin) == ModState.Outdated, "changed core is outdated");
+Mod.Install(bin);
+Check(File.ReadAllBytes(Path.Combine(bin, "cdmp-core.dll")).SequenceEqual(coreBytes), "changed core repaired");
+// An unsigned download is never installed as the core.
+Mod.Install(bin, System.Text.Encoding.ASCII.GetBytes("unsigned mod"));
+Check(File.ReadAllBytes(Path.Combine(bin, "cdmp-core.dll")).SequenceEqual(coreBytes), "unsigned mod refused, carried one kept");
+// Missing core under the loader: outdated (Start repairs).
+File.Delete(Path.Combine(bin, "cdmp-core.dll"));
+Check(Mod.State(bin) == ModState.Outdated, "missing core is outdated");
+Mod.Install(bin);
+Check(Mod.State(bin) == ModState.Installed, "missing core repaired");
+Mod.TurnOff(bin);
+Check(Mod.State(bin) == ModState.Off && File.Exists(Path.Combine(bin, "cdmp-core.dll")), "turn off renames the loader only");
+Mod.TurnOn(bin);
+Check(Mod.State(bin) == ModState.Installed, "turn on");
+// VerifyCore with a throwaway key: body + r||s + CDMPSIG1.
+using (var k = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256))
+{
+    var p = k.ExportParameters(false);
+    var pub = p.Q.X!.Concat(p.Q.Y!).ToArray();
+    var body = System.Text.Encoding.ASCII.GetBytes("MZ some core body");
+    var sig = k.SignData(body, System.Security.Cryptography.HashAlgorithmName.SHA256,
+                         System.Security.Cryptography.DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+    var signedCore = body.Concat(sig).Concat("CDMPSIG1"u8.ToArray()).ToArray();
+    Check(Mod.VerifyCore(signedCore, pub), "core signature verifies");
+    Check(!Mod.VerifyCore(signedCore), "core signed by another key refused");
+    var bad = (byte[])signedCore.Clone(); bad[3] ^= 1;
+    Check(!Mod.VerifyCore(bad, pub) && !Mod.VerifyCore(body, pub), "changed or unsigned core refused");
+}
 File.WriteAllText(Path.Combine(bin, "cdmp.ini"), "keep me");
 Mod.Remove(bin);
-Check(!File.Exists(Path.Combine(bin, "cdmp.asi")) && !File.Exists(Path.Combine(bin, "winmm.dll")), "removed");
+Check(!File.Exists(Path.Combine(bin, "cdmp.asi")) && !File.Exists(Path.Combine(bin, "cdmp-core.dll"))
+      && !File.Exists(Path.Combine(bin, "winmm.dll")), "removed");
 Check(File.ReadAllText(Path.Combine(bin, "cdmp.ini")) == "keep me", "ini kept on remove");
 // Someone else's winmm.dll: never overwritten or deleted.
 File.WriteAllText(Path.Combine(bin, "winmm.dll"), "another mod");
@@ -164,13 +209,13 @@ Directory.Delete(dir, true);
 // Code signing is optional (AV/SmartScreen reputation only): updates are trusted through the
 // ECDSA-signed update list, never the certificate. Say whether the embedded asi is signed; don't fail.
 var payloadPath = Path.Combine(Path.GetTempPath(), "cdmp_payload_check.asi");
-File.WriteAllBytes(payloadPath, Mod.Payload("payload.cdmp.asi"));
+File.WriteAllBytes(payloadPath, Mod.Payload("payload.cdmp-loader.asi"));
 try
 {
     var signed = System.Security.Cryptography.X509Certificates.X509Certificate.CreateFromSignedFile(payloadPath);
-    Console.WriteLine($"note: embedded asi is code-signed ({signed.Subject})");
+    Console.WriteLine($"note: embedded loader is code-signed ({signed.Subject})");
 }
-catch (System.Security.Cryptography.CryptographicException) { Console.WriteLine("note: embedded asi is NOT code-signed (allowed)"); }
+catch (System.Security.Cryptography.CryptographicException) { Console.WriteLine("note: embedded loader is NOT code-signed (test build)"); }
 File.Delete(payloadPath);
 
 // Game build check: reads the PE TimeDateStamp of CrimsonDesert.exe.
@@ -415,39 +460,58 @@ Check(new Settings().AutoUpdate, "auto-update defaults on");
     }
     Check(Mod.AsiVersion(FakeAsi(0, 4, 6, "x")) == new Version(0, 4, 6), "asi version read");
     Check(Mod.AsiVersion(System.Text.Encoding.ASCII.GetBytes("no resource here")) == null, "old asi has no version");
+    // 12-17: the mod is cdmp-core.dll and must carry a signature; these fakes are signed with a throwaway key.
+    using var tk = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+    var tq = tk.ExportParameters(false).Q;
+    Mod.TestCoreKey = tq.X!.Concat(tq.Y!).ToArray();
+    byte[] Signed(byte[] body) => body.Concat(tk.SignData(body, System.Security.Cryptography.HashAlgorithmName.SHA256,
+        System.Security.Cryptography.DSASignatureFormat.IeeeP1363FixedFieldConcatenation)).Concat("CDMPSIG1"u8.ToArray()).ToArray();
     var udir = Path.Combine(Path.GetTempPath(), "cdmp_update_test_" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(udir);
     File.WriteAllText(Path.Combine(udir, Game.Exe), "stand-in");
-    var newer = FakeAsi(99, 0, 0, "newer");
+    var core = Path.Combine(udir, "cdmp-core.dll");
+    var newer = Signed(FakeAsi(99, 0, 0, "newer"));
     Check(Mod.Install(udir, newer) && Mod.InstalledVersion(udir) == new Version(99, 0, 0), "verified download installed");
     Check(Mod.State(udir) == ModState.Installed, "a newer installed mod counts as installed");
-    Check(!Mod.Install(udir) && File.ReadAllBytes(Path.Combine(udir, "cdmp.asi")).SequenceEqual(newer), "ours never replaces a newer one");
-    Check(!Mod.Install(udir, FakeAsi(98, 0, 0, "older")) && Mod.InstalledVersion(udir) == new Version(99, 0, 0), "an older download never replaces it");
-    Check(Mod.Install(udir, FakeAsi(99, 0, 1, "newest")) && Mod.InstalledVersion(udir) == new Version(99, 0, 1), "a newer download replaces it");
-    File.WriteAllText(Path.Combine(udir, "cdmp.asi.old"), "left by the mod's updater");
+    Check(!Mod.Install(udir) && File.ReadAllBytes(core).SequenceEqual(newer), "ours never replaces a newer one");
+    Check(!Mod.Install(udir, Signed(FakeAsi(98, 0, 0, "older"))) && Mod.InstalledVersion(udir) == new Version(99, 0, 0), "an older download never replaces it");
+    Check(Mod.Install(udir, Signed(FakeAsi(99, 0, 1, "newest"))) && Mod.InstalledVersion(udir) == new Version(99, 0, 1), "a newer download replaces it");
+    Check(!Mod.Install(udir, FakeAsi(99, 0, 2, "unsigned newer")) && Mod.InstalledVersion(udir) == new Version(99, 0, 1), "an unsigned newer download is refused");
+    File.WriteAllText(core + ".old", "left by the mod's updater");
+    File.WriteAllText(Path.Combine(udir, "cdmp.asi.old"), "left by the switch to the loader");
     Mod.Remove(udir);
-    Check(!File.Exists(Path.Combine(udir, "cdmp.asi")) && !File.Exists(Path.Combine(udir, "cdmp.asi.old")), "remove also takes the updater's leftovers");
+    Check(!File.Exists(core) && !File.Exists(core + ".old") && !File.Exists(Path.Combine(udir, "cdmp.asi.old")), "remove also takes the updater's leftovers");
     Directory.Delete(udir, true);
-    // No downgrade after the mod's own update (TESTING.txt for 0.5.38 still warned that Start "would put an older
-    // build back"): the mod swaps in place (src/mod/updater.cpp: cdmp.asi = the new version, the loaded one becomes
-    // cdmp.asi.old). Start/Install, Turn off/on and Remove must all leave the newer cdmp.asi alone.
+    // No downgrade after the mod's own update: the mod swaps in place (src/mod/updater.cpp: cdmp-core.dll = the new
+    // version, the loaded one becomes cdmp-core.dll.old). Start/Install, Turn off/on and Remove leave it alone.
     {
         var ddir = Path.Combine(Path.GetTempPath(), "cdmp_nodowngrade_test_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(ddir);
         File.WriteAllText(Path.Combine(ddir, Game.Exe), "stand-in");
-        Mod.Install(ddir);  // the launcher's own (older) build + loader
-        var updated = FakeAsi(98, 7, 6, "self-updated");
-        File.Move(Path.Combine(ddir, "cdmp.asi"), Path.Combine(ddir, "cdmp.asi.old"));
-        File.WriteAllBytes(Path.Combine(ddir, "cdmp.asi"), updated);
+        Mod.TestCoreKey = null;
+        Mod.Install(ddir);  // the launcher's own (older) build + loaders
+        Mod.TestCoreKey = tq.X!.Concat(tq.Y!).ToArray();
+        var dcore = Path.Combine(ddir, "cdmp-core.dll");
+        var updated = Signed(FakeAsi(98, 7, 6, "self-updated"));
+        File.Move(dcore, dcore + ".old");
+        File.WriteAllBytes(dcore, updated);
         Check(Mod.State(ddir) == ModState.Installed, "no-downgrade: self-updated mod counts as installed (Start skips Install)");
-        Check(!Mod.Install(ddir) && File.ReadAllBytes(Path.Combine(ddir, "cdmp.asi")).SequenceEqual(updated), "no-downgrade: Install keeps the self-updated mod");
+        Check(!Mod.Install(ddir) && File.ReadAllBytes(dcore).SequenceEqual(updated), "no-downgrade: Install keeps the self-updated mod");
         Mod.TurnOff(ddir);
         Mod.TurnOn(ddir);
         Check(Mod.InstalledVersion(ddir) == new Version(98, 7, 6), "no-downgrade: off/on keeps the self-updated mod");
-        Check(!Mod.Install(ddir, FakeAsi(98, 7, 5, "older download")) && Mod.InstalledVersion(ddir) == new Version(98, 7, 6),
+        Check(!Mod.Install(ddir, Signed(FakeAsi(98, 7, 5, "older download"))) && Mod.InstalledVersion(ddir) == new Version(98, 7, 6),
               "no-downgrade: an older verified download doesn't replace it either");
+        // Old layout with a newer SIGNED mod as cdmp.asi (it updated itself before switching): kept, moved to the core.
+        File.Delete(dcore);
+        var legacy = Signed(FakeAsi(98, 8, 0, "legacy newer, Crimson Desert Multiplayer"));
+        File.WriteAllBytes(Path.Combine(ddir, "cdmp.asi"), legacy);
+        Check(Mod.State(ddir) == ModState.Outdated, "old layout with a newer mod: Start still moves it");
+        Mod.Install(ddir);
+        Check(Mod.HasSignedLoader(ddir) && File.ReadAllBytes(dcore).SequenceEqual(legacy), "old layout: its newer signed mod became cdmp-core.dll");
         Directory.Delete(ddir, true);
     }
+    Mod.TestCoreKey = null;
 }
 {
     // Self-update file swap: a stand-in exe replaced by a real versioned file (this launcher build's own dll).

@@ -5,6 +5,7 @@
 //   cdmp-update 1
 //   mod <a.b.c> <game PE timestamp, 8 hex> <sha256 hex> <size> <https url>
 //   launcher <a.b.c> <sha256 hex> <size> <https url>
+//   loader <a.b.c> <sha256 hex> <size> <https url>         (12-17: the signed cdmp.asi loader, src/loader)
 //   notice <info|warn> <text to the end of the line>       (a message for everyone)
 //   status <game PE timestamp> <ok|off> <text to the end of the line>
 //                                    (off = co-op known broken on that game build)
@@ -52,8 +53,15 @@ struct BuildStatus {
     bool off = false;  // co-op is known not to work on this build
     std::string text;
 };
+struct LoaderEntry {
+    Version version;
+    std::string sha256;  // 64 lowercase hex digits
+    uint64_t size = 0;
+    std::string url;
+};
 struct Manifest {
     std::vector<ModEntry> mods;
+    std::optional<LoaderEntry> loader;  // the last valid loader line
     std::optional<Notice> notice;      // the last valid notice line
     std::vector<BuildStatus> statuses;  // one per game build (the last line wins)
 };
@@ -81,6 +89,19 @@ std::string sha256_hex(const void* data, size_t size);
 // ECDSA P-256 / SHA-256 check of `sig` (64 B r||s) over `data` with the raw
 // public key X||Y (64 B).
 bool verify_signature(const uint8_t (&public_key)[64], std::string_view data, const std::vector<uint8_t>& sig);
+
+// 12-17: signed mod files. cdmp-core.dll (the mod, loaded by the Authenticode-signed loader cdmp.asi,
+// src/loader) ends in a 72-byte trailer that Windows ignores: a 64-byte ECDSA P-256 signature (r||s, the
+// update key) over SHA-256 of every byte before the trailer, then the 8 bytes "CDMPSIG1". The loader only
+// loads a core whose trailer verifies, so a mod update needs no new code-signing certificate signature.
+// tools/update/publish_update.py appends it to every mod it publishes.
+inline constexpr char kCoreMagic[8] = {'C', 'D', 'M', 'P', 'S', 'I', 'G', '1'};
+inline constexpr size_t kCoreTrailer = 64 + sizeof kCoreMagic;
+inline constexpr const wchar_t* kCoreName = L"cdmp-core.dll";
+// The file carries the trailer (says nothing about whether it verifies).
+bool has_core_trailer(std::string_view file);
+// The trailer is there and signs the rest of the file under `public_key`.
+bool verify_core(const uint8_t (&public_key)[64], std::string_view file);
 
 // Tests only: signs `data` with a fresh throwaway P-256 key; its public half
 // in `public_key`. False if BCrypt failed.

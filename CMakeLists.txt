@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CrimsonDesertMultiplayer VERSION 0.5.115 LANGUAGES CXX)
+project(CrimsonDesertMultiplayer VERSION 0.5.116 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build with MSVC for x64 (the game is 64-bit Windows only). Use scripts/build.ps1.")
@@ -147,6 +147,20 @@ target_sources(cdmp_mod PRIVATE ${CMAKE_BINARY_DIR}/generated/cdmp_version.rc)
 # built it (it named the user's folders).
 target_link_options(cdmp_mod PRIVATE "/PDBALTPATH:cdmp.pdb")
 
+# 12-17: the signed loader. Installed as cdmp.asi, Authenticode-signed ONCE; it loads cdmp-core.dll (the mod
+# above, published with our own signature appended - tools/update/publish_update.py) only if that signature
+# verifies. Change it rarely: every change is a new signed file. Its version is its own (1.x).
+set(CDMP_LOADER_MAJOR 1)
+set(CDMP_LOADER_MINOR 0)
+set(CDMP_LOADER_PATCH 0)
+set(CDMP_LOADER_VERSION "${CDMP_LOADER_MAJOR}.${CDMP_LOADER_MINOR}.${CDMP_LOADER_PATCH}")
+configure_file(cmake/cdmp_loader.rc.in ${CMAKE_BINARY_DIR}/generated/cdmp_loader.rc @ONLY)
+add_library(cdmp_loader SHARED src/loader/loader.cpp ${CMAKE_BINARY_DIR}/generated/cdmp_loader.rc)
+cdmp_strict(cdmp_loader)
+target_link_libraries(cdmp_loader PRIVATE cdmp_common)
+set_target_properties(cdmp_loader PROPERTIES OUTPUT_NAME "cdmp-loader" PREFIX "" SUFFIX ".asi")
+target_link_options(cdmp_loader PRIVATE "/PDBALTPATH:cdmp-loader.pdb" /OPT:REF /OPT:ICF)
+
 # Tools for single-PC development.
 add_executable(cdmp_peer tools/peer_sim/main.cpp)
 cdmp_strict(cdmp_peer)
@@ -192,4 +206,5 @@ enable_testing()
 add_executable(cdmp_tests tests/tests.cpp)
 cdmp_strict(cdmp_tests)
 target_link_libraries(cdmp_tests PRIVATE cdmp_common)
+target_compile_definitions(cdmp_tests PRIVATE CDMP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_test(NAME unit COMMAND cdmp_tests)

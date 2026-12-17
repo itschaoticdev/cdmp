@@ -770,8 +770,9 @@ public sealed class MainForm : Form
             {
                 try
                 {
-                    var data = File.ReadAllBytes(Path.Combine(keepBin, Mod.AsiName));
-                    if (Mod.AsiVersion(data) == have) (_pendingMod, _pendingModVersion, _pendingModPe) = (data, have, keepPe);
+                    var data = File.ReadAllBytes(Mod.ModFile(keepBin));
+                    // Only a signed one can go back (the signed loader runs nothing else).
+                    if (Mod.AsiVersion(data) == have && Mod.VerifyCore(data)) (_pendingMod, _pendingModVersion, _pendingModPe) = (data, have, keepPe);
                 }
                 catch (IOException) { }
             }
@@ -782,6 +783,7 @@ public sealed class MainForm : Form
                 {
                     var data = await Updater.DownloadAsync(mod, launcher: false);
                     if (Mod.AsiVersion(data) != mod.Version) throw new InvalidDataException("the file's version differs");
+                    if (!Mod.VerifyCore(data)) throw new InvalidDataException("the file carries no CDMP signature");
                     (_pendingMod, _pendingModVersion, _pendingModPe) = (data, mod.Version, pe);
                     notes.Add($"Mod {mod.Version} downloaded; Start installs it.");
                     RefreshGame();

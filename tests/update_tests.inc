@@ -45,6 +45,15 @@ void test_update_manifest() {
     CHECK(!newer_mod(*m, 0x12345678, *parse_version("0.0.1")));  // other game build: nothing
     e = newer_mod(*m, 0x6AE58024, *parse_version("0.4.5"));
     CHECK(e && to_string(e->version) == "0.5.0");
+    CHECK(!m->loader);
+    // 12-17: the signed loader's line; a bad one is skipped, the last good one counts.
+    const std::string lurl = "https://cdmp.breakneckhosting.com/update/files/cdmp-loader-1.0.0.asi";
+    const auto ml = parse_manifest("cdmp-update 1\nloader 1.0.0 " + sha + " 200000 " + lurl +
+                                   "\nloader 2.0.0 " + sha + " 200000 https://evil.example.com/l.asi"
+                                   "\nloader 1.0.1 " + std::string(63, 'a') + " 200000 " + lurl +
+                                   "\nloader 1.0.2 " + sha + " 0 " + lurl + "\n");
+    CHECK(ml && ml->loader && to_string(ml->loader->version) == "1.0.0" && ml->loader->size == 200000 &&
+          ml->loader->url == lurl && ml->mods.empty());
     // Header must be first and exact; CRLF tolerated.
     CHECK(!parse_manifest("cdmp-update 2\n"));
     CHECK(!parse_manifest(""));
@@ -149,4 +158,36 @@ void test_update_crypto() {
     CHECK(vsig && verify_signature(vpub, vbody, *vsig));
     const auto vm = parse_manifest(vbody);
     CHECK(vm && vm->mods.size() == 1 && newer_mod(*vm, 0x6B07E5E9, *parse_version("0.4.5")));
+
+    // Signed core files (12-17): body + sig(64) + "CDMPSIG1"; the loader checks exactly this.
+    const std::string body = "MZ pretend core dll body " + std::string(5000, '\x5a');
+    std::vector<uint8_t> csig;
+    uint8_t cpub[64] = {};
+    CHECK(sign_with_throwaway_key(body, cpub, csig) && csig.size() == 64);
+    std::string core = body + std::string(csig.begin(), csig.end()) + std::string(kCoreMagic, sizeof kCoreMagic);
+    CHECK(has_core_trailer(core) && verify_core(cpub, core));
+    CHECK(!has_core_trailer(body) && !verify_core(cpub, body));
+    CHECK(!verify_core(vpub, core));  // another key
+    std::string flipped = core;
+    flipped[100] ^= 1;  // the code changed after signing
+    CHECK(has_core_trailer(flipped) && !verify_core(cpub, flipped));
+    std::string extra = core + "x";  // bytes after the trailer: no trailer at the end any more
+    CHECK(!has_core_trailer(extra) && !verify_core(cpub, extra));
+    CHECK(!verify_core(cpub, std::string(kCoreMagic, sizeof kCoreMagic)));  // magic alone, too short
+    // tools/update/test_core_vector.bin: made by publish_update.py sign_core() with the TEST key above.
+    if (FILE* f = std::fopen(CDMP_SOURCE_DIR "/tools/update/test_core_vector.bin", "rb")) {
+        std::string v(1 << 16, '\0');
+        v.resize(std::fread(v.data(), 1, v.size(), f));
+        std::fclose(f);
+        const char* kCoreHex = "0e5aba1e8d09266e21eca37196ed3b04e3ddcb412ddb6ffbdff46ad89d3fab35"
+                               "71b42780f0d3bbdfc17608905b69183da6376669bf028c6829f6472bad7553cf";
+        uint8_t kpub[64];
+        for (int i = 0; i < 64; ++i) {
+            auto nib = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+            kpub[i] = static_cast<uint8_t>(nib(kCoreHex[2 * i]) << 4 | nib(kCoreHex[2 * i + 1]));
+        }
+        CHECK(verify_core(kpub, v) && !verify_core(vpub, v));
+    } else {
+        CHECK(!"tools/update/test_core_vector.bin missing");
+    }
 }

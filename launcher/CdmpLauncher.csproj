@@ -23,7 +23,9 @@
 
   <ItemGroup>
     <!-- what the launcher installs into the game's bin64 folder -->
-    <EmbeddedResource Include="..\dist\cdmp.asi" LogicalName="payload.cdmp.asi" />
+    <!-- 12-17: the mod (signed with the update key by publish_update.py sign-core) and the code-signed loader. -->
+    <EmbeddedResource Include="..\dist\cdmp-core.dll" LogicalName="payload.cdmp-core.dll" />
+    <EmbeddedResource Include="..\dist\cdmp-loader.asi" LogicalName="payload.cdmp-loader.asi" />
     <EmbeddedResource Include="..\third_party\ultimate-asi-loader\v9.7.4\dinput8.dll" LogicalName="payload.winmm.dll" />
     <EmbeddedResource Include="..\kit\public\cdmp.ini.anfitrion" LogicalName="template.host.ini" />
     <EmbeddedResource Include="..\kit\public\cdmp.ini.invitado" LogicalName="template.guest.ini" />

@@ -8,6 +8,12 @@
 // renamed to cdmp.asi.old (Windows allows renaming a loaded DLL) and the new
 // one takes its name. The game keeps the old one loaded; the new version runs
 // from the next start. cdmp.asi.old goes at the next start.
+//
+// 12-17, signed loader: cdmp.asi is now a small code-signed loader and the mod is cdmp-core.dll, which ends
+// in our own signature (common/update_manifest.h verify_core); the loader runs nothing else. Updates then go
+// to cdmp-core.dll (same swap) and must carry that signature. An install from before (cdmp.asi = the mod)
+// switches itself once the list has a loader line and its own file is signed; a newer loader on the list
+// replaces cdmp.asi the same way.
 
 #include <string>
 
@@ -15,7 +21,7 @@ namespace cdmp::updater {
 
 struct Settings {
     bool enabled = true;
-    std::wstring asi_path;  // our own module file
+    std::wstring asi_path;  // our own module file: cdmp-core.dll under the loader, else cdmp.asi
     std::string version;    // CDMP_VERSION, "0.4.6"
 };
 void start(const Settings& s);

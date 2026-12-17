@@ -114,6 +114,20 @@ std::optional<Manifest> parse_manifest(std::string_view text) {
             m.statuses.push_back(std::move(st));
             continue;
         }
+        if (f.size() == 5 && f[0] == "loader") {
+            LoaderEntry l;
+            const auto v = parse_version(f[1]);
+            if (!v || f[2].size() != 64 || !is_hex(f[2]) || !parse_num(f[3], l.size) || l.size == 0 ||
+                l.size > kMaxModBytes || !url_ok(f[4])) {
+                continue;
+            }
+            l.version = *v;
+            l.sha256.assign(f[2]);
+            for (char& c : l.sha256) c = static_cast<char>(c >= 'A' && c <= 'F' ? c - 'A' + 'a' : c);
+            l.url.assign(f[4]);
+            m.loader = std::move(l);
+            continue;
+        }
         if (f.size() != 6 || f[0] != "mod") continue;
         ModEntry e;
         const auto v = parse_version(f[1]);
@@ -231,6 +245,18 @@ bool sign_with_throwaway_key(std::string_view data, uint8_t (&public_key)[64], s
     BCryptDestroyKey(key);
     if (ok) std::memcpy(public_key, blob.xy, 64);
     return ok;
+}
+
+bool has_core_trailer(std::string_view file) {
+    return file.size() > kCoreTrailer &&
+           std::memcmp(file.data() + file.size() - sizeof kCoreMagic, kCoreMagic, sizeof kCoreMagic) == 0;
+}
+
+bool verify_core(const uint8_t (&public_key)[64], std::string_view file) {
+    if (!has_core_trailer(file)) return false;
+    const size_t body = file.size() - kCoreTrailer;
+    const auto* sig_at = reinterpret_cast<const uint8_t*>(file.data() + body);
+    return verify_signature(public_key, file.substr(0, body), std::vector<uint8_t>(sig_at, sig_at + 64));
 }
 
 }  // namespace cdmp::update
