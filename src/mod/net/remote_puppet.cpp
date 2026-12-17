@@ -1335,6 +1335,25 @@ void layer_play2_read(safetyhook::Context& ctx) {
     ctx.rip = g_layer_play2_resume;
 }
 
+// off::kLayerBlendCallSite (0.5.117): the blend call whose callee reads [[rbx]+0x10]+0x11D unchecked.
+SafetyHookMid g_layer_blend_hook;
+std::atomic<uint64_t> g_layer_blend_skipped{0};
+uint64_t g_layer_blend_skipped_logged = 0;
+uintptr_t g_layer_blend_resume = 0;
+
+void layer_blend_call(safetyhook::Context& ctx) {
+    __try {
+        if (ctx.rbx != 0) {
+            const uintptr_t first = *reinterpret_cast<const uintptr_t*>(ctx.rbx);
+            if (first != 0 && *reinterpret_cast<const uintptr_t*>(first + 0x10) != 0) return;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        // unreadable: skip it as well
+    }
+    g_layer_blend_skipped.fetch_add(1, std::memory_order_relaxed);
+    ctx.rip = g_layer_blend_resume;
+}
+
 // Guard fallback (0.5.42). Another mod can already sit on a guard site: Arnaldo 12-06 22:43,
 // 0.5.41: "layer record read (exe+0x266F61D) not recognised: ... E9 5C 0D 98 FD" - a jump at
 // the very instruction our mid hook takes, so that guard stayed off and the crash it stops
@@ -3833,6 +3852,16 @@ void puppet_tick() {
             g_lookup_skipped_logged = looks;
         }
     }
+    if (const uint64_t n = g_layer_blend_skipped.load(std::memory_order_relaxed); n != g_layer_blend_skipped_logged) {
+        static uint64_t last_log = 0;
+        const uint64_t now = steady_ms();
+        if (g_layer_blend_skipped_logged == 0 || now - last_log >= 5000) {
+            log::info("Puppet: a layer blend call met an empty record; the call that crashed (exe+0x{:X}) "
+                      "was skipped {} times", off::kLayerBlendCallSite + 0x1B, n);
+            last_log = now;
+            g_layer_blend_skipped_logged = n;
+        }
+    }
     if (const uint64_t plays = g_layer_play_skipped.load(std::memory_order_relaxed); plays != g_layer_play_skipped_logged) {
         static uint64_t last_log = 0;
         const uint64_t now = steady_ms();
@@ -4422,6 +4451,18 @@ bool puppet_install_layer_guards() {
                     log::warn("Puppet: layer play read (exe+0x{:X}) not recognised: not guarded",
                               off::kLayerPlaySite + off::kLayerPlayHookAt);
                 }
+                uint8_t s8[sizeof off::kLayerBlendCallSiteHead];
+                if (game::safe_read(base + off::kLayerBlendCallSite, s8, sizeof s8) &&
+                    std::memcmp(s8, off::kLayerBlendCallSiteHead, sizeof s8) == 0) {
+                    g_layer_blend_resume = base + off::kLayerBlendCallSite + off::kLayerBlendCallResume;
+                    auto blend = safetyhook::MidHook::create(reinterpret_cast<void*>(base + off::kLayerBlendCallSite),
+                                                             layer_blend_call);
+                    if (blend) g_layer_blend_hook = std::move(*blend);
+                }
+                if (!g_layer_blend_hook) {
+                    log::warn("Puppet: layer blend call (exe+0x{:X}) not recognised: not guarded",
+                              off::kLayerBlendCallSite);
+                }
                 uint8_t s7[sizeof off::kLayerPlaySite2Head];
                 if (game::safe_read(base + off::kLayerPlaySite2, s7, sizeof s7) &&
                     std::memcmp(s7, off::kLayerPlaySite2Head, sizeof s7) == 0) {
@@ -4597,10 +4638,11 @@ bool puppet_install_layer_guards() {
             g_layer_record_hook = {};
             g_layer_play_hook = {};
             g_layer_play2_hook = {};
+            g_layer_blend_hook = {};
             return false;
         }
         log::info("Puppet: action-layer crash guard installed (layer read guard {}, record guard {}, play guard {}, "
-                  "second play guard {}, third layer read {}, fourth layer read {}, fifth layer read {})",
+                  "second play guard {}, blend call guard {}, third layer read {}, fourth layer read {}, fifth layer read {})",
                   g_layer_read_fixed ? (g_layer_read_hook ? "on, blank stand-in + entry check" : "on, blank stand-in")
                   : g_layer_read_hook ? "on, skip" : "OFF",
                   g_layer_record_hook                       ? "on"
@@ -4608,6 +4650,7 @@ bool puppet_install_layer_guards() {
                                                                       : "OFF",
                   g_layer_play_hook ? "on" : (g_fb_handler && g_fb_play) ? "fallback" : "OFF",
                   g_layer_play2_hook ? "on" : (g_fb_handler && g_fb_play2) ? "fallback" : "OFF",
+                  g_layer_blend_hook ? "on" : "OFF",
                   g_layer_fix3_hook ? "on" : "OFF", g_layer_fix4_hook ? "on" : "OFF",
                   g_layer_fix5_hook ? "on" : "OFF");
     }

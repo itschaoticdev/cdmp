@@ -398,6 +398,18 @@ inline constexpr uint8_t kLayerPlaySite2Head[] = {0x48, 0x8B, 0x41, 0x30, 0x48, 
                                                   0x48, 0x8B, 0x50, 0x18, 0x48, 0x8B, 0x42, 0x28, 0x0F, 0xB6, 0x68, 0x7E, 0x48, 0x8B, 0x41, 0x08};
 inline constexpr uint32_t kLayerPlay2HookAt = 0x1F;  // mov rax, [rdx+0x28]
 inline constexpr uint32_t kLayerPlay2Resume = 0x27;  // mov rax, [rcx+8]
+// 0.5.117: further down the kLayerPlaySite function, a blend call through [[[r15+8]+0x68]+0x170]
+// (vtable +0x140, r8 = rbx) goes to 0xB16580, which reads [[rbx]+0x10]+0x11D with no check
+// (MoustiKas 2026-12-17 17:19:06, 0.5.116 guest: "Fault exe+0xB1659C reading 0x11D", enemy copy
+// 0xB01F000E restored to no action 73 ms before, kLayerPlaySite guard skipped on the same update;
+// the game crashed). A mid hook at the site (mov rax,[r15+8]) jumps past the call to +0x21
+// (mov rax,[r15]: rax is reloaded, the call's result is never used) when rbx, [rbx] or
+// [[rbx]+0x10] is null - only where the game would fault anyway. Bytes unique on 4014 and 4090.
+inline constexpr uintptr_t kLayerBlendCallSite = 0x2690E4C;
+inline constexpr uint8_t kLayerBlendCallSiteHead[] = {0x49, 0x8B, 0x47, 0x08, 0x48, 0x8B, 0x48, 0x68, 0x48, 0x8B, 0x89, 0x70, 0x01,
+                                                      0x00, 0x00, 0x48, 0x8B, 0x01, 0x4C, 0x8B, 0xCF, 0x4C, 0x8B, 0xC3, 0x49, 0x8B,
+                                                      0xD4, 0xFF, 0x90, 0x40, 0x01, 0x00, 0x00};
+inline constexpr uint32_t kLayerBlendCallResume = 0x21;  // mov rax, [r15]
 // Seventh (0.5.45): 0xB9E430, called per entry by the loop at 0x9C32DDE (0x150-byte entries),
 // takes a table pointer for the entry from 0x2529E20 and reads its +8 with no check (Azero273
 // 2026-12-07 06:09 session, 0.5.43 host: "Fault exe+0xB9E4CF reading 0x8", rbx 0, 0.14 s after
