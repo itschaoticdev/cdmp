@@ -395,6 +395,34 @@ constexpr uint64_t kRemoteWorldFreshMs = 1500;
 std::atomic<uint64_t> g_parents_flattened{0};
 std::atomic<uint64_t> g_origin_fixed{0};
 uint64_t g_parents_flattened_logged = 0, g_origin_fixed_logged = 0;  // puppet_tick only
+// 0.5.119: whose positions those were (MoustiKas/YeaZy 12-17: 1438 in 40 s both ways, cause unknown):
+// the other player's Moves, their actions, the horse copy, enemy copies, anything else.
+enum OriginKind : int { kOriginPlayerMove, kOriginPlayerAction, kOriginHorse, kOriginEnemy, kOriginOther, kOriginKinds };
+std::atomic<uint64_t> g_origin_by_kind[kOriginKinds]{};
+std::atomic<bool> g_origin_sampled[kOriginKinds]{};
+
+int origin_kind(uint32_t key, bool move) {
+    if (key == kPuppetPlayer || key == kPuppetBody) return move ? kOriginPlayerMove : kOriginPlayerAction;
+    if (key == kPuppetHorse) return kOriginHorse;
+    if (is_enemy_copy_key(key)) return kOriginEnemy;
+    return kOriginOther;
+}
+
+// The first one of each kind, as it came (before the fix): which fields were at the origin.
+void log_origin_sample(const Bytes& ack, size_t base, uint32_t key, int kind) {
+    if (g_origin_sampled[kind].exchange(true)) return;
+    static constexpr const char* kNames[kOriginKinds] = {"the other player's Move", "the other player's action",
+                                                         "the horse copy", "an enemy copy", "another actor"};
+    float w[3], l[3], pw[3];
+    std::memcpy(w, ack.data() + base + move_parent::kWorldPos, 12);
+    std::memcpy(l, ack.data() + base + move_parent::kLocalPos, 12);
+    std::memcpy(pw, ack.data() + base + move_parent::kPathWorld, 12);
+    log::info("Puppet: map-origin position from {} 0x{:08X} (first of its kind): +04 ({:.2f}, {:.2f}, {:.2f}) | "
+              "Path.local ({:.2f}, {:.2f}, {:.2f}) | Path.world ({:.2f}, {:.2f}, {:.2f}) | they are at ({:.1f}, "
+              "{:.1f}, {:.1f})",
+              kNames[kind], key, w[0], w[1], w[2], l[0], l[1], l[2], pw[0], pw[1], pw[2], g_remote_world[0],
+              g_remote_world[1], g_remote_world[2]);
+}
 
 // A MoveData (move_parent.h) at `base` of an Ack whose key is at 0: its parent
 // goes unless it is our horse copy that exists, and with it the relative
@@ -415,8 +443,16 @@ void settle_parent(Bytes& ack, size_t base) {
         if (keep_parent(ack, base + move_parent::kParent)) return;
         move_parent::flatten(ack, base, last_good);
         g_parents_flattened.fetch_add(1, std::memory_order_relaxed);
-    } else if (move_parent::fix_origin(ack, base, last_good)) {
-        g_origin_fixed.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        const auto p = move_parent::world_pos(ack, base);
+        const bool at_origin = !p || move_parent::near_origin(p->data());
+        const Bytes before = at_origin && !g_origin_sampled[origin_kind(key, base == 0)].load() ? ack : Bytes{};
+        if (at_origin && move_parent::fix_origin(ack, base, last_good)) {
+            const int kind = origin_kind(key, base == 0);
+            if (!before.empty()) log_origin_sample(before, base, key, kind);
+            g_origin_by_kind[kind].fetch_add(1, std::memory_order_relaxed);
+            g_origin_fixed.fetch_add(1, std::memory_order_relaxed);
+        }
     }
     if (const auto p = move_parent::world_pos(ack, base); p && !move_parent::near_origin(p->data())) {
         if (g_last_world.size() > 4096) g_last_world.clear();
@@ -3775,8 +3811,11 @@ void puppet_tick() {
             (g_parents_flattened_logged + g_origin_fixed_logged == 0 || now - last_log >= 10000)) {
             log::info("Puppet: {} moves/actions had a parent we cannot use (horse not here, the sender's own "
                       "actors): put in world position instead of relative; {} positions at the map origin "
-                      "replaced by the copy's last real one",
-                      flat, fixed);
+                      "replaced by the copy's last real one (their Moves {}, their actions {}, horse {}, enemy "
+                      "copies {}, other {})",
+                      flat, fixed, g_origin_by_kind[kOriginPlayerMove].load(), g_origin_by_kind[kOriginPlayerAction].load(),
+                      g_origin_by_kind[kOriginHorse].load(), g_origin_by_kind[kOriginEnemy].load(),
+                      g_origin_by_kind[kOriginOther].load());
             last_log = now;
             g_parents_flattened_logged = flat;
             g_origin_fixed_logged = fixed;
