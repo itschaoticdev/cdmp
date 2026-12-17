@@ -110,14 +110,30 @@ def ok(i, j):
     return fps.get(len(fp_)) == fp_
 
 A, B = len(old_list), len(new_list)
-L = [[0] * (B + 1) for _ in range(A + 1)]
-for i in range(A - 1, -1, -1):
+# 12-17 (1.0.0.4090): the table moved (+0x4000..) AND ~900 messages' slot code was recompiled, so neither
+# rule above names them - and the fingerprint alignment paired 6 neighbours wrongly (ApplyBuffAck ->
+# UnapplyBuffAck). When the WHOLE table is the same - every static instance, in address order, with the
+# same (kind, opcode) - a message is the one at the same place in the table.
+all_old = sorted(csv.DictReader(open(old_cat)), key=lambda r: int(r["instance"], 16))
+new_sorted = sorted(inst)
+same_table = (len(all_old) == len(new_sorted) and
+              [(int(r["kind"], 16), int(r["opcode"])) for r in all_old] ==
+              [struct.unpack_from("<II", img, r + 8) for r in new_sorted])
+if same_table:
+    name_at = {new_sorted[k]: all_old[k]["name"] for k in range(len(all_old))}
+    where = {nm: r for r, nm in name_at.items()}
+    idx_new = {e[0]: j for j, e in enumerate(new_list)}
+    pairs = [(i, idx_new[where[n_]]) for i, (n_, _k, _fp) in enumerate(old_list)
+             if n_ in where and new_list[idx_new[where[n_]]][2] is not None]
+    print(f"  same table: {len(all_old)} instances, identical (kind, opcode) in address order - named by position")
+L = [[0] * (B + 1) for _ in range(A + 1)] if not same_table else []
+for i in (range(A - 1, -1, -1) if not same_table else []):
     Li, Li1 = L[i], L[i + 1]
     for j in range(B - 1, -1, -1):
         Li[j] = Li1[j + 1] + 1 if ok(i, j) else max(Li1[j], Li[j + 1])
 i = j = 0
-pairs = []
-while i < A and j < B:
+if not same_table: pairs = []
+while not same_table and i < A and j < B:
     if ok(i, j) and L[i][j] == L[i + 1][j + 1] + 1:
         pairs.append((i, j)); i += 1; j += 1
     elif L[i + 1][j] >= L[i][j + 1]:
@@ -141,6 +157,6 @@ if isinstance(d_new["classes"], dict):
 else:
     d_new["classes"].extend(fresh)
 json.dump(d_new, open(new_rtti, "w"), indent=1)
-print(f"{len(inst)} instances in NEW (OLD catalog {len(old_list)}): {len(pairs)} named by ordered slot-fingerprint "
+print(f"{len(inst)} instances in NEW (OLD catalog {len(old_list)}): {len(pairs)} named by " + ("position (same table)" if same_table else "ordered slot-fingerprint") + " "
       f"alignment (fingerprint or same address + id), {unnamed} unnamed (new messages), {len(gone)} OLD unmatched, {novt} without one own vtable; "
       f"{len(fresh)} classes added to {new_rtti}")
