@@ -395,6 +395,11 @@ public:
             log::info("Local player: {}", status);
             status_ = status;
         }
+        net::sniffer_note_local_read(
+            last_ ? PlacedGate::Read::Placed
+            : (status.find("no controlled actor") != std::string::npos || status.find("actor parked") != std::string::npos)
+                ? PlacedGate::Read::Unplaced
+                : PlacedGate::Read::Unknown);
         if (!last_) return std::nullopt;
 
         proto::PlayerState s;

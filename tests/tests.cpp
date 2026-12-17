@@ -29,6 +29,7 @@
 #include "common/layout_search.h"
 #include "common/load_transform.h"
 #include "common/move_parent.h"
+#include "common/placed_gate.h"
 #include "common/jump_confirm.h"
 #include "common/edge_arrow.h"
 #include "common/copy_retry.h"
@@ -1444,6 +1445,7 @@ void test_enemy_zone_machine() {
 #include "edge_arrow_tests.inc"
 #include "copy_retry_tests.inc"
 #include "key_context_tests.inc"
+#include "placed_gate_tests.inc"
 
 }  // namespace
 
@@ -1511,6 +1513,7 @@ int main() {
     test_minigames_feed();
     test_minigames_duel();
     test_ride_math();
+    test_placed_gate();
     test_enemy_ride_filter();
     test_overlay_fault_suspect();
     test_layout_camera_search();

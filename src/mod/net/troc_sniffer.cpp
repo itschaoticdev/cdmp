@@ -203,6 +203,15 @@ bool world_loading() {
     return !over;
 }
 
+// 0.5.121 (placed_gate.h): our character not placed, no loading screen. Under the mutex.
+std::mutex g_placed_mutex;
+PlacedGate g_placed;
+
+bool placed_hold() {
+    std::lock_guard lock(g_placed_mutex);
+    return g_placed.hold(GetTickCount64());
+}
+
 bool guarded_post(void* net, uint32_t session, const uint8_t* pkt, uint16_t size, uint8_t channel,
                   uint16_t flags) {
     __try {
@@ -311,7 +320,7 @@ void on_recv_packet(safetyhook::Context& ctx) {
         log::info("World: loading over (LoadingCompleteAck); our packets go in again in {} ms", kAfterLoadingMs);
     }
     if (!g_injection_enabled) return;
-    const bool loading = world_loading();
+    const bool loading = world_loading() || placed_hold();
     // Held meanwhile: overdue movement still goes (the queue would fill up and
     // turn away loads and removals, review of c787c08).
     if (loading) puppet_drop_stale_movement();
@@ -716,6 +725,22 @@ bool head_matches(uintptr_t addr, const uint8_t* expected, size_t n) {
 }  // namespace
 
 bool sniffer_world_loading() { return world_loading(); }
+
+void sniffer_note_local_read(PlacedGate::Read r) {
+    bool changed, unplaced;
+    {
+        std::lock_guard lock(g_placed_mutex);
+        changed = g_placed.note(r, GetTickCount64());
+        unplaced = g_placed.unplaced();
+    }
+    if (!changed) return;
+    if (unplaced) {
+        log::info("Inject: our character is not placed (respawn or teleport, no loading screen): what we put "
+                  "into the game waits until it is");
+    } else {
+        log::info("Inject: our character is placed again: what waited goes in after {} ms", PlacedGate::kSettleMs);
+    }
+}
 
 void sniffer_record_request(const std::string& ticket) {
     if (!capture::valid_ticket(ticket)) return;

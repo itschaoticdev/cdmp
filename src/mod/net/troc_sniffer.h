@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+#include "common/placed_gate.h"
+
 namespace cdmp::net {
 
 // `dir` is the mod's folder; `stop` is the mod-wide stop event. With
@@ -35,6 +37,10 @@ bool sniffer_inject_c2s(std::vector<uint8_t> packet);
 // The world is loading (GameLoadingStartReq until 1.5 s after
 // LoadingCompleteAck): nothing of ours goes in either way. Any thread.
 bool sniffer_world_loading();
+// 0.5.121: our character's placement as the player reader saw it (placed_gate.h), from every read.
+// While it is not placed (a respawn or teleport with no loading screen) and for 3 s after, nothing
+// of ours goes into the game, as during a loading screen. Any thread.
+void sniffer_note_local_read(PlacedGate::Read r);
 // What was delivered to the game for one enemy copy (log fragment): its Move
 // and StartAction Acks, how many while the game knew the actor, and their
 // timestamps against the client's game clock at delivery (first and last).
