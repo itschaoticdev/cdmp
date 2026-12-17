@@ -261,7 +261,13 @@ struct Pending {
     uint64_t due_ms;  // not delivered before this time
     bool movement;    // purged when the puppet goes away
     Bytes packet;
+    uint8_t tag = 0;  // kTag*: a group purged together
 };
+// 0.5.122: the horse copy's load and its first action wait in the queue (3 s after the rider's load).
+// When the rider goes before they are delivered they must go too: MoustiKas 12-17 18:29:57, a ride-follow
+// reload removed the rider and the horse, and the load queued for the old rider went in 0.5 s later
+// (RESTORE with no action on any layer, then the game died at exe+0xBFD965).
+constexpr uint8_t kTagHorseLoad = 1;
 
 SRWLOCK g_queue_lock = SRWLOCK_INIT;  // the NetworkThread only ever try-acquires
 std::deque<Pending> g_queue;          // ordered by due time
@@ -302,7 +308,7 @@ uint64_t g_restamped_logged = 0;  // puppet_tick only
 constexpr size_t kMaxQueued = 8192;
 std::atomic<uint64_t> g_queue_full_drops{0};
 
-void enqueue_at(Bytes packet, uint64_t due_ms, bool movement) {
+void enqueue_at(Bytes packet, uint64_t due_ms, bool movement, uint8_t tag = 0) {
     if (packet.size() > 5 + 0x7FC1) return;  // more than the game's own packets can hold
     AcquireSRWLockExclusive(&g_queue_lock);
     if (g_queue.size() >= kMaxQueued) {
@@ -319,8 +325,16 @@ void enqueue_at(Bytes packet, uint64_t due_ms, bool movement) {
     }
     auto it = std::upper_bound(g_queue.begin(), g_queue.end(), due_ms,
                                [](uint64_t due, const Pending& p) { return due < p.due_ms; });
-    g_queue.insert(it, {due_ms, movement, std::move(packet)});
+    g_queue.insert(it, {due_ms, movement, std::move(packet), tag});
     ReleaseSRWLockExclusive(&g_queue_lock);
+}
+
+// Drops every queued packet of the group; how many.
+size_t purge_tagged(uint8_t tag) {
+    AcquireSRWLockExclusive(&g_queue_lock);
+    const size_t n = std::erase_if(g_queue, [tag](const Pending& p) { return p.tag == tag; });
+    ReleaseSRWLockExclusive(&g_queue_lock);
+    return n;
 }
 
 // The other player's copy (and horse) movement only: enemy copies' is theirs.
@@ -2171,6 +2185,8 @@ bool puppet_remove() {
     }
     purge_movement();  // no movement for an actor that is about to disappear
     g_gap_ref_stale = true;
+    // A horse load not delivered yet never reached the game: it goes, and no remove for it.
+    const size_t stale_horse = purge_tagged(kTagHorseLoad);
     // RemoveActorAck payload: 04 00 00 00 00 | type | u32 key. The type byte
     // varies per actor kind and is not understood yet; 0x15 is the most common.
     bool horse = false;
@@ -2182,7 +2198,7 @@ bool puppet_remove() {
     bool kept = false;
     {
         std::lock_guard lock(g_mutex);
-        if (!g_horse_pending.empty()) horse = false;  // never loaded
+        if (!g_horse_pending.empty() || stale_horse) horse = false;  // never loaded
         g_horse_pending.clear();
         if (g_horse_kept) horse = true;  // left without its rider earlier
         if (horse && g_keep_horse) {
@@ -2194,6 +2210,9 @@ bool puppet_remove() {
         g_keep_horse = false;
     }
     if (kept) log::info("Puppet: the horse copy stays while its rider reloads");
+    if (stale_horse) {
+        log::info("Puppet: the horse copy's load had not gone in yet: dropped with its rider ({} packets)", stale_horse);
+    }
     if (horse) {
         Bytes payload = {0x04, 0x00, 0x00, 0x00, 0x00, 0x15, 0, 0, 0, 0};
         std::memcpy(payload.data() + 6, &kPuppetHorse, 4);
@@ -2219,6 +2238,7 @@ void puppet_forget() {
         g_horse_kept = g_keep_horse = false;
     }
     purge_movement();
+    purge_tagged(kTagHorseLoad);
     g_gap_ref_stale = true;
     AcquireSRWLockExclusive(&g_queue_lock);
     g_inject_clock.clear();  // no RemoveActorAck went in for it
@@ -2703,8 +2723,8 @@ void horse_event(proto::EventKind kind, const Bytes& payload_in, uint64_t now, u
         }
         // Same due time: the queue is stable, so the action lands right
         // behind the load (retried by the client until the horse exists).
-        enqueue_at(std::move(load), load_at, /*movement=*/false);
-        enqueue_at(make_packet(off::kOpStartActionAck, *first), load_at, /*movement=*/false);
+        enqueue_at(std::move(load), load_at, /*movement=*/false, kTagHorseLoad);
+        enqueue_at(make_packet(off::kOpStartActionAck, *first), load_at, /*movement=*/false, kTagHorseLoad);
         log::info("Puppet: horse load queued together with its first action ({} bytes)", payload.size());
         return;
     }
