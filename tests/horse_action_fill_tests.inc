@@ -27,6 +27,23 @@ void test_horse_action_fill() {
     // Their action has its own lower: never overwritten by the lower alone.
     CHECK(hf::choose(false, true, false, true, false, false, true) == F::None);
 
+    // 0.5.128: the built-in pair is a pair; applying one keeps the action's own key (+0x00).
+    CHECK(hf::is_pair(hf::kDefaultPair, sizeof hf::kDefaultPair));
+    CHECK(hf::u32_at(hf::kDefaultPair, hf::kUpperNew) == 0xE851DFDF);
+    CHECK(hf::u32_at(hf::kDefaultPair, hf::kLowerNew) == 0xF5150415);
+    {
+        std::vector<uint8_t> req(729, 0xAB);
+        const uint32_t copy_key = 0xB010F002;
+        std::memcpy(req.data(), &copy_key, 4);
+        std::vector<uint8_t> own(rec);
+        const uint32_t our_horse = 0xB0100003;
+        std::memcpy(own.data(), &our_horse, 4);  // learnt from our own horse
+        hf::apply_pair(req.data(), own.data());
+        CHECK(hf::u32_at(req.data(), 0) == copy_key);
+        CHECK(hf::u32_at(req.data(), hf::kUpperNew) == up && hf::u32_at(req.data(), hf::kLowerNew) == lo);
+        CHECK(req[hf::kRecordsLen] == 0xAB);  // nothing after the records
+    }
+
     // Save file round trip, wrong build, damage.
     const auto f = hf::to_file(0x6B2386B5, rec.data());
     CHECK(f.size() == hf::kFileLen);
