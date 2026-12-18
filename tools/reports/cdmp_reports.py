@@ -33,6 +33,7 @@ import argparse
 import json
 import os
 import re
+import sys
 import threading
 import time
 import urllib.parse
@@ -51,7 +52,37 @@ _RC = "[0-9A-HJKMNP-TV-Z]{4}"
 # Undashed form only with a letter past F: 16-digit hex (addresses, 0x7FFFFFFFFFFFFFFF) stays.
 ROOM_CODE = re.compile(r"\b{0}-{0}-{0}-{0}\b|\b(?=[0-9A-F]*[G-Z])[0-9A-HJKMNP-TV-Z]{{16}}\b".format(_RC))
 
-_lock = threading.Lock()
+class _TimedLock:
+    """threading.Lock that prints a line to the pm2 log when a wait or a hold takes long
+    (12-18: /api/rooms sometimes answered after 12-13 s; this says who held the lock)."""
+    SLOW = 1.0
+
+    def __init__(self):
+        self._l = threading.Lock()
+        self._holder = ""
+        self._since = 0.0
+
+    def __enter__(self):
+        t0 = time.perf_counter()
+        self._l.acquire()
+        t1 = time.perf_counter()
+        who = sys._getframe(1).f_code.co_name
+        if t1 - t0 > self.SLOW:
+            print("slow: {} waited {:.1f} s for the lock (last holder {})".format(who, t1 - t0, self._holder),
+                  flush=True)
+        self._holder, self._since = who, t1
+        return self
+
+    def __exit__(self, *exc):
+        held = time.perf_counter() - self._since
+        who = self._holder
+        self._l.release()
+        if held > self.SLOW:
+            print("slow: {} held the lock {:.1f} s".format(who, held), flush=True)
+        return False
+
+
+_lock = _TimedLock()
 _hits = {}            # ip -> [times]
 
 # POST /api/live: the mod's live log ([report] live_log=1, src/mod/live_log.cpp).
@@ -267,7 +298,8 @@ def live_append(root, batch, ip, now=None):
             existing = [f for f in os.listdir(live_dir) if f.endswith("-{}.log".format(sid[:8]))]
             if existing:  # the server restarted mid-session
                 path = os.path.join(live_dir, sorted(existing)[-1])
-                st = {"path": path, "bytes": os.path.getsize(path), "alerts": set(), "dropped": 0}
+                st = {"path": path, "bytes": os.path.getsize(path), "alerts": set(), "dropped": 0,
+                      "lock": threading.Lock()}
             else:
                 name = "{}-{}-{}.log".format(time.strftime("%Y%m%d-%H%M%S", time.localtime(now)),
                                              safe_name(batch["name"]), sid[:8])
@@ -277,9 +309,13 @@ def live_append(root, batch, ip, now=None):
                     time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)))
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(header)
-                st = {"path": path, "bytes": len(header), "alerts": set(), "dropped": 0}
+                st = {"path": path, "bytes": len(header), "alerts": set(), "dropped": 0,
+                      "lock": threading.Lock()}
                 new = True
             _live[sid] = st
+    # The append itself only holds this session's lock: a slow disk write (antivirus scan of
+    # the growing file) no longer stalls /api/rooms and every other session.
+    with st["lock"]:
         if st["bytes"] >= LIVE_SESSION_CAP:
             return None, "session limit"
         text = ""
@@ -647,6 +683,16 @@ def make_handler(root):
     class H(BaseHTTPRequestHandler):
         server_version = "cdmp-reports"
 
+        def handle_one_request(self):
+            t0 = time.perf_counter()
+            try:
+                super().handle_one_request()
+            finally:
+                took = time.perf_counter() - t0
+                if took > 2.0:
+                    print("slow: {} {} took {:.1f} s".format(getattr(self, "command", "?"),
+                                                             getattr(self, "path", "?")[:60], took), flush=True)
+
         def _send(self, code, obj):
             data = json.dumps(obj).encode()
             self.send_response(code)
@@ -807,7 +853,9 @@ def main():
     ap.add_argument("--dir", default=r"C:\cdmp_reports")
     a = ap.parse_args()
     os.makedirs(a.dir, exist_ok=True)
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(a.dir))
+    class Server(ThreadingHTTPServer):
+        request_queue_size = 128   # socketserver's 5 refuses connections in a burst (nginx + mods)
+    srv = Server(("127.0.0.1", a.port), make_handler(a.dir))
     print("cdmp-reports on 127.0.0.1:{} -> {}".format(a.port, a.dir), flush=True)
     srv.serve_forever()
 
