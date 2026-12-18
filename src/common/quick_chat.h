@@ -64,6 +64,17 @@ inline std::optional<Msg> decode(const std::vector<uint8_t>& b) {
 inline constexpr uint32_t kRaceCountdownMs = 3000;
 inline constexpr float kRaceFinishM = 12.0f;
 inline constexpr uint32_t kRaceMaxMs = 10 * 60 * 1000;
+// 0.5.127: no race to a pin either player stands at (Manu/felix 12-17: Ctrl+5 pinged Manu's own spot, Ctrl+6
+// raced to it, both stood there: "0.0 s vs 0.0 s"). Refused when either is closer than this (flat).
+inline constexpr float kRaceMinStartM = 30.0f;
+
+inline float flat_dist2(const proto::Vec3& a, const proto::Vec3& b) {
+    const float dx = a.x - b.x, dz = a.z - b.z;
+    return dx * dx + dz * dz;
+}
+inline bool race_pin_too_close(const proto::Vec3& pin, const proto::Vec3& at) {
+    return flat_dist2(pin, at) < kRaceMinStartM * kRaceMinStartM;
+}
 
 struct Race {
     bool on = false;
@@ -72,6 +83,7 @@ struct Race {
     float mine = -1.0f;           // our time (s), -1 = not finished
     float theirs = -1.0f;         // the other player's (s)
     bool announced = false;       // the result line was shown
+    bool left = false;            // we were outside the finish after GO (a start at the pin must leave first)
 
     void start(const proto::Vec3& t, uint32_t now_ms) {
         *this = Race{};
@@ -82,8 +94,12 @@ struct Race {
     // Our position this tick; returns our time when we just crossed the finish.
     std::optional<float> step(const proto::Vec3& at, uint32_t now_ms) {
         if (!on || mine >= 0.0f || static_cast<int32_t>(now_ms - go_ms) < 0) return std::nullopt;
-        const float dx = at.x - target.x, dz = at.z - target.z;
-        if (dx * dx + dz * dz > kRaceFinishM * kRaceFinishM) return std::nullopt;
+        if (flat_dist2(at, target) > kRaceFinishM * kRaceFinishM) {
+            left = true;
+            return std::nullopt;
+        }
+        // Standing at the pin when it starts (a race from an older build): leave the finish first.
+        if (!left) return std::nullopt;
         mine = static_cast<float>(now_ms - go_ms) / 1000.0f;
         return mine;
     }

@@ -498,6 +498,23 @@ void CoopLink::update_quick_chat(bool connected, uint32_t now_ms) {
             render::hud_notice(render::NoticeSlot::Chat, "Race: ping a spot first (Ctrl+5), then Ctrl+6", true, 5000, true);
             return;
         }
+        const uint32_t own = capture_own_player_key();
+        const auto at = own ? game::actor_world_position(own) : std::nullopt;
+        const auto& rs = session_.remote_state();
+        const bool we_close = at && quick_chat::race_pin_too_close(last_ping_, *at);
+        const bool they_close = rs && quick_chat::race_pin_too_close(last_ping_, rs->pos);
+        if (we_close || they_close) {
+            const std::string who = we_close && they_close ? std::string("you are both")
+                                    : we_close             ? std::string("you are")
+                                    : partner_.empty()     ? std::string("the other player is")
+                                                           : partner_ + " is";
+            render::hud_notice(render::NoticeSlot::Chat,
+                               std::format("Race: {} at the pin. Both move at least {:.0f} m away from it, then Ctrl+6",
+                                           who, quick_chat::kRaceMinStartM),
+                               true, 6000, true);
+            log::info("Co-op: race not started: {} within {:.0f} m of the pin", who, quick_chat::kRaceMinStartM);
+            return;
+        }
         m.kind = quick_chat::Kind::RaceStart;
         m.pos = last_ping_;
         mine = "You started a race to the pin";

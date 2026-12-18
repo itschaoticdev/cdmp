@@ -75,4 +75,16 @@ void test_quick_chat() {
         b.theirs = 15.0f;
         CHECK(std::string(b.result()) == "lost");
     }
+    {   // 0.5.127 Manu/felix 12-17: both at the pin when it starts -> no 0.0 s finish
+        CHECK(qc::race_pin_too_close({0.0f, 0.0f, 0.0f}, {0.0f, 50.0f, 0.0f}));     // height does not count
+        CHECK(qc::race_pin_too_close({0.0f, 0.0f, 0.0f}, {20.0f, 0.0f, 20.0f}));    // 28 m
+        CHECK(!qc::race_pin_too_close({0.0f, 0.0f, 0.0f}, {30.0f, 0.0f, 10.0f}));   // 31.6 m
+        qc::Race r;
+        r.start({0.0f, 0.0f, 0.0f}, 0);
+        CHECK(!r.step({1.0f, 0.0f, 1.0f}, qc::kRaceCountdownMs + 100));   // at the pin at GO: not a finish
+        CHECK(!r.step({2.0f, 0.0f, 0.0f}, qc::kRaceCountdownMs + 5000));  // still never left
+        CHECK(!r.step({40.0f, 0.0f, 0.0f}, qc::kRaceCountdownMs + 6000)); // left the finish
+        const auto t = r.step({3.0f, 0.0f, 0.0f}, qc::kRaceCountdownMs + 9000);
+        CHECK(t && *t > 8.9f && *t < 9.1f);
+    }
 }
