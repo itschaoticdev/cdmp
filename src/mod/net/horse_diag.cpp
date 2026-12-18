@@ -264,6 +264,81 @@ void on_pending(safetyhook::Context& ctx) {
     if (s.pending) log_state("PENDING(0x2691D90)", s);
 }
 
+// 0.5.132 (diagnostic only, nothing skipped): where the game's StartActionAck handler (TrocTrStartActionAck vf2,
+// exe+0xD12B00) leaves an action for the horse copy. Tenshi 12-18 (0.5.130 + 0.5.131): 70 actions delivered to
+// the copy, whole or their own one-layer ones, and the game queued none (no PENDING), while the same actions
+// took on other PCs. The handler: deserialises (key at [rbp+0x378]), then for keys of this kind asks 0xA28E20
+// "is it still loading" (an entry of 0xA27140 with state +0x5E != 0x10, or +0xCF == 0: refused), then finds
+// the actor (0xA1A110) and hands the records to its action component by actor type [[actor+0x88]+1].
+constexpr Site kAckKey = {0xD12CAB, {0x8B, 0x95, 0x78, 0x03, 0x00, 0x00, 0x85, 0xD2, 0x74, 0x2F, 0x8B, 0xC2, 0x25,
+                                     0x00, 0x00, 0x00}, "StartActionAck key"};
+constexpr Site kLoadCheck = {0xA28E20, {0x40, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x44, 0x8B, 0xC2, 0x48, 0x8D, 0x54, 0x24,
+                                        0x20, 0xE8, 0x0D}, "loading check"};
+constexpr Site kLoadVerdict = {0xA28E5A, {0x48, 0x8D, 0x05, 0x27, 0x9E, 0x13, 0x05, 0x48, 0x89, 0x44, 0x24, 0x20,
+                                          0x48, 0x8D, 0x05, 0x33}, "loading check result"};
+constexpr Site kAckActor = {0xD12DE6, {0x48, 0x8B, 0x16, 0x48, 0x85, 0xD2, 0x74, 0x65, 0x48, 0x8B, 0x82, 0x88, 0x00,
+                                       0x00, 0x00, 0x44}, "StartActionAck actor"};
+SafetyHookMid g_ack_key_hook, g_load_check_hook, g_load_verdict_hook, g_ack_actor_hook;
+std::atomic<uint64_t> g_ack_seen{0}, g_ack_load_refused{0}, g_ack_load_passed{0}, g_ack_actor{0}, g_ack_no_actor{0};
+thread_local uint32_t t_load_key = 0;
+
+uint32_t ack_key(const safetyhook::Context& ctx) {
+    uint32_t key = 0;
+    __try {
+        key = *reinterpret_cast<const uint32_t*>(ctx.rbp + 0x378);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        key = 0;
+    }
+    return key;
+}
+
+void on_ack_key(safetyhook::Context& ctx) {
+    if (ack_key(ctx) != kCopyHorse) return;
+    const uint64_t n = g_ack_seen.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 3) log::info("HorseDiag: an action for the copy reached the game's StartActionAck handler (#{})", n);
+}
+
+void on_load_check(safetyhook::Context& ctx) { t_load_key = static_cast<uint32_t>(ctx.rdx); }
+
+void on_load_verdict(safetyhook::Context& ctx) {
+    if (t_load_key != kCopyHorse) return;
+    t_load_key = 0;
+    const bool refused = (ctx.rbx & 0xFF) != 0;
+    uint8_t found = 0, flag = 0;
+    uint16_t state = 0;
+    __try {
+        found = *reinterpret_cast<const uint8_t*>(ctx.rsp + 0x30);
+        if (found) {
+            const uintptr_t entry = *reinterpret_cast<const uintptr_t*>(ctx.rsp + 0x28);
+            state = *reinterpret_cast<const uint16_t*>(entry + 0x5E);
+            flag = *reinterpret_cast<const uint8_t*>(entry + 0xCF);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    const uint64_t n = (refused ? g_ack_load_refused : g_ack_load_passed).fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 3) {
+        log::info("HorseDiag: the game's loading check for the copy: {} (entry {}, state 0x{:X}, +0xCF {}; #{})",
+                  refused ? "STILL LOADING, its action is refused" : "loaded", found ? "found" : "none", state,
+                  flag, n);
+    }
+}
+
+void on_ack_actor(safetyhook::Context& ctx) {
+    if (ack_key(ctx) != kCopyHorse) return;
+    uintptr_t actor = 0;
+    int type = -1;
+    __try {
+        actor = *reinterpret_cast<const uintptr_t*>(ctx.rsi);
+        if (actor) type = *reinterpret_cast<const uint8_t*>(*reinterpret_cast<const uintptr_t*>(actor + 0x88) + 1);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    const uint64_t n = (actor ? g_ack_actor : g_ack_no_actor).fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 3) {
+        log::info("HorseDiag: StartActionAck for the copy: actor {} (type {}; #{}){}", actor ? "found" : "NOT found",
+                  type, n, actor && (type == 1 || (type >= 3 && type <= 9)) ? "" : ": the action is not applied");
+    }
+}
+
 // At kLayerBlock: rsi = the CC. Our copy whose layer 0 has no current or no playing action skips the block.
 void on_layer_block(safetyhook::Context& ctx) {
     uint32_t key = 0;
@@ -376,8 +451,12 @@ bool horse_diag_install(bool contain) {
     }
     const bool sel = g_contain && hook_with_end(kSelLayerRead, kSelLayerEnd, kSelLayerEndHead, sizeof kSelLayerEndHead,
                                                 g_sel_end, g_sel_hook, on_sel_layer_read);
-    log::info("HorseDiag: installed (containment {}, layer 0 block guard {}, selected layer guard {})",
-              g_contain ? "on" : "off", block ? "on" : "off", sel ? "on" : "off");
+    // Diagnostic only (0.5.132): each one alone may fail without effect on the rest.
+    const bool ack_diag = hook(kAckKey, g_ack_key_hook, on_ack_key) && hook(kAckActor, g_ack_actor_hook, on_ack_actor) &&
+                          hook(kLoadVerdict, g_load_verdict_hook, on_load_verdict) &&
+                          hook(kLoadCheck, g_load_check_hook, on_load_check);
+    log::info("HorseDiag: installed (containment {}, layer 0 block guard {}, selected layer guard {}, action diag {})",
+              g_contain ? "on" : "off", block ? "on" : "off", sel ? "on" : "off", ack_diag ? "on" : "off");
     return true;
 }
 
@@ -431,7 +510,11 @@ void horse_diag_tick() {
     const uint64_t t = now_ms();
     if ((a != logged || b != logged_post || c != logged_block || d != logged_sel) && t - last >= 2000) {
         log::info("HorseDiag: copy's update skipped {} times (post-update {}, layer 0 block {}, selected layer {}) "
-                  "while it has no action", a, b, c, d);
+                  "while it has no action | its actions: {} reached the handler, loading check {} passed / {} refused, "
+                  "actor {} found / {} not, {} queued",
+                  a, b, c, d, g_ack_seen.load(std::memory_order_relaxed), g_ack_load_passed.load(std::memory_order_relaxed),
+                  g_ack_load_refused.load(std::memory_order_relaxed), g_ack_actor.load(std::memory_order_relaxed),
+                  g_ack_no_actor.load(std::memory_order_relaxed), g_copy_queued.load(std::memory_order_relaxed));
         logged = a;
         logged_post = b;
         logged_block = c;
