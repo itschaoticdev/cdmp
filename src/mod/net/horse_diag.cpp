@@ -19,6 +19,7 @@ namespace {
 namespace off = game::build_4090;
 
 constexpr uint32_t kCopyHorse = 0xB010F002;
+constexpr uint32_t kCopyPlayer = 0xA010F001;  // the other player's copy
 
 struct Site {
     uintptr_t rva;
@@ -44,9 +45,19 @@ constexpr Site kLayerBlock = {0x9CF08C, {0x4C, 0x8B, 0xAE, 0x88, 0x00, 0x00, 0x0
 constexpr uintptr_t kLayerBlockEnd = 0x9CF253;
 constexpr uint8_t kLayerBlockEndHead[9] = {0x44, 0x0F, 0xB6, 0x45, 0x6F, 0x41, 0x0F, 0xB6, 0xD7};
 
-SafetyHookMid g_cc_hook, g_post_hook, g_restore_hook, g_pending_hook, g_block_hook;
-uintptr_t g_block_end = 0;
-std::atomic<uint64_t> g_skipped_block{0};
+// 0.5.130: 0x8784F0 (called twice from 0x9CD540, the caller of 0x9CEC00; void, rcx = X, [X] = the CC) reads the
+// current action of the CC's selected layer [CC + 0x88 + 8 * [[CC+0x30]+0x1B]] at 0x878820 and its +0x116 with no
+// check (its layer loop above checks every pointer). felix 12-17 22:11:46 (report 0082): Fault exe+0x878824 reading
+// 0x116 on the thread that had just run PENDING for enemy copy 0xB01F0009 (loaded, both layers empty). For our
+// copies with that layer's action null: on to 0x878930, the function's own ending.
+constexpr Site kSelLayerRead = {0x87880D, {0x4C, 0x8B, 0x03, 0x49, 0x8B, 0x40, 0x30, 0x0F, 0xB6, 0x48, 0x1B, 0x49,
+                                           0x8B, 0x94, 0xC8, 0x88}, "selected layer read"};
+constexpr uintptr_t kSelLayerEnd = 0x878930;
+constexpr uint8_t kSelLayerEndHead[12] = {0x4C, 0x8D, 0x9C, 0x24, 0xC0, 0x00, 0x00, 0x00, 0x49, 0x8B, 0x5B, 0x30};
+
+SafetyHookMid g_cc_hook, g_post_hook, g_restore_hook, g_pending_hook, g_block_hook, g_sel_hook;
+uintptr_t g_block_end = 0, g_sel_end = 0;
+std::atomic<uint64_t> g_skipped_block{0}, g_skipped_sel{0};
 uint8_t* g_ret = nullptr;
 bool g_contain = false;
 std::atomic<uint32_t> g_watch_real{0};
@@ -267,6 +278,31 @@ void on_layer_block(safetyhook::Context& ctx) {
     ctx.rip = g_block_end;
 }
 
+// At kSelLayerRead: rbx = X, [X] = the CC. Our copy whose selected layer has no current action skips the rest.
+void on_sel_layer_read(safetyhook::Context& ctx) {
+    bool empty = false;
+    __try {
+        const auto cc = *reinterpret_cast<const uintptr_t*>(ctx.rbx);
+        uint32_t key = 0;
+        if (!cc || !read_key(cc, key) || !(is_copy(key) || key == kCopyPlayer)) return;
+        const auto st = *reinterpret_cast<const uintptr_t*>(cc + 0x30);
+        if (!st) return;  // the game would fault one read earlier: not this guard's case
+        const uint8_t sel = *reinterpret_cast<const uint8_t*>(st + 0x1B);
+        if (sel > 1) return;
+        const auto layer = *reinterpret_cast<const uintptr_t*>(cc + 0x88 + 8 * sel);
+        empty = !layer || !*reinterpret_cast<const uintptr_t*>(layer + 0x10);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+    if (!empty) return;
+    g_skipped_sel.fetch_add(1, std::memory_order_relaxed);
+    ctx.rip = g_sel_end;
+}
+
+// Installs a mid hook at site whose skip target end must start with end_head.
+bool hook_with_end(const Site& site, uintptr_t end_rva, const uint8_t* end_head, size_t end_len, uintptr_t& end_out,
+                   SafetyHookMid& out, safetyhook::MidHookFn fn);
+
 bool hook(const Site& site, SafetyHookMid& out, safetyhook::MidHookFn fn) {
     const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     // 0.5.66: another mod's jump at the head no longer turns horse and enemy copies off (Alice 12-09, ASCC
@@ -289,6 +325,19 @@ bool hook(const Site& site, SafetyHookMid& out, safetyhook::MidHookFn fn) {
     }
     out = std::move(*h);
     return true;
+}
+
+bool hook_with_end(const Site& site, uintptr_t end_rva, const uint8_t* end_head, size_t end_len, uintptr_t& end_out,
+                   SafetyHookMid& out, safetyhook::MidHookFn fn) {
+    const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    uint8_t end[16] = {};
+    if (end_len > sizeof end || !game::safe_read(base + end_rva, end, end_len) ||
+        std::memcmp(end, end_head, end_len) != 0) {
+        log::warn("HorseDiag: {} end (exe+0x{:X}) not recognised", site.name, end_rva);
+        return false;
+    }
+    end_out = base + end_rva;
+    return hook(site, out, fn);
 }
 
 }  // namespace
@@ -323,8 +372,10 @@ bool horse_diag_install(bool contain) {
             log::warn("HorseDiag: layer 0 block end (exe+0x{:X}) not recognised", kLayerBlockEnd);
         }
     }
-    log::info("HorseDiag: installed (containment {}, layer 0 block guard {})", g_contain ? "on" : "off",
-              block ? "on" : "off");
+    const bool sel = g_contain && hook_with_end(kSelLayerRead, kSelLayerEnd, kSelLayerEndHead, sizeof kSelLayerEndHead,
+                                                g_sel_end, g_sel_hook, on_sel_layer_read);
+    log::info("HorseDiag: installed (containment {}, layer 0 block guard {}, selected layer guard {})",
+              g_contain ? "on" : "off", block ? "on" : "off", sel ? "on" : "off");
     return true;
 }
 
@@ -369,16 +420,18 @@ void horse_diag_watch(uint32_t key) {
 }
 
 void horse_diag_tick() {
-    static uint64_t logged = 0, logged_post = 0, logged_block = 0, last = 0;
+    static uint64_t logged = 0, logged_post = 0, logged_block = 0, logged_sel = 0, last = 0;
     const uint64_t a = g_skipped.load(std::memory_order_relaxed), b = g_skipped_post.load(std::memory_order_relaxed);
     const uint64_t c = g_skipped_block.load(std::memory_order_relaxed);
+    const uint64_t d = g_skipped_sel.load(std::memory_order_relaxed);
     const uint64_t t = now_ms();
-    if ((a != logged || b != logged_post || c != logged_block) && t - last >= 2000) {
-        log::info("HorseDiag: copy's update skipped {} times (post-update {}, layer 0 block {}) while it has no "
-                  "action", a, b, c);
+    if ((a != logged || b != logged_post || c != logged_block || d != logged_sel) && t - last >= 2000) {
+        log::info("HorseDiag: copy's update skipped {} times (post-update {}, layer 0 block {}, selected layer {}) "
+                  "while it has no action", a, b, c, d);
         logged = a;
         logged_post = b;
         logged_block = c;
+        logged_sel = d;
         last = t;
     }
 }
