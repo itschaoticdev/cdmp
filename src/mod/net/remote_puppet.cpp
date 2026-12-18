@@ -3658,7 +3658,10 @@ void watch_stuck() {
     ReleaseSRWLockExclusive(&g_queue_lock);
     const auto at = puppet_spawned() ? game::actor_world_position(kPuppetPlayer) : std::nullopt;
     bool off_path = false;
-    if (at && told_ms && now - told_ms < 1000 && now >= g_horse_ridden_until + 2000) {
+    // 0.5.128: riding OUR horse copy, their Moves hold the seat relative to it (Manu/felix 12-17 00:59:35: Moves at
+    // (0.0, 5.1, 0.9) read as "10890 m off its path"; the reload took the rider and the working horse copy away).
+    const bool on_horse_copy = g_move_parent == kPuppetHorse && now - g_move_parent_ms < kMoveParentFreshMs;
+    if (at && told_ms && now - told_ms < 1000 && now >= g_horse_ridden_until + 2000 && !on_horse_copy) {
         const float dx = at->x - told[0], dz = at->z - told[2];
         off_path = dx * dx + dz * dz > 6.0f * 6.0f;
     }
