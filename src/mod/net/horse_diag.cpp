@@ -171,6 +171,7 @@ struct CopySlot {
 CopySlot g_copy_slots[kSlots];
 // The horse copy apart: its net id would share a slot with an enemy copy.
 std::atomic<uint8_t> g_horse_lower_ok{0};  // 1 = playing (or no chart), 0 = chart but nothing
+std::atomic<uint8_t> g_horse_upper_ok{0};  // the same for layer 0
 std::atomic<uint64_t> g_horse_lower_at{0};
 
 void note_copy_state(uint32_t key, const State& s) {
@@ -194,7 +195,9 @@ void on_cc_update(safetyhook::Context& ctx) {
     if (is_enemy_copy_key(key)) note_copy_state(key, s);
     if (key == kCopyHorse) {
         const Layer& lower = s.layer[1];
+        const Layer& upper = s.layer[0];
         g_horse_lower_ok.store(!lower.chart || (lower.a10 && lower.a18) ? 1 : 0, std::memory_order_relaxed);
+        g_horse_upper_ok.store(!upper.chart || (upper.a10 && upper.a18) ? 1 : 0, std::memory_order_relaxed);
         g_horse_lower_at.store(GetTickCount64(), std::memory_order_release);
     }
     const uint32_t sh = shape(s);
@@ -341,6 +344,12 @@ bool horse_diag_horse_lower_playing(uint64_t max_age_ms) {
     return g_horse_lower_ok.load(std::memory_order_relaxed) != 0;
 }
 
+bool horse_diag_horse_upper_playing(uint64_t max_age_ms) {
+    const uint64_t at = g_horse_lower_at.load(std::memory_order_acquire);
+    if (!at || GetTickCount64() - at > max_age_ms) return false;
+    return g_horse_upper_ok.load(std::memory_order_relaxed) != 0;
+}
+
 void horse_diag_forget_copy(uint32_t key) {
     CopySlot& slot = g_copy_slots[(key & 0xFFFFu) % kSlots];
     uint32_t k = key;
@@ -354,6 +363,8 @@ uint32_t horse_diag_last_copy_here(uint64_t& at_ms) {
 
 void horse_diag_watch(uint32_t key) {
     g_watch_real = key;
+    // A new horse copy: what the last one's layers did says nothing about it.
+    g_horse_lower_at.store(0, std::memory_order_release);
     log::info("HorseDiag: watching the copy 0x{:08X} and the real horse 0x{:08X}", kCopyHorse, key);
 }
 

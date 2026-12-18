@@ -21,6 +21,7 @@
 
 #include "common/character_no.h"
 #include "common/equip_state.h"
+#include "common/horse_action_fill.h"
 #include "common/inject_clock.h"
 #include "common/key_context.h"
 #include "common/jump_confirm.h"
@@ -2636,8 +2637,70 @@ void ride_horse(const Bytes& rider_req, uint64_t now, uint64_t delay_ms) {
 // lower layer plays something (off::kActionLowerBegin).
 std::mutex g_horse_lower_mutex;
 Bytes g_horse_lower;  // [kActionLowerBegin, kActionLowerEnd) of a StartAction with a lower action
+Bytes g_horse_pair;   // [0, kActionLowerEnd) of a horse StartAction with both layers (horse_action_fill.h)
+bool g_horse_pair_loaded = false;  // the save file was read (under g_horse_lower_mutex)
 std::atomic<int> g_horse_actions_logged{0}, g_own_horse_actions_logged{0};
-std::atomic<uint64_t> g_horse_lower_filled{0};
+std::atomic<uint64_t> g_horse_lower_filled{0}, g_horse_pair_filled{0};
+
+static_assert(off::kActionLowerEnd == horse_fill::kRecordsLen && off::kActionLowerBegin == horse_fill::kLowerBegin &&
+                  off::kActionLowerNew == horse_fill::kLowerNew,
+              "horse_action_fill.h follows the StartAction records");
+
+std::wstring horse_pair_path() {
+    wchar_t exe[MAX_PATH] = {};
+    const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring p(exe, n);
+    const size_t slash = p.find_last_of(L"\\/");
+    return (slash == std::wstring::npos ? std::wstring() : p.substr(0, slash + 1)) + L"cdmp_horse_action.bin";
+}
+
+uint32_t game_pe_stamp() {
+    const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    return nt->FileHeader.TimeDateStamp;
+}
+
+// Under g_horse_lower_mutex: the pair saved by an earlier session, once.
+void load_horse_pair_locked() {
+    if (g_horse_pair_loaded) return;
+    g_horse_pair_loaded = true;
+    HANDLE f = CreateFileW(horse_pair_path().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0,
+                           nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    Bytes data(horse_fill::kFileLen + 1);
+    DWORD got = 0;
+    const BOOL ok = ReadFile(f, data.data(), static_cast<DWORD>(data.size()), &got, nullptr);
+    CloseHandle(f);
+    if (!ok) return;
+    data.resize(got);
+    auto rec = horse_fill::from_file(data, game_pe_stamp());
+    if (!rec) {
+        log::info("Puppet: cdmp_horse_action.bin is not for this game build (or damaged): not used");
+        return;
+    }
+    if (g_horse_pair.empty()) g_horse_pair = std::move(*rec);
+    if (g_horse_lower.empty()) {
+        g_horse_lower.assign(g_horse_pair.begin() + off::kActionLowerBegin, g_horse_pair.end());
+    }
+    log::info("Puppet: horse action saved by an earlier session loaded (upper 0x{:08X}, lower 0x{:08X}): the horse "
+              "copy starts from it when the other horse sends a one-layer action",
+              u32_at(g_horse_pair, horse_fill::kUpperNew), u32_at(g_horse_pair, off::kActionLowerNew));
+}
+
+void save_horse_pair(const Bytes& rec) {
+    const auto data = horse_fill::to_file(game_pe_stamp(), rec.data());
+    const std::wstring path = horse_pair_path();
+    const std::wstring tmp = path + L".tmp";
+    HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD put = 0;
+    const BOOL ok = WriteFile(f, data.data(), static_cast<DWORD>(data.size()), &put, nullptr);
+    CloseHandle(f);
+    if (!ok || put != data.size() || !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(tmp.c_str());
+    }
+}
 
 void log_horse_action(const Bytes& req, const char* whose, std::atomic<int>& logged) {
     if (req.size() != off::kActionSize) return;
@@ -2649,38 +2712,82 @@ void log_horse_action(const Bytes& req, const char* whose, std::atomic<int>& log
 
 void note_horse_lower(const Bytes& req, const char* from) {
     if (req.size() != off::kActionSize || u32_at(req, off::kActionLowerNew) == 0) return;
-    std::lock_guard lock(g_horse_lower_mutex);
-    const bool first = g_horse_lower.empty();
-    g_horse_lower.assign(req.begin() + off::kActionLowerBegin, req.begin() + off::kActionLowerEnd);
+    const bool pair = horse_fill::is_pair(req.data(), req.size());
+    bool first = false, first_pair = false, save = false;
+    Bytes rec;
+    {
+        std::lock_guard lock(g_horse_lower_mutex);
+        load_horse_pair_locked();
+        first = g_horse_lower.empty();
+        g_horse_lower.assign(req.begin() + off::kActionLowerBegin, req.begin() + off::kActionLowerEnd);
+        // The session's first one is kept (a horse's first actions are its idle start; later ones may be a
+        // gallop) and goes to the save file, in place of a saved one.
+        static bool session_pair = false;
+        if (pair && !session_pair) {
+            session_pair = true;
+            rec.assign(req.begin(), req.begin() + off::kActionLowerEnd);
+            first_pair = save = true;
+            g_horse_pair = rec;
+        }
+    }
     if (first) {
         log::info("Puppet: horse lower-layer action 0x{:08X} learnt from {}", u32_at(req, off::kActionLowerNew),
                   from);
     }
+    if (first_pair) {
+        std::string hex;
+        hex.reserve(rec.size() * 2);
+        for (uint8_t b : rec) hex += std::format("{:02X}", b);
+        log::info("Puppet: whole horse action (upper 0x{:08X}, lower 0x{:08X}) learnt from {}: {}",
+                  u32_at(req, horse_fill::kUpperNew), u32_at(req, off::kActionLowerNew), from, hex);
+    }
+    if (save) save_horse_pair(rec);
 }
 
-// A horse action without a lower action gets the learnt one while the copy's
-// lower layer plays nothing (or the copy is not updated yet: its first action).
-void fill_horse_lower(Bytes& req) {
-    if (req.size() != off::kActionSize || u32_at(req, off::kActionLowerNew) != 0) return;
-    if (horse_diag_horse_lower_playing(2000)) return;
-    Bytes lower;
+// A horse action delivered to the copy: while the copy's layer 0 plays nothing (or this action loads it) it
+// starts from the learnt whole action; while only layer 1 is empty, the learnt lower action goes in.
+void fill_horse_action(Bytes& req, bool first) {
+    if (req.size() != off::kActionSize) return;
+    const bool is_pair = horse_fill::is_pair(req.data(), req.size());
+    const bool has_lower = u32_at(req, off::kActionLowerNew) != 0;
+    const bool upper_playing = horse_diag_horse_upper_playing(2000);
+    const bool lower_playing = horse_diag_horse_lower_playing(2000);
+    Bytes pair, lower;
     {
         std::lock_guard lock(g_horse_lower_mutex);
+        load_horse_pair_locked();
+        pair = g_horse_pair;
         lower = g_horse_lower;
     }
-    if (lower.empty()) {
-        static std::atomic<bool> told{false};
-        if (!told.exchange(true)) {
-            log::info("Puppet: horse copy: no lower-layer action known yet (none from either horse); it stands "
-                      "still until one comes");
+    const auto fill =
+        horse_fill::choose(is_pair, has_lower, first, upper_playing, lower_playing, !pair.empty(), !lower.empty());
+    const uint32_t was_upper = u32_at(req, horse_fill::kUpperNew);
+    if (fill == horse_fill::Fill::Pair) {
+        std::memcpy(req.data(), pair.data(), pair.size());
+        const uint64_t n = g_horse_pair_filled.fetch_add(1) + 1;
+        if (n <= 5 || n % 50 == 0) {
+            log::info("Puppet: horse copy's {}: it starts from the whole horse action (upper 0x{:08X}, lower "
+                      "0x{:08X}) instead of their one-layer action 0x{:08X} ({} so far)",
+                      first ? "first action" : "layer 0 plays nothing", u32_at(req, horse_fill::kUpperNew),
+                      u32_at(req, off::kActionLowerNew), was_upper, n);
         }
         return;
     }
-    std::memcpy(req.data() + off::kActionLowerBegin, lower.data(), lower.size());
-    const uint64_t n = g_horse_lower_filled.fetch_add(1) + 1;
-    if (n <= 5 || n % 50 == 0) {
-        log::info("Puppet: horse copy's lower layer is empty: action 0x{:08X} added to its action ({} so far)",
-                  u32_at(req, off::kActionLowerNew), n);
+    if (fill == horse_fill::Fill::Lower) {
+        std::memcpy(req.data() + off::kActionLowerBegin, lower.data(), lower.size());
+        const uint64_t n = g_horse_lower_filled.fetch_add(1) + 1;
+        if (n <= 5 || n % 50 == 0) {
+            log::info("Puppet: horse copy's lower layer is empty: action 0x{:08X} added to its action ({} so far)",
+                      u32_at(req, off::kActionLowerNew), n);
+        }
+        return;
+    }
+    if (!is_pair && !has_lower && !lower_playing && lower.empty()) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) {
+            log::info("Puppet: horse copy: no lower-layer action known yet (none from either horse, none saved); "
+                      "it stands still until one comes");
+        }
     }
 }
 
@@ -2696,7 +2803,12 @@ void horse_event(proto::EventKind kind, const Bytes& payload_in, uint64_t now, u
     if (kind == proto::EventKind::StartAction) {
         log_horse_action(payload, "the other player's horse", g_horse_actions_logged);
         note_horse_lower(payload, "the other player's horse");
-        fill_horse_lower(payload);
+        bool first = false;
+        {
+            std::lock_guard lock(g_mutex);
+            first = !g_horse_pending.empty();
+        }
+        fill_horse_action(payload, first);
     }
     Bytes load;
     uint64_t load_at = 0;

@@ -39,5 +39,7 @@ void horse_diag_forget_copy(uint32_t key);
 // action layer playing something (or no lower chart at all); false if that
 // layer has a chart but nothing playing, or the copy was not updated lately.
 bool horse_diag_horse_lower_playing(uint64_t max_age_ms);
+// The same for the horse copy's main (upper) action layer, layer 0.
+bool horse_diag_horse_upper_playing(uint64_t max_age_ms);
 
 }  // namespace cdmp::net
