@@ -29,8 +29,50 @@ void test_horse_action_fill() {
 
     // 0.5.128: the built-in pair is a pair; applying one keeps the action's own key (+0x00).
     CHECK(hf::is_pair(hf::kDefaultPair, sizeof hf::kDefaultPair));
-    CHECK(hf::u32_at(hf::kDefaultPair, hf::kUpperNew) == 0xE851DFDF);
+    // 0.5.131: the common idle start (prev 0 on both layers), not felix's rare 0xE851DFDF.
+    CHECK(hf::u32_at(hf::kDefaultPair, hf::kUpperNew) == 0xA9D16F76);
     CHECK(hf::u32_at(hf::kDefaultPair, hf::kLowerNew) == 0xF5150415);
+    CHECK(hf::u32_at(hf::kDefaultPair, 0x04) == 0 && hf::u32_at(hf::kDefaultPair, hf::kLowerNew - 4) == 0);
+
+    // 0.5.131 picker: first source in order, a refused one given up after kMaxRefused tries.
+    {
+        hf::PairPicker p;
+        CHECK(p.pick() == -1);
+        p.set(hf::kBuiltIn, true);
+        p.set(hf::kFromOurHorse, true);
+        CHECK(p.pick() == hf::kBuiltIn);
+        p.set(hf::kSaved, true);
+        CHECK(p.pick() == hf::kSaved);
+        // Tenshi 12-18: delivered, nothing queued -> refused; twice -> the next source.
+        p.tried(hf::kSaved, 1000, 7);
+        CHECK(p.settle(2000, 7) == -1);  // still waiting
+        p.tried(hf::kSaved, 2500, 7);    // ignored while the first is judged
+        CHECK(p.settle(4000, 7) == -1);  // refused once
+        CHECK(p.pick() == hf::kSaved);
+        p.tried(hf::kSaved, 5000, 7);
+        CHECK(p.settle(8000, 7) == hf::kSaved);  // refused twice: given up
+        CHECK(p.given_up(hf::kSaved));
+        CHECK(p.pick() == hf::kBuiltIn);
+        // Taken (queued count moved) -> it stays; a later silence is not held against it.
+        p.tried(hf::kBuiltIn, 9000, 7);
+        CHECK(p.settle(9100, 8) == -1);
+        p.tried(hf::kBuiltIn, 20000, 8);
+        CHECK(p.settle(30000, 8) == -1);
+        p.tried(hf::kBuiltIn, 31000, 8);
+        CHECK(p.settle(40000, 8) == -1);
+        CHECK(p.pick() == hf::kBuiltIn);
+        // A pair from the copy's own horse comes first once learnt.
+        p.set(hf::kFromTheirHorse, true);
+        CHECK(p.pick() == hf::kFromTheirHorse);
+        // Every source refused -> none.
+        hf::PairPicker q;
+        q.set(hf::kBuiltIn, true);
+        for (uint64_t t = 0; t < 2; ++t) {
+            q.tried(hf::kBuiltIn, t * 10000, 0);
+            q.settle(t * 10000 + 5000, 0);
+        }
+        CHECK(q.pick() == -1);
+    }
     {
         std::vector<uint8_t> req(729, 0xAB);
         const uint32_t copy_key = 0xB010F002;

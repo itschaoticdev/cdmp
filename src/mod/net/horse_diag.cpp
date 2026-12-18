@@ -184,6 +184,7 @@ CopySlot g_copy_slots[kSlots];
 std::atomic<uint8_t> g_horse_lower_ok{0};  // 1 = playing (or no chart), 0 = chart but nothing
 std::atomic<uint8_t> g_horse_upper_ok{0};  // the same for layer 0
 std::atomic<uint64_t> g_horse_lower_at{0};
+std::atomic<uint64_t> g_copy_queued{0};   // actions the game queued for the horse copy
 
 void note_copy_state(uint32_t key, const State& s) {
     CopySlot& slot = g_copy_slots[(key & 0xFFFFu) % kSlots];
@@ -259,6 +260,7 @@ void on_pending(safetyhook::Context& ctx) {
     State s;
     s.key = key;
     if (!read_state(ctx.rcx, s)) return;
+    if (s.pending && key == kCopyHorse) g_copy_queued.fetch_add(1, std::memory_order_relaxed);
     if (s.pending) log_state("PENDING(0x2691D90)", s);
 }
 
@@ -394,6 +396,8 @@ bool horse_diag_horse_lower_playing(uint64_t max_age_ms) {
     if (!at || GetTickCount64() - at > max_age_ms) return false;
     return g_horse_lower_ok.load(std::memory_order_relaxed) != 0;
 }
+
+uint64_t horse_diag_copy_queued() { return g_copy_queued.load(std::memory_order_relaxed); }
 
 bool horse_diag_horse_upper_playing(uint64_t max_age_ms) {
     const uint64_t at = g_horse_lower_at.load(std::memory_order_acquire);

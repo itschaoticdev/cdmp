@@ -41,5 +41,8 @@ void horse_diag_forget_copy(uint32_t key);
 bool horse_diag_horse_lower_playing(uint64_t max_age_ms);
 // The same for the horse copy's main (upper) action layer, layer 0.
 bool horse_diag_horse_upper_playing(uint64_t max_age_ms);
+// How many actions the game has queued for the horse copy so far (its pending-action function saw one):
+// an injected action the game refused never shows here (0.5.131 PairPicker).
+uint64_t horse_diag_copy_queued();
 
 }  // namespace cdmp::net
