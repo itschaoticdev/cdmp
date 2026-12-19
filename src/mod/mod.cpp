@@ -1107,6 +1107,22 @@ void write_text_file(const std::wstring& path, const std::string& text) {
 
 bool file_exists(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
+// 0.5.133: the off file names the version that wrote it (see overlay_guard::retry_off_for_new_version).
+void write_off(const std::wstring& off, const std::string& text) {
+    write_text_file(off, text + "mod " CDMP_VERSION "\n");
+}
+
+std::string read_small_text(const std::wstring& path) {
+    std::string text;
+    if (FILE* f = _wfopen(path.c_str(), L"r")) {
+        char buf[512];
+        size_t n = 0;
+        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0 && text.size() < 4096) text.append(buf, n);
+        std::fclose(f);
+    }
+    return text;
+}
+
 // 0.5.107 (Codfish 12-13): the early-crash rule below turned the overlay off on his PC after two crashes that were
 // the game's own code (exe+0xA02681, the horse-join copy), nothing to do with the overlay. When the game's crash
 // handler speaks ("[Crash]", seen by the game-error sink) and our last Fault line was in the exe within 3 s, that
@@ -1134,7 +1150,7 @@ void install_overlay_now() {
     const std::wstring probe = g_overlay_dir + L"cdmp_overlay_probe.txt";
     if (!g_overlay_dir.empty() && file_exists(probe)) {
         DeleteFileW(probe.c_str());
-        write_text_file(off, "The previous run ended while the overlay was being set up. The overlay (on-screen notices) "
+        write_off(off, "The previous run ended while the overlay was being set up. The overlay (on-screen notices) "
                              "stays off on this PC. Delete this file to try it again.\n");
         log::warn("Overlay: the previous run ended while the overlay was being set up; it stays off on this PC");
     }
@@ -1151,7 +1167,7 @@ void install_overlay_now() {
         while (!what.empty() && (what.back() == '\n' || what.back() == '\r')) what.pop_back();
         DeleteFileW(fault_note.c_str());
         if (g_prev_unclean) {
-            write_text_file(off, "The game crashed in the graphics stack right after the overlay went in (" + what +
+            write_off(off, "The game crashed in the graphics stack right after the overlay went in (" + what +
                                  "). The overlay (on-screen notices) stays off on this PC. Delete this file to try it "
                                  "again.\n");
             log::warn("Overlay: the previous run crashed right after the overlay went in ({}); it stays off on this PC "
@@ -1192,7 +1208,7 @@ void install_overlay_now() {
             ++n;
             write_text_file(early, std::to_string(n) + "\n");
             if (n >= 2) {
-                write_text_file(off, "The game crashed within 3 minutes of the overlay going in, " + std::to_string(n) +
+                write_off(off, "The game crashed within 3 minutes of the overlay going in, " + std::to_string(n) +
                                      " runs in a row. The overlay (on-screen notices) stays off on this PC. "
                                      "Delete this file to try it again.\n");
                 log::warn("Overlay: the game crashed within 3 min of the overlay going in, {} runs in a row; it stays "
@@ -1211,7 +1227,7 @@ void install_overlay_now() {
     if (!g_overlay_dir.empty() && file_exists(failed)) {
         DeleteFileW(failed.c_str());
         if (g_prev_unclean) {
-            write_text_file(off, "The overlay's probe swap chain failed on this PC and the game ended soon after. "
+            write_off(off, "The overlay's probe swap chain failed on this PC and the game ended soon after. "
                                  "The overlay (on-screen notices) stays off here. Delete this file to try it again.\n");
             log::warn("Overlay: the previous run ended soon after the overlay's setup failed; it stays off on this PC");
         } else {
@@ -1231,6 +1247,25 @@ void install_overlay_now() {
             DeleteFileW(off.c_str());
             write_text_file(retried, "The overlay was off after one failed setup; it was tried again once.\n");
             log::info("Overlay: it was off after one failed setup (older rule); trying it once more");
+        }
+    }
+    // 0.5.133 (machiats 12-19): an off file from another mod version gets one fresh try on this one (at most
+    // overlay_guard::kMaxVersionRetries times on a PC). One written by this version stays.
+    const std::wstring version_retries = g_overlay_dir + L"cdmp_overlay_version_retries.txt";
+    if (!g_overlay_dir.empty() && file_exists(off)) {
+        const std::string text = read_small_text(off);
+        int n = 0;
+        if (FILE* f = _wfopen(version_retries.c_str(), L"r")) {
+            if (std::fscanf(f, "%d", &n) != 1) n = 0;
+            std::fclose(f);
+        }
+        if (overlay_guard::retry_off_for_new_version(text, CDMP_VERSION, n)) {
+            std::string by = overlay_guard::off_file_version(text);
+            if (by.empty()) by = "0.5.132 or older";
+            DeleteFileW(off.c_str());
+            write_text_file(version_retries, std::to_string(n + 1) + "\n");
+            log::info("Overlay: it was turned off on this PC by {}; trying it once on {} (fresh try {} of {})", by,
+                      CDMP_VERSION, n + 1, overlay_guard::kMaxVersionRetries);
         }
     }
     if (!g_overlay_dir.empty() && file_exists(off)) {

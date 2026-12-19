@@ -1519,6 +1519,7 @@ int main() {
     test_horse_action_fill();
     test_enemy_ride_filter();
     test_overlay_fault_suspect();
+    test_overlay_off_version_retry();
     test_layout_camera_search();
     test_live_scrub();
     test_live_clean_and_json();
