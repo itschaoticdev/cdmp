@@ -16,6 +16,9 @@ constexpr DWORD kPollMs = 250;
 constexpr uint64_t kStallMs = 2000;        // no frame for this long = a freeze worth a look
 constexpr uint64_t kSecondLookMs = 8000;   // still frozen: one more sample (a hang, not a hitch)
 constexpr int kMaxFreezes = 8;             // per session
+// 0.5.134: a stop that began this soon after the game window came back to the front is tagged (cdect, 0bly3
+// 12-19/20: the present thread waits ~2 s in the game's own GPU wait, exe+0x3DCBB89, right after a menu/alt-tab).
+constexpr uint64_t kFrontTagMs = 3000;
 constexpr size_t kStackCopy = 16 * 1024;
 constexpr int kMaxFrames = 16;
 
@@ -127,12 +130,22 @@ DWORD WINAPI run(LPVOID arg) {
     const HANDLE stop = static_cast<Watch*>(arg)->stop;
     delete static_cast<Watch*>(arg);
     auto* s = new Sample();
-    uint64_t last_count = 0, last_change = GetTickCount64(), stall_from = 0;
+    uint64_t last_count = 0, last_change = GetTickCount64(), stall_from = 0, front_since = 0;
     int freezes = 0, looks = 0;
-    bool told_on = false;
+    bool told_on = false, was_front = false;
     while (WaitForSingleObject(stop, kPollMs) != WAIT_OBJECT_0) {
         const uint64_t now = GetTickCount64();
         const uint64_t count = render::presents();
+        // 0.5.134: said when the watch is armed (300 frames drawn). It used to be said at the first poll with no new
+        // frame - the start of the first stall - so every first Freeze line seemed to follow "on" by 2 s.
+        if (!told_on && count >= 300) {
+            told_on = true;
+            log::info("Freeze watch: on (a stop of {} s or more in frames while the game is in front is logged "
+                      "with where the game was)", kStallMs / 1000);
+        }
+        const bool front = game_in_front();
+        if (front && !was_front) front_since = now;
+        was_front = front;
         if (count != last_count) {
             if (stall_from && looks) {
                 log::info("Freeze: frames again after {:.1f} s", (now - stall_from) / 1000.0);
@@ -144,12 +157,7 @@ DWORD WINAPI run(LPVOID arg) {
             continue;
         }
         if (count < 300 || freezes >= kMaxFreezes) continue;  // not drawing yet / enough for one session
-        if (!told_on) {
-            told_on = true;
-            log::info("Freeze watch: on (a stop of {} s or more in frames while the game is in front is logged "
-                      "with where the game was)", kStallMs / 1000);
-        }
-        if (!game_in_front()) {
+        if (!front) {
             last_change = now;  // in the background the game may stop drawing on purpose
             continue;
         }
@@ -166,8 +174,10 @@ DWORD WINAPI run(LPVOID arg) {
         ++looks;
         take(tid, *s);
         const bool loading = net::sniffer_world_loading();
-        log::warn("Freeze{}: no frame for {:.1f} s (frame {}{}), present thread {}: {}", second ? " (still)" : "",
-                  stalled / 1000.0, count, loading ? ", world loading" : "", tid, describe(*s));
+        const bool just_front = front_since && stall_from >= front_since && stall_from - front_since < kFrontTagMs;
+        log::warn("Freeze{}: no frame for {:.1f} s (frame {}{}{}), present thread {}: {}", second ? " (still)" : "",
+                  stalled / 1000.0, count, loading ? ", world loading" : "",
+                  just_front ? ", game window just came to the front" : "", tid, describe(*s));
     }
     delete s;
     return 0;
