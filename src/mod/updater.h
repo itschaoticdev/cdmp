@@ -28,5 +28,7 @@ void start(const Settings& s);
 // The version installed this session for the next start ("" if none), e.g.
 // "0.5.99": a peer on another build then needs only a restart here (0.5.100).
 std::string installed_version();
+// 0.5.134: the update server said this is the newest mod for this game build (false until it answered).
+bool newest();
 
 }  // namespace cdmp::updater

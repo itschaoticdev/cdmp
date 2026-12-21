@@ -226,6 +226,18 @@ void hud_draw(float width, float height) {
                                en ? "Different mod versions: CDMP %s is downloaded - restart the game to use it"
                                   : "Versiones distintas del mod: CDMP %s ya descargado - reinicia el juego",
                                d.update_ready.c_str());
+        } else if (d.we_are_newest) {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 32.0f);
+            // 0.5.134 (Kin + Admin 12-20): the host was up to date and was told "both of you update"; the guest's
+            // old build could not reach the update server. Say who is behind and how they get it by hand.
+            ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1),
+                               en ? "Different mod versions: yours is the newest. The other player needs to update - "
+                                    "if theirs does not update itself, they download CDMP from "
+                                    "cdmp.breakneckhosting.com and replace cdmp.asi in the game's bin64 folder"
+                                  : "Versiones distintas del mod: la tuya es la más nueva. El otro jugador debe "
+                                    "actualizar - si no se actualiza solo, que descargue CDMP de "
+                                    "cdmp.breakneckhosting.com y cambie cdmp.asi en la carpeta bin64 del juego");
+            ImGui::PopTextWrapPos();
         } else {
             ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), en ? "Different mod versions: both of you update"
                                                               : "Versiones distintas del mod: actualizad los dos");

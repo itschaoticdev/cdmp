@@ -768,6 +768,7 @@ void run_network(const Config& cfg, LocalSource& local) {
             hud.remote = session.remote_state();
             hud.peer_problem = session.peer_problem();
             if (!hud.peer_problem.empty()) hud.update_ready = updater::installed_version();
+            hud.we_are_newest = updater::newest();
             if (relay && !relay->ready()) {
                 hud.relay_status = static_cast<int>(relay->last_status());
                 hud.relay_other_guests = relay->other_guests_waiting();
@@ -828,6 +829,9 @@ void run_network(const Config& cfg, LocalSource& local) {
                     // vince 12-13: 0.5.99 was already downloaded, yet told "update both" each minute.
                     if (const std::string ready = updater::installed_version(); !ready.empty()) {
                         log::warn("Net: {}; CDMP {} is already downloaded here: restart the game to run it", pp, ready);
+                    } else if (updater::newest()) {
+                        log::warn("Net: {}; ours is the newest: the other player needs to update (by hand from "
+                                  "cdmp.breakneckhosting.com if theirs does not update itself)", pp);
                     } else {
                         log::warn("Net: {}", pp);
                     }

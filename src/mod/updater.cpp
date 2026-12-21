@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <winhttp.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <ctime>
@@ -123,6 +124,7 @@ std::optional<update::Version> g_installed;
 // g_installed as text for other threads (the HUD and the session check).
 std::mutex g_installed_text_mutex;
 std::string g_installed_text;
+std::atomic<bool> g_newest{false};
 
 std::wstring dir_of_path(const std::wstring& p) { return p.substr(0, p.find_last_of(L"\\/") + 1); }
 
@@ -214,8 +216,10 @@ void update_mod(const update::Manifest& m, uint32_t pe, const update::Version& c
     const auto e = update::newer_mod(m, pe, current);
     if (!e) {
         if (first) log::info("Update: {} is the newest version for game build {:08X}", g_settings.version, pe);
+        g_newest.store(true, std::memory_order_relaxed);
         return;
     }
+    g_newest.store(false, std::memory_order_relaxed);
     log::info("Update: version {} is out for this game build; downloading ({} KB)", update::to_string(e->version),
               e->size / 1024);
     std::string file;
@@ -370,6 +374,8 @@ DWORD WINAPI thread_main(LPVOID) {
 }
 
 }  // namespace
+
+bool newest() { return g_newest.load(std::memory_order_relaxed); }
 
 std::string installed_version() {
     std::lock_guard lock(g_installed_text_mutex);
