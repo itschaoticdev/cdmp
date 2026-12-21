@@ -12,6 +12,7 @@
 #include "common/live_log_format.h"
 #include "mod/http_client.h"
 #include "mod/log.h"
+#include "mod/render/hud.h"
 
 namespace cdmp::live_log {
 namespace {
@@ -93,7 +94,18 @@ bool read_file(const std::wstring& path, std::string& head, std::string& tail) {
 // The previous session's log (cdmp.1.log), once, if it ended in a crash.
 void upload_previous_crash() {
     std::string head, tail;
-    if (!read_file(g_settings.dir + L"cdmp.1.log", head, tail) || !live::log_shows_crash(tail)) return;
+    if (!read_file(g_settings.dir + L"cdmp.1.log", head, tail)) return;
+    // 0.5.135: another mod crashed the game after it started quitting - tell the player which, send nothing.
+    if (const std::string m = live::quit_crash_mod(tail); !m.empty()) {
+        log::warn("Last exit: the game crashed while quitting, in {} (another mod, not CDMP); look for an update "
+                  "of that mod or tell its author. Not sent as a CDMP crash.", m);
+        render::hud_notice(render::NoticeSlot::QuitCrash,
+                           "Last time the game crashed while quitting, in " + m +
+                               " (another mod, not CDMP). Look for an update of that mod or tell its author.",
+                           true, 10 * 60 * 1000);  // the overlay goes in once in the world: keep the banner up
+        return;
+    }
+    if (!live::log_shows_crash(tail)) return;
     const uint64_t id = live::fnv1a(tail);
     char idhex[20];
     std::snprintf(idhex, sizeof idhex, "%016llx", static_cast<unsigned long long>(id));

@@ -49,6 +49,10 @@ std::string crash_report_body(std::string_view version, std::string_view name, s
 // A previous session's log worth sending: the mod logged a fault, or the
 // game's crash handler ran ("[Crash]" through game_errors).
 bool log_shows_crash(std::string_view log_text);
+// 0.5.135 (DARKL, LA Luka 12-20: InstantSurgery.asi faults ~3 s after the game starts quitting, in nearly every
+// session since 0.5.46): the module of another mod that faulted after "marked as a clean exit" - the game was
+// already quitting, so not a CDMP crash and not uploaded. "" if the log does not show that.
+std::string quit_crash_mod(std::string_view log_text);
 // "1.0.0.3840" from the "Host version: ..." line, or "".
 std::string game_version_in_log(std::string_view log_text);
 

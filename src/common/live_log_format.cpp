@@ -196,8 +196,27 @@ std::string crash_report_body(std::string_view version, std::string_view name, s
     return out;
 }
 
+std::string quit_crash_mod(std::string_view t) {
+    const size_t clean = t.rfind("marked as a clean exit");
+    if (clean == std::string_view::npos) return {};
+    size_t fault = t.rfind("] Fault 0x");
+    const size_t f2 = t.rfind(" Fault 0x");
+    if (fault == std::string_view::npos || (f2 != std::string_view::npos && f2 > fault)) fault = f2;
+    if (fault == std::string_view::npos || fault < clean) return {};
+    size_t eol = t.find('\n', fault);
+    if (eol == std::string_view::npos) eol = t.size();
+    const std::string_view line = t.substr(fault, eol - fault);
+    if (line.find("in another mod") == std::string_view::npos) return {};
+    const size_t at = line.find(" at ");
+    if (at == std::string_view::npos) return {};
+    const size_t name = at + 4, plus = line.find("+0x", name);
+    if (plus == std::string_view::npos || plus - name > 80) return {};
+    return std::string(line.substr(name, plus - name));
+}
+
 bool log_shows_crash(std::string_view t) {
     if (t.find("Game error: \"[Crash]") != std::string_view::npos) return true;
+    if (!quit_crash_mod(t).empty()) return false;  // another mod, after the game started quitting
     size_t fault = t.rfind("] Fault 0x");
     const size_t f2 = t.rfind(" Fault 0x");
     if (fault == std::string_view::npos || (f2 != std::string_view::npos && f2 > fault)) fault = f2;

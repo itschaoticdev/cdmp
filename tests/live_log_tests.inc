@@ -83,6 +83,18 @@ void test_live_crash_upload() {
     CHECK(live::log_shows_crash("INF [T1] Game error: \"[Crash] dump\" (values"));
     CHECK(!live::log_shows_crash("[x] WRN [T1] Fault 0xC0000005 at x.asi+0x10 [x] INF [T1] Exit: the game is quitting; marked as a clean exit"));
     CHECK(live::log_shows_crash("[x] INF [T1] Exit: the game is quitting; marked as a clean exit [x] WRN [T1] Fault 0xC0000005 at exe+0x10"));
+    // 0.5.135: another mod faulting after the game started quitting (DARKL 12-20) is no CDMP crash.
+    const std::string quit_crash =
+        "[22:17:43.240] INF [T5] Exit: the game is quitting; marked as a clean exit\r\n"
+        "[22:17:47.373] ERR [T484] Fault 0xC0000005 at InstantSurgery.asi+0x1936D reading 0xFFFFFFFFFFFFFFFF "
+        "(thread 484; in another mod, not CDMP - if the game crashed, tell that mod's author) | stack: -\r\n"
+        "[22:17:47.600] INF [T5] Game error: \"Terminate x\" (values\r\n";
+    CHECK(live::quit_crash_mod(quit_crash) == "InstantSurgery.asi");
+    CHECK(!live::log_shows_crash(quit_crash));
+    CHECK(live::quit_crash_mod("[x] INF [T1] Exit: the game is quitting; marked as a clean exit [x] WRN [T1] Fault 0xC0000005 at exe+0x10").empty());
+    CHECK(live::quit_crash_mod("[x] ERR [T1] Fault 0xC0000005 at a.asi+0x10 (in another mod, not CDMP)\r\n"
+                               "[x] INF [T1] Exit: the game is quitting; marked as a clean exit\r\n").empty());
+    CHECK(live::quit_crash_mod("no faults").empty());
     CHECK(live::game_version_in_log(log) == "1.0.0.3840");
     CHECK(live::game_version_in_log("nothing").empty());
 
