@@ -18,6 +18,38 @@ struct Range {
     bool has(uintptr_t a) const { return a >= lo && a < hi; }
 };
 Range g_exe, g_self;
+// 0.5.136: the game's folder (bin64\, lower case), filled at install. A module in a folder BELOW it other than
+// d3d12\ is another mod's (Player 12-21: CrimsonTrainer\native.dll); the game ships nothing in subfolders but D3D12.
+wchar_t g_game_dir[MAX_PATH] = L"";
+size_t g_game_dir_len = 0;
+
+wchar_t lower_w(wchar_t c) { return c >= L'A' && c <= L'Z' ? static_cast<wchar_t>(c - L'A' + L'a') : c; }
+
+bool in_mod_subfolder(uintptr_t a) {
+    if (!g_game_dir_len) return false;
+    HMODULE m = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(a), &m) || !m) {
+        return false;
+    }
+    wchar_t path[MAX_PATH] = {};
+    const DWORD n = GetModuleFileNameW(m, path, MAX_PATH);
+    if (!n || n <= g_game_dir_len) return false;
+    for (size_t i = 0; i < g_game_dir_len; ++i) {
+        if (lower_w(path[i]) != g_game_dir[i]) return false;
+    }
+    const wchar_t* rest = path + g_game_dir_len;
+    const wchar_t* slash = rest;
+    while (*slash && *slash != L'\\' && *slash != L'/') ++slash;
+    if (!*slash) return false;  // straight in bin64: the game's own DLLs live there too
+    static constexpr wchar_t kD3d12[] = L"d3d12";
+    if (slash - rest == 5) {
+        bool d3d = true;
+        for (int i = 0; i < 5; ++i) d3d = d3d && lower_w(rest[i]) == kD3d12[i];
+        if (d3d) return false;
+    }
+    return true;
+}
 PVOID g_handler = nullptr;
 
 // Faults are rare but a game that handles some of its own would repeat them:
@@ -195,7 +227,8 @@ LONG CALLBACK on_exception(PEXCEPTION_POINTERS ep) {
     }
     // 12-12 (LA Luka: CharacterCreator.asi, InstantSurgery.asi): a fault inside another .asi mod with none of
     // our code on the stack is that mod's - said so, so reports (and players) don't blame CDMP for it.
-    const bool other_mod = std::strstr(site, ".asi+") != nullptr && std::strstr(stack, "cdmp+") == nullptr;
+    const bool other_mod = (std::strstr(site, ".asi+") != nullptr || in_mod_subfolder(at)) &&
+                           std::strstr(stack, "cdmp+") == nullptr;
     char line[1400];
     std::snprintf(line, sizeof line,
                   "Fault 0x%08lX at %s%s (thread %lu; %s) | copy this thread last updated: %s | stack: %s | "
@@ -234,6 +267,17 @@ void crash_log_on_fault(FaultHook hook) { g_fault_hook.store(hook, std::memory_o
 bool crash_log_install() {
     if (g_handler) return true;
     g_exe = module_range(GetModuleHandleW(nullptr));
+    {
+        wchar_t exe[MAX_PATH] = {};
+        const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        size_t cut = 0;
+        for (DWORD i = 0; i < n; ++i) {
+            if (exe[i] == L'\\' || exe[i] == L'/') cut = i + 1;
+        }
+        for (size_t i = 0; i < cut; ++i) g_game_dir[i] = lower_w(exe[i]);
+        g_game_dir[cut] = 0;
+        g_game_dir_len = cut;
+    }
     HMODULE self = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        reinterpret_cast<LPCWSTR>(&crash_log_install), &self);
