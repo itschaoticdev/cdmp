@@ -8,7 +8,8 @@ This repository is a **maintained fork** of
 [ByJunter's Crimson Desert Multiplayer](https://github.com/ByJunter/CrimsonDesertMultiplayer)
 (GPL-3.0), which its author published as unmaintained in October 2026. The fork started from
 ByJunter's 0.2.0 (commit `2fd5610`, 2026-10-24) and has been changed since; see
-[CREDITS.md](CREDITS.md) for who made what and [Changes from the original](#changes-from-the-original).
+[CREDITS.md](CREDITS.md) for who made what (shared quest steps: the method of Asher Sheets and his Discord
+playtester team, Seamless Co-op+) and [Changes from the original](#changes-from-the-original).
 
 - **Download:** [cdmp.breakneckhosting.com](https://cdmp.breakneckhosting.com) (launcher),
   [Nexus Mods 3814](https://www.nexusmods.com/crimsondesert/mods/3814) or the

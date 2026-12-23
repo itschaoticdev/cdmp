@@ -33,6 +33,7 @@
 #include "mod/game/safe_memory.h"
 #include "mod/log.h"
 #include "mod/net/menu_pause.h"
+#include "mod/net/quest_link.h"
 #include "mod/net/voice_chat.h"
 #include "mod/net/coop.h"
 #include "mod/net/aggro_test.h"
@@ -1633,6 +1634,11 @@ DWORD WINAPI worker(LPVOID) {
             net::guest_hits_set_finish_arrow(cfg.coop_finish_arrow);
             net::guest_hits_set_hp_scale(cfg.coop_enemy_hp_scale);
             if (cfg.coop_no_menu_pause) net::menu_pause_install();
+            if (cfg.coop_shared_quests == 1 && !cfg.coop_save_backup) {
+                log::warn("Shared quests: off, they need save_backup=1");
+            } else {
+                net::quest_link_install(static_cast<net::QuestMode>(cfg.coop_shared_quests));
+            }
             net::puppet_set_rope_lookup(cfg.dev_rope_piece_lookup);
             net::loot_set_enabled(cfg.coop_guest_loot && !cfg.net_role_host);
             net::puppet_minimap_set_enemy_offset(cfg.coop_enemy_minimap_icon);

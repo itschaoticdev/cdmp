@@ -73,6 +73,9 @@ constexpr wchar_t kDefaultIni[] =
     L"; 1 = copy your save folder before the first co-op connection of each session (newest 5 kept,\r\n"
     L"; in %LOCALAPPDATA%\\Pearl Abyss\\CD\\save_cdmp_backups)\r\n"
     L"save_backup=1\r\n"
+    L"; EXPERIMENTAL. 1 = share quest steps: when one of you finishes a step the other has in progress, it is\r\n"
+    L"; finished there too. Both players need 1, and save_backup=1. 2 = only log our own steps. 0 = off.\r\n"
+    L"shared_quests=0\r\n"
     L"; Sideways offset of the other player in metres (0 = exact position)\r\n"
     L"offset_m=0\r\n"
     L"\r\n"
@@ -233,6 +236,8 @@ Config load_config(const std::wstring& ini_path) {
     c.coop_map_pin = read_uint(ini_path, L"coop", L"map_pin", 1) != 0;
     c.coop_quick_chat = read_uint(ini_path, L"coop", L"quick_chat", 1) != 0;
     c.coop_partner_revive = read_uint(ini_path, L"coop", L"partner_revive", 1) != 0;
+    c.coop_shared_quests = read_uint(ini_path, L"coop", L"shared_quests", 0);
+    if (c.coop_shared_quests > 2) c.coop_shared_quests = 0;
     c.voice_enabled = read_uint(ini_path, L"voice", L"enabled", 1) != 0;
     c.voice_ptt_key = static_cast<int>(read_uint(ini_path, L"voice", L"ptt_key", 0x05));
     if (c.voice_ptt_key <= 0 || c.voice_ptt_key > 0xFE) c.voice_ptt_key = 0x05;

@@ -29,6 +29,7 @@
 #include "mod/net/native_suppress.h"
 #include "mod/net/player_hits.h"
 #include "mod/net/puppet_minimap.h"
+#include "mod/net/quest_link.h"
 #include "mod/net/remote_puppet.h"
 #include "mod/net/time_sync.h"
 #include "mod/net/troc_sniffer.h"
@@ -154,6 +155,9 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
         forget_partner(now_ms);
         if (mods_noticed_) render::hud_notice(render::NoticeSlot::Mods, "", false);
         mods_sent_ = mods_noticed_ = false;
+        quest_hello_sent_ = quest_partner_ = false;
+        quests_in_.clear();
+        quests_out_.clear();
     }
     if (!was_connected_ && connected) {
         // Before anything of the other player's reaches our game.
@@ -187,6 +191,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     update_quick_chat(connected, now_ms);
     update_revive(connected, now_ms);
     menu_pause_set_active(connected);
+    update_quests(connected && g_ready, now_ms);
     if (connected && !mods_sent_) {
         std::vector<mod_list::Entry> mods;
         bool have = false;
@@ -1368,6 +1373,58 @@ bool CoopLink::accepts(proto::EventKind kind) const {
     }
 }
 
+void CoopLink::update_quests(bool linked, uint32_t now_ms) {
+    quests_out_.note_loading(sniffer_world_loading(), now_ms);
+    const auto finished = quest_link_take_finished();
+    for (const uint32_t key : finished) {
+        if (quests_out_.settled(now_ms)) log::info("Shared quests: our step {:08X} finished", key);
+    }
+    QuestAnswer a;
+    if (quest_link_take_answer(a)) {
+        const bool settled = quests_in_.answer(a.key, a.outcome, now_ms);
+        if (a.outcome == quest_share::Outcome::Finished) {
+            log::info("Shared quests: step {:08X} finished here too (with '{}')", a.key, partner_);
+            render::hud_notice(render::NoticeSlot::Chat, "Quest step finished together with " + partner_, false, 6000, true);
+        } else if (settled) {
+            log::info("Shared quests: '{}' finished step {:08X}; not here ({}, code 0x{:X})", partner_, a.key,
+                      a.outcome == quest_share::Outcome::NotUnderWay ? "it is not in progress in our story"
+                      : a.outcome == quest_share::Outcome::Refused   ? "the game refused"
+                                                                     : "the quest server did not answer",
+                      a.code);
+        }
+    }
+    // Nothing goes in or out before this session's save backup is complete.
+    if (!linked || !quest_link_shared() || !save_backup_done()) return;
+    if (!quest_hello_sent_ && session_.send_reliable(proto::RelKind::Quest, quest_share::encode({}), now_ms)) {
+        quest_hello_sent_ = true;
+    }
+    for (const uint32_t key : finished) {
+        if (quests_out_.take(key, quest_partner_, now_ms)) {
+            session_.send_reliable(proto::RelKind::Quest,
+                                   quest_share::encode({quest_share::Type::StepDone, key}), now_ms);
+        }
+    }
+    if (!local_in_world_ || !quests_out_.settled(now_ms)) return;
+    if (const auto key = quests_in_.next(now_ms)) quest_link_ask(*key);
+}
+
+void CoopLink::on_quest(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
+    const auto m = quest_share::decode(bytes);
+    if (!m) {
+        log::warn("Shared quests: a malformed message ({} bytes) ignored", bytes.size());
+        return;
+    }
+    if (m->type == quest_share::Type::Hello) {
+        if (!quest_partner_) {
+            log::info("Shared quests: '{}' shares quest steps; {}", partner_,
+                      quest_link_shared() ? "so do we" : "we do not ([coop] shared_quests)");
+        }
+        quest_partner_ = true;
+    } else if (quest_link_shared() && !quests_in_.add(m->key, now_ms)) {
+        log::info("Shared quests: '{}' finished step {:08X}: already waiting, or too many", partner_, m->key);
+    }
+}
+
 bool CoopLink::accepts(proto::RelKind kind) const {
     if (!strict_roles_) return true;
     const bool host = session_.role() == ClientSession::Role::Responder;
@@ -1524,6 +1581,8 @@ void CoopLink::on_reliable(const ReliableChannel::Message& msg, uint32_t now_ms)
         on_game(msg.bytes, now_ms);
     } else if (msg.kind == proto::RelKind::Mods) {
         on_mods(msg.bytes);
+    } else if (msg.kind == proto::RelKind::Quest) {
+        on_quest(msg.bytes, now_ms);
     } else if (msg.kind == proto::RelKind::Plugin) {
         plugin_api::on_message(msg.bytes);
     } else if (msg.kind == proto::RelKind::Loading) {

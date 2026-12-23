@@ -104,6 +104,8 @@ struct Config {
     int voice_ptt_key = 0x05;       // [voice] ptt_key: virtual-key code, 5 = Mouse 4 (VK_XBUTTON1)
     float voice_volume = 1.0f;      // [voice] volume 0..2
     bool coop_partner_revive = true;  // [coop] partner_revive: hold E by a downed partner (0.5.70, on 0.5.71)
+    // [coop] shared_quests: 0 off, 1 share finished quest steps (both players), 2 only log ours (quest_link.h).
+    unsigned coop_shared_quests = 0;
     bool coop_quick_chat = true;  // [coop] quick_chat: Ctrl+1..4 messages, Ctrl+5 ping (0.5.69)
     uint8_t coop_map_pin_shape = 4;    // 0-13 (the game's default pin: 4)
     uint8_t coop_map_pin_colour = 14;  // 0-14 (the game's default pin: 14)

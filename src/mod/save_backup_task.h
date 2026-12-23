@@ -8,5 +8,7 @@ namespace cdmp {
 
 // Once per game session; later calls do nothing. Returns at once.
 void save_backup_start_once();
+// True once this session's copy is complete.
+bool save_backup_done();
 
 }  // namespace cdmp

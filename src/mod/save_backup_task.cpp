@@ -14,6 +14,7 @@ namespace cdmp {
 namespace {
 
 std::atomic<bool> g_started{false};
+std::atomic<bool> g_done{false};
 
 DWORD WINAPI backup_thread(LPVOID module) {
     try {
@@ -31,6 +32,7 @@ DWORD WINAPI backup_thread(LPVOID module) {
             using S = save_backup::Result::Status;
             switch (r.status) {
                 case S::Done:
+                    g_done = true;
                     log::info("Save backup: your save folder was copied to save_cdmp_backups\\{} ({} files, {} KB, "
                               "{} ms; {} older backup(s) removed, the newest {} kept)",
                               r.name, r.files, r.bytes / 1024, GetTickCount64() - t0, r.removed.size(),
@@ -59,6 +61,8 @@ DWORD WINAPI backup_thread(LPVOID module) {
 }
 
 }  // namespace
+
+bool save_backup_done() { return g_done.load(); }
 
 void save_backup_start_once() {
     if (g_started.exchange(true)) return;

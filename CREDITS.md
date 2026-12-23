@@ -25,9 +25,16 @@ CDMP is owned by BreakNeck LLC (Minnesota).
 
 Everyone who sent logs and reports on Nexus Mods and Discord. Thank you.
 
+## Shared quest steps
+
+**Asher Sheets and his Discord playtester team**: Crimson Desert Seamless Co-op+ (GPL-3.0,
+https://github.com/ashersheets-jpg/crimson-desert-seamless-coop). The method of finishing the partner's quest step
+through the game's own quest server is theirs, from their source and notes; the code here is written for CDMP.
+Their notice is kept in docs/NOTICE-coopplus.md. Their work builds on ByJunter's and on nouzert1's cd-coop-3446.
+
 ## Projects we looked at but did not copy
 
-Other Crimson Desert co-op projects and other games' multiplayer launchers were looked at for
+Except as credited above, other Crimson Desert co-op projects and other games' multiplayer launchers were looked at for
 ideas only. No code or text from them is in this repository. Projects without a licence are
 never copied.
 

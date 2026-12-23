@@ -25,6 +25,7 @@
 #include "common/revive.h"
 #include "common/minigames.h"
 #include "common/mod_list.h"
+#include "common/quest_share.h"
 
 namespace cdmp::net {
 
@@ -95,6 +96,13 @@ private:
     void on_enemy_zone(const std::vector<uint8_t>& bytes, uint32_t now_ms);
     // 0.5.114: mod lists (mod_list.h): ours sent once per partner, theirs compared once.
     void on_mods(const std::vector<uint8_t>& bytes);
+    // Shared campaign progress (quest_share.h, [coop] shared_quests).
+    void update_quests(bool linked, uint32_t now_ms);
+    void on_quest(const std::vector<uint8_t>& bytes, uint32_t now_ms);
+    quest_share::Inbox quests_in_;
+    quest_share::Outbox quests_out_;
+    bool quest_hello_sent_ = false;
+    bool quest_partner_ = false;
     bool mods_sent_ = false;
     bool mods_noticed_ = false;
     std::deque<uint32_t> zone_msgs_in_;  // when the other side's EnemyZone messages came lately
