@@ -58,6 +58,9 @@ void enemy_set_auto(bool on);
 // Co-op, every loop: a partner is connected and the game is ready. Copies are
 // only made then (nothing would take them).
 void enemy_set_linked(bool on);
+// Co-op, every loop: both players fight this boss (its variant), each their own (boss_share.h): no copy of
+// ours goes out, one already out is taken back. 0 = none.
+void enemy_hold_variant(uint32_t variant);
 
 // ---- phase 5, host (fase5-suprimir-enemigos-invitado.md §5.6-5.7). Network thread.
 // The guest's EnemyZone request: while its zone is on (and not a dry run),

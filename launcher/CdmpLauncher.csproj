@@ -9,7 +9,7 @@
     <AssemblyName>CdmpLauncherApp</AssemblyName>
     <RootNamespace>Cdmp.Launcher</RootNamespace>
     <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
-    <Version>0.7.2</Version>
+    <Version>0.7.3</Version>
     <Company>BreakNeck LLC</Company>
     <Product>Crimson Desert Multiplayer Launcher</Product>
     <Description>Unofficial co-op mod launcher for Crimson Desert</Description>

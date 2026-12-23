@@ -29,7 +29,9 @@ playtester team, Seamless Co-op+) and [Changes from the original](#changes-from-
   traffic is encrypted with a key derived from the room code), or directly between Steam friends.
   A host can list a room publicly so anyone can join; rooms are private by default.
 
-Known gaps: the guest gets no quest progress or experience; bosses are untested; while the
+Known gaps: without quest sharing (a tick box, beta) the guest gets no quest progress; the guest gets no
+experience; shared boss fights (same tick box, each player fights their own copy of the boss and damage from both
+counts) have not been played by two people yet; cutscenes play in each game on their own; while the
 other player rides a horse their character on your screen can freeze and reload. See the
 release notes (`TESTING.txt` in each release) for the current state.
 

@@ -120,6 +120,7 @@ std::deque<std::pair<proto::RelKind, Bytes>> g_outgoing;
 // A new partner: what a tick read before the reset must not send (7 Oct: 24
 // copies sent 79 ms after the link went, to the next partner).
 uint32_t g_partner_epoch = 0;  // under g_mutex
+uint32_t g_held_variant = 0;  // enemy_hold_variant, under g_mutex
 std::map<uint32_t, Bytes> g_last_hp;  // world NPC key -> its last VaryHPAck payload
 // Every actor of our world we saw loaded (any record of any ActorLoadDataAck)
 // and its record type: a copy must not name any of them.
@@ -274,6 +275,7 @@ std::vector<Candidate> candidates() {
         std::lock_guard lock(g_mutex);
         for (const auto& [key, load] : g_loads) {
             if (g_sent.count(key) || g_refused.count(key) || load.size() < 3 || load[2] != 3) continue;
+            if (g_held_variant && load.size() >= 0x1C && u32_at(load.data() + 0x18) == g_held_variant) continue;
             auto e = g_engaged.find(key);
             keys.emplace_back(key, e != g_engaged.end() && now - e->second < kEngagedMs);
         }
@@ -1409,6 +1411,21 @@ void watch_hidden() {
 
 void enemy_set_auto(bool on) { g_auto = on; }
 void enemy_set_linked(bool on) { g_linked = on; }
+void enemy_hold_variant(uint32_t variant) {
+    std::lock_guard lock(g_mutex);
+    if (g_held_variant == variant) return;
+    g_held_variant = variant;
+    if (!variant) return;
+    std::vector<uint32_t> held;
+    for (const auto& [key, copy] : g_sent) {
+        const auto l = g_loads.find(key);
+        if (l != g_loads.end() && l->second.size() >= 0x1C && u32_at(l->second.data() + 0x18) == variant) held.push_back(key);
+    }
+    for (const uint32_t key : held) {
+        remove_locked(key);
+        log::info("Enemy relay: the other player fights their own boss 0x{:08X} (type {}): its copy removed", key, variant);
+    }
+}
 
 namespace {
 bool zone_capable() { return g_relay_running.load() && g_auto.load(); }

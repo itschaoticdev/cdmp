@@ -42,6 +42,7 @@
 #include "common/minigames.h"
 #include "common/capture_format.h"
 #include "common/mod_list.h"
+#include "common/boss_share.h"
 #include "common/quest_share.h"
 #include "common/plugin_channels.h"
 #include "common/ride_math.h"
@@ -1441,6 +1442,7 @@ void test_enemy_zone_machine() {
 #include "capture_tests.inc"
 #include "mod_list_tests.inc"
 #include "quest_share_tests.inc"
+#include "boss_share_tests.inc"
 #include "plugin_tests.inc"
 #include "update_tests.inc"
 #include "phase1_robust_tests.inc"
@@ -1529,6 +1531,9 @@ int main() {
     test_live_crash_upload();
     test_capture_want();
     test_capture_frames();
+    test_boss_share_wire();
+    test_boss_share_bank();
+    test_boss_share_echo();
     test_quest_share_wire();
     test_quest_share_inbox();
     test_quest_share_outbox();

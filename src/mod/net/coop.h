@@ -25,6 +25,7 @@
 #include "common/revive.h"
 #include "common/minigames.h"
 #include "common/mod_list.h"
+#include "common/boss_share.h"
 #include "common/quest_share.h"
 
 namespace cdmp::net {
@@ -99,6 +100,18 @@ private:
     // Shared campaign progress (quest_share.h, [coop] shared_quests).
     void update_quests(bool linked, uint32_t now_ms);
     void on_quest(const std::vector<uint8_t>& bytes, uint32_t now_ms);
+    // Linked boss fights, with the same switch (boss_share.h).
+    void update_boss(bool linked, uint32_t now_ms);
+    void on_boss(const boss_share::Message& m, uint32_t now_ms);
+    bool send_boss(const boss_share::Message& m, uint32_t now_ms);
+    void reset_boss();
+    boss_share::Bank boss_bank_;
+    bool boss_hello_sent_ = false, boss_partner_ = false;
+    uint32_t boss_told_partner_ = 0;   // the variant of our fight they know of
+    uint32_t boss_theirs_ = 0;         // the variant of their fight
+    uint32_t boss_linked_ = 0;         // both: that variant
+    bool cutscene_told_partner_ = false;
+    uint32_t cutscene_notice_ms_ = 0;  // 0 = none shown yet
     quest_share::Inbox quests_in_;
     quest_share::Outbox quests_out_;
     bool quest_hello_sent_ = false;

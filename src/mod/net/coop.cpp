@@ -29,6 +29,7 @@
 #include "mod/net/native_suppress.h"
 #include "mod/net/player_hits.h"
 #include "mod/net/puppet_minimap.h"
+#include "mod/net/boss_link.h"
 #include "mod/net/quest_link.h"
 #include "mod/net/remote_puppet.h"
 #include "mod/net/time_sync.h"
@@ -159,6 +160,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
         quest_hello_sent_ = quest_partner_ = quest_told_ = false;
         quests_in_.clear();
         quests_out_.clear();
+        reset_boss();
     }
     if (!was_connected_ && connected) {
         // Before anything of the other player's reaches our game.
@@ -182,6 +184,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
         quest_hello_sent_ = quest_partner_ = quest_told_ = false;
         quests_in_.clear();
         quests_out_.clear();
+        reset_boss();
         partner_ = session_.peer_name();
         // Our own copy through cdmp_peer stands where we stand and keeps
         // pushing us (it has collision): walk it beside us instead.
@@ -197,6 +200,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     update_revive(connected, now_ms);
     menu_pause_set_active(connected);
     update_quests(connected && g_ready, now_ms);
+    update_boss(connected && g_ready, now_ms);
     if (connected && !mods_sent_) {
         std::vector<mod_list::Entry> mods;
         bool have = false;
@@ -1429,10 +1433,97 @@ void CoopLink::update_quests(bool linked, uint32_t now_ms) {
         quests_out_.sent();
     }
     if (!local_in_world_ || !quests_out_.settled() || !quest_link_idle()) return;
+    // Not in the middle of our own cutscene or boss fight: the stage under way ends its step itself. What still
+    // is in progress afterwards is finished then.
+    if (boss_link_cutscene() || boss_link_fight()) return;
     if (const auto key = quests_in_.next(now_ms)) quest_link_ask(*key);
 }
 
+void CoopLink::reset_boss() {
+    boss_bank_.clear();
+    boss_hello_sent_ = boss_partner_ = cutscene_told_partner_ = false;
+    boss_told_partner_ = boss_theirs_ = boss_linked_ = cutscene_notice_ms_ = 0;
+    enemy_hold_variant(0);
+}
+
+bool CoopLink::send_boss(const boss_share::Message& m, uint32_t now_ms) {
+    return session_.send_reliable(proto::RelKind::Quest, boss_share::encode(m), now_ms);
+}
+
+// Both fight the same boss, each their own: our blows count on theirs and theirs on ours (boss_share.h).
+void CoopLink::update_boss(bool linked, uint32_t now_ms) {
+    const auto damage = boss_link_take_damage();
+    if (!linked || !quest_link_shared() || !save_backup_done()) {
+        // Not now, or the feature switched itself off: our enemies are copied as usual meanwhile. What the partner
+        // told us (they link, their fight) stays: they say it once.
+        if (boss_linked_) {
+            boss_linked_ = 0;
+            boss_bank_.clear();
+            enemy_hold_variant(0);
+        }
+        return;
+    }
+    if (!boss_hello_sent_ && quest_partner_) boss_hello_sent_ = send_boss({boss_share::Type::Hello}, now_ms);
+    if (!boss_partner_ || !boss_hello_sent_) return;
+    const bool cutscene = boss_link_cutscene();
+    if (cutscene != cutscene_told_partner_ && send_boss({boss_share::Type::Cutscene, cutscene ? 1u : 0u}, now_ms)) {
+        cutscene_told_partner_ = cutscene;
+    }
+    const auto fight = boss_link_fight();
+    const uint32_t ours = fight ? fight->variant : 0;
+    if (ours != boss_told_partner_ && send_boss({boss_share::Type::Fight, ours}, now_ms)) boss_told_partner_ = ours;
+    const uint32_t both = ours && ours == boss_theirs_ ? ours : 0;
+    if (both != boss_linked_) {
+        log::info("Boss link: {} (ours: type {}, '{}': type {})", both ? "ON, we fight the same boss" : "off", ours,
+                  partner_, boss_theirs_);
+        if (both) {
+            render::hud_notice(render::NoticeSlot::Chat, "Boss fight with " + partner_ + ": damage from both of you counts",
+                               false, 8000, true);
+        } else {
+            boss_bank_.clear();
+        }
+        boss_linked_ = both;
+        enemy_hold_variant(both);
+    }
+    if (!both) return;
+    for (const auto& [variant, ppm] : damage) {
+        if (variant == both) send_boss({boss_share::Type::Damage, variant, ppm}, now_ms);
+    }
+    // Theirs waits while our boss cannot take it by the rules: our cutscene, a loading screen, our game paused.
+    if (cutscene || sniffer_world_loading() || puppet_local_paused()) return;
+    if (const int32_t hp = boss_bank_.take(both, fight->hp, fight->hp_max, now_ms)) {
+        const bool ok = boss_link_apply(fight->key, hp);
+        log::info("Boss link: '{}' took {} hp off our boss 0x{:08X} ({:.0f} of {:.0f} hp before){}", partner_, hp,
+                  fight->key, fight->hp / 1000.0, fight->hp_max / 1000.0, ok ? "" : " (NOT sent)");
+    }
+}
+
+void CoopLink::on_boss(const boss_share::Message& m, uint32_t now_ms) {
+    if (m.type == boss_share::Type::Hello) {
+        if (!boss_partner_) log::info("Boss link: '{}' links boss fights too", partner_);
+        boss_partner_ = true;
+        return;
+    }
+    if (!quest_link_shared()) return;
+    switch (m.type) {
+        case boss_share::Type::Fight: boss_theirs_ = m.a; break;
+        case boss_share::Type::Damage:
+            if (m.a == boss_linked_) boss_bank_.add(m.a, m.b);
+            break;
+        case boss_share::Type::Cutscene:
+            log::info("Boss link: '{}' {} a cutscene", partner_, m.a ? "is in" : "is out of");
+            // Not when we are in one ourselves, and at most once a minute.
+            if (m.a && !boss_link_cutscene() && (!cutscene_notice_ms_ || now_ms - cutscene_notice_ms_ >= 60000)) {
+                cutscene_notice_ms_ = now_ms ? now_ms : 1;
+                render::hud_notice(render::NoticeSlot::Chat, partner_ + " is watching a cutscene", false, 6000, true);
+            }
+            break;
+        default: break;
+    }
+}
+
 void CoopLink::on_quest(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
+    if (const auto b = boss_share::decode(bytes)) return on_boss(*b, now_ms);
     const auto m = quest_share::decode(bytes);
     if (!m) {
         log::warn("Shared quests: a malformed message ({} bytes) ignored", bytes.size());

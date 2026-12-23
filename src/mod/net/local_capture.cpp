@@ -29,6 +29,7 @@
 #include "mod/net/aggro_test.h"
 #include "mod/net/enemy_relay.h"
 #include "mod/net/attack_probe.h"
+#include "mod/net/boss_link.h"
 #include "mod/net/guest_hits.h"
 #include "mod/net/loot_twin.h"
 #include "mod/net/native_suppress.h"
@@ -612,6 +613,7 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
     suppress_observe_s2c(packet, size);
     hits_observe_s2c(packet, size);
     guest_hits_observe_s2c(packet, size);
+    boss_link_observe_s2c(packet, size);
     piece4_observe_s2c(packet, size);
     puppet_observe_s2c(packet, size);
     uint16_t op = 0;
@@ -950,6 +952,7 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
     suppress_observe_c2s(packet, size);
     hits_observe_c2s(packet, size);
     guest_hits_observe_c2s(packet, size);
+    boss_link_observe_c2s(packet, size);
     loot_observe_c2s(packet, size);
     piece4_observe_c2s(packet, size);
     attack_probe_observe_c2s(packet, size);

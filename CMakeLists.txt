@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CrimsonDesertMultiplayer VERSION 0.5.139 LANGUAGES CXX)
+project(CrimsonDesertMultiplayer VERSION 0.5.140 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build with MSVC for x64 (the game is 64-bit Windows only). Use scripts/build.ps1.")
@@ -116,6 +116,7 @@ add_library(cdmp_mod SHARED
     src/mod/net/puppet_minimap.cpp
     src/mod/net/menu_pause.cpp
     src/mod/net/quest_link.cpp
+    src/mod/net/boss_link.cpp
     src/mod/net/voice_chat.cpp
     src/mod/net/horse_diag.cpp
     src/mod/net/aggro_test.cpp
@@ -188,6 +189,10 @@ cdmp_strict(cdmp_example_plugin)
 target_include_directories(cdmp_example_plugin PRIVATE include)
 set_target_properties(cdmp_example_plugin PROPERTIES OUTPUT_NAME "cdmp_hello_plugin" PREFIX "" SUFFIX ".asi")
 
+# Linked boss fights: the mod's real packet code against a made-up server: tools/boss_sim/main.cpp. Exit 0 = OK.
+add_executable(cdmp_boss_sim tools/boss_sim/main.cpp src/mod/net/boss_link.cpp)
+target_include_directories(cdmp_boss_sim PRIVATE src)
+target_link_libraries(cdmp_boss_sim PRIVATE cdmp_common)
 # Shared quests against the real game code (needs the 4090 exe): tools/quest_sim/main.cpp. Exit 0 = OK.
 add_executable(cdmp_quest_sim tools/quest_sim/main.cpp src/mod/log.cpp src/mod/game/safe_memory.cpp)
 target_include_directories(cdmp_quest_sim PRIVATE src)

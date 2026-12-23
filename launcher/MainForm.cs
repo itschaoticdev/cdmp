@@ -446,8 +446,8 @@ public sealed class MainForm : Form
         _mods.Text = L.T("Mods");
         _refreshServers.Text = L.T("Refresh");
         _joinServer.Text = L.T("Join selected");
-        _shareQuests.Text = L.T("Share quest progress with my friend (beta)");
-        _shareQuestsNote.Text = L.T("When one of you finishes a quest step you are both on, it finishes for both. You both need to tick this. Your save is backed up first.");
+        _shareQuests.Text = L.T("Share quests and boss fights with my friend (beta)");
+        _shareQuestsNote.Text = L.T("Finish a quest step you are both on and it finishes for both. Fight the same boss and damage from both of you counts. You both need to tick this. Your save is backed up first.");
         _liveLog.Text = L.T("Share my log live with the CDMP developer while playing");
         _liveLogNote.Text = L.T("Helps fix bugs. Includes your player name; room codes are removed. After a crash, the last log is sent once too.");
         _autoUpdate.Text = L.T("Update automatically (launcher and mod)");

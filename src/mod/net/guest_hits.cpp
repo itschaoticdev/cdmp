@@ -18,8 +18,10 @@
 #include "mod/game/actor_lookup.h"
 #include "mod/log.h"
 #include "mod/net/aggro_test.h"
+#include "mod/net/boss_link.h"
 #include "mod/net/enemy_relay.h"
 #include "common/coop_scaling.h"
+#include "common/enemy_load.h"
 #include "common/keys.h"
 #include "mod/net/local_capture.h"
 #include "mod/net/remote_puppet.h"
@@ -752,10 +754,17 @@ void apply_hit(const proto::GameEvent& ev) {
     const char* refused = nullptr;
     const uint64_t now = now_ms();
     float distance = -1.0f;
+    // A boss or another unique character: its stage decides how it dies, changes phase and reacts (0.5.140,
+    // bosses-4090.md). The other player's blows cost it HP and may end it like an arrow of ours would, but it is
+    // never killed by a cheat message, staggered or turned to them by us, nor hurt during our cutscene.
+    const uint32_t variant = enemy_variant(enemy);
+    const bool special = enemy_load::is_excluded_variant(variant);
     if (puppet_local_paused()) {
         // Our game is paused (the respawn menu after we died): our client and
         // server stand still, a queued blow would only wait and be dropped.
         refused = "our game is paused";
+    } else if (special && boss_link_cutscene()) {
+        refused = "a boss, and our cutscene is playing";
     } else if (!enemy_guest_may_hit(enemy)) {
         refused = "it is not fighting either of us (nor a zone enemy we copied)";
     } else {
@@ -789,12 +798,11 @@ void apply_hit(const proto::GameEvent& ev) {
     g_last_hit[enemy] = now;
     g_last_act[enemy] = act;
     enemy_note_guest_blow(enemy);  // fighting us now: the guest started it
-    aggro_request_target_on_copy(enemy);  // and it turns on the one who hit it
+    if (!special) aggro_request_target_on_copy(enemy);  // and it turns on the one who hit it
     if (g_last_hit.size() > 256) {
         std::erase_if(g_last_hit, [&](const auto& h) { return now - h.second >= kMinHitGapMs; });
         std::erase_if(g_last_act, [&](const auto& h) { return !g_last_hit.count(h.first); });
     }
-    const uint32_t variant = enemy_variant(enemy);
 
     // How much: their base for this attack (their gear) if they know it,
     // else ours (learnt, then measured seeds, then the median), times this
@@ -848,9 +856,11 @@ void apply_hit(const proto::GameEvent& ev) {
             base = kDefaultBase, source = "default";
         }
     }
-    const int32_t damage = coop_scaling::guest_damage(
+    int32_t damage = coop_scaling::guest_damage(
         no_damage ? 0 : std::max(1, static_cast<int32_t>(std::lround(std::min(base * factor, kMaxHitHp)))),
         g_hp_scale);
+    // Its HP not known yet: 1 HP, and the game's answer tells it (a blow down to 0 would leave it "fatal").
+    if (special && state.hp < 0) damage = std::min(damage, 1);
     {
         std::lock_guard lock(g_partner_blow_mutex);
         g_partner_blow[enemy] = now;
@@ -882,7 +892,7 @@ void apply_hit(const proto::GameEvent& ev) {
         }
         ok = send_collision(enemy) && ok;
         std::lock_guard lock(g_mutex);
-        g_finishing[enemy] = {now_ms(), false};
+        if (!special) g_finishing[enemy] = {now_ms(), false};  // a boss that survives it stays at 1 HP
     } else if (damage > 0) {
         // VaryStatCheatReq mode 0: HP lost with our player as the source (live test V2).
         uint8_t b[15] = {};
@@ -892,7 +902,7 @@ void apply_hit(const proto::GameEvent& ev) {
         std::memcpy(b + 9, &delta, 4);
         ok = sniffer_inject_c2s(packet(kOpVaryStatCheatReq, b, sizeof b));
         std::lock_guard lock(g_mutex);
-        g_cheated[enemy] = now_ms();
+        if (!special) g_cheated[enemy] = now_ms();  // on_fatal: a boss's own "fatal" is its stage's
         if (g_cheated.size() > 256) g_cheated.erase(g_cheated.begin());
     }
 
@@ -909,7 +919,7 @@ void apply_hit(const proto::GameEvent& ev) {
     // needs the AttackTargetAck (none learnt until our own player hit an
     // enemy: 7 Oct night, 0 in the whole session, analisis-ia2/P2 §4.1).
     const bool copy_here = puppet_spawned();
-    const bool can_stagger = g_stagger && !lethal && aar.size() == kAarSize && buff.size() == kBuffSize;
+    const bool can_stagger = g_stagger && !special && !lethal && aar.size() == kAarSize && buff.size() == kBuffSize;
     bool staggered = false;
     const char* reaction = "";
     if (copy_here && (can_stagger || ata.size() >= 0x30)) {
