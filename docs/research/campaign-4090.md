@@ -34,3 +34,12 @@ within 60 s is dropped. Players at different points of the story get nothing fro
 2. `shared_quests=1` on both, throwaway saves at the same quest: one finishes a go-to, a defeat and a talk step. The
    other must log `finished here too`, get the reward and the next step, then save, reload and still have it.
 3. Then different points of the story: nothing may change, the log says `it is not in progress in our story`.
+
+## Audit 2026-12-23: known limits
+
+- Go-to steps reached within 10 s after a loading screen (fast travel) are not shared; the log says so. If test 1 shows
+  that loading a save finishes no steps, the 10 s can go.
+- A partner more than 60 s behind misses the step and has to do it themselves.
+- Not known until tested: finishing a step while the other player is in a dialogue or cutscene of that same step.
+- An error inside the game's routine is caught and switches the feature off, but it could leave the quest server's lock
+  held (the game would hang): restart, and use the backup if the save is wrong. Only the newest 5 backups are kept.

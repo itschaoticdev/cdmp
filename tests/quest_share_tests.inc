@@ -52,15 +52,24 @@ void test_quest_share_inbox() {
 void test_quest_share_outbox() {
     using namespace cdmp::quest_share;
     Outbox out;
-    CHECK(!out.take(7, false, 100));  // the partner does not share
-    CHECK(out.take(7, true, 100));
-    CHECK(!out.take(7, true, 200));  // told once
-    CHECK(!out.take(0, true, 200));
-    out.note_loading(true, 1000);
-    CHECK(!out.take(8, true, 1000));
-    out.note_loading(false, 1500);
-    CHECK(!out.take(8, true, 1000 + Outbox::kSettleMs - 1));  // a save that just loaded is not progress
-    CHECK(out.take(8, true, 1000 + Outbox::kSettleMs));
+    CHECK(!out.front() && !out.add(0, 100));
+    CHECK(out.add(7, 100) && !out.add(7, 200) && out.add(8, 300));
+    CHECK(out.front() == 7u && out.front() == 7u);  // stays until it was really sent
+    out.sent();
+    CHECK(out.front() == 8u);
+    out.sent();
+    CHECK(!out.front());
+    CHECK(!out.add(7, 100 + Outbox::kRepeatMs - 1));
+    CHECK(out.add(7, 100 + Outbox::kRepeatMs));  // a repeatable quest, done again
+    out.note_loading(true, 50000);
+    CHECK(!out.settled() && !out.add(9, 50000));
+    out.note_loading(false, 50000 + Outbox::kSettleMs - 1);
+    CHECK(!out.add(9, 50000 + Outbox::kSettleMs - 1));  // a save that just loaded is not progress
+    out.note_loading(false, 50000 + Outbox::kSettleMs);
+    CHECK(out.add(9, 50000 + Outbox::kSettleMs));
     out.clear();
-    CHECK(out.take(7, true, 90000));  // a new partner
+    CHECK(!out.front() && out.add(9, 60001));  // a new partner
+    out.clear();
+    for (uint32_t k = 1; k <= Outbox::kMaxWaiting; ++k) CHECK(out.add(k, 70000));
+    CHECK(!out.add(1000, 70000));
 }

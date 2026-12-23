@@ -177,6 +177,10 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
         }
         ordered_out_ = 0;  // the new partner's channel starts from scratch
         mods_sent_ = mods_noticed_ = false;  // a new partner gets our mod list and we compare theirs
+        // Nor do the old partner's quest steps, or their word that they share, count for the new one.
+        quest_hello_sent_ = quest_partner_ = false;
+        quests_in_.clear();
+        quests_out_.clear();
         partner_ = session_.peer_name();
         // Our own copy through cdmp_peer stands where we stand and keeps
         // pushing us (it has collision): walk it beside us instead.
@@ -1375,14 +1379,18 @@ bool CoopLink::accepts(proto::EventKind kind) const {
 
 void CoopLink::update_quests(bool linked, uint32_t now_ms) {
     quests_out_.note_loading(sniffer_world_loading(), now_ms);
-    const auto finished = quest_link_take_finished();
-    for (const uint32_t key : finished) {
-        if (quests_out_.settled(now_ms)) log::info("Shared quests: our step {:08X} finished", key);
+    for (const uint32_t key : quest_link_take_finished()) {
+        const bool settled = quests_out_.settled();
+        log::info("Shared quests: our step {:08X} finished{}", key, settled ? "" : " (at a loading screen: not shared)");
+        if (linked && quest_link_shared()) quests_out_.add(key, now_ms);
     }
     QuestAnswer a;
     if (quest_link_take_answer(a)) {
         const bool settled = quests_in_.answer(a.key, a.outcome, now_ms);
-        if (a.outcome == quest_share::Outcome::Finished) {
+        if (a.faulted) {
+            render::hud_notice(render::NoticeSlot::Chat, "Shared quests hit an error and are off now. Your save backup "
+                               "is in save_cdmp_backups", true, 20000, true);
+        } else if (a.outcome == quest_share::Outcome::Finished) {
             log::info("Shared quests: step {:08X} finished here too (with '{}')", a.key, partner_);
             render::hud_notice(render::NoticeSlot::Chat, "Quest step finished together with " + partner_, false, 6000, true);
         } else if (settled) {
@@ -1398,13 +1406,15 @@ void CoopLink::update_quests(bool linked, uint32_t now_ms) {
     if (!quest_hello_sent_ && session_.send_reliable(proto::RelKind::Quest, quest_share::encode({}), now_ms)) {
         quest_hello_sent_ = true;
     }
-    for (const uint32_t key : finished) {
-        if (quests_out_.take(key, quest_partner_, now_ms)) {
-            session_.send_reliable(proto::RelKind::Quest,
-                                   quest_share::encode({quest_share::Type::StepDone, key}), now_ms);
+    while (quest_partner_) {
+        const auto key = quests_out_.front();
+        if (!key || !session_.send_reliable(proto::RelKind::Quest,
+                                            quest_share::encode({quest_share::Type::StepDone, *key}), now_ms)) {
+            break;  // a full channel: again next time
         }
+        quests_out_.sent();
     }
-    if (!local_in_world_ || !quests_out_.settled(now_ms)) return;
+    if (!local_in_world_ || !quests_out_.settled() || !quest_link_idle()) return;
     if (const auto key = quests_in_.next(now_ms)) quest_link_ask(*key);
 }
 

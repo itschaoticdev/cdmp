@@ -161,7 +161,7 @@ void on_trigger(safetyhook::Context& ctx) {
                    "over your old save; a backup is in save_cdmp_backups", f.key);
     }
     std::lock_guard lock(g_m);
-    g_answer = QuestAnswer{f.key, f.outcome, f.code};
+    g_answer = QuestAnswer{f.key, f.outcome, f.code, f.faulted};
     g_have_answer = true;
     g_ask = 0;
     g_ask_running = false;
@@ -173,6 +173,12 @@ bool quest_link_install(QuestMode mode) {
     if (mode == QuestMode::Off || g_advance_hook) return static_cast<bool>(g_advance_hook);
     g_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     if (g_base != off::kImageBase) return false;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
+        g_base + reinterpret_cast<const IMAGE_DOS_HEADER*>(g_base)->e_lfanew);
+    if (nt->FileHeader.TimeDateStamp != off::kPeTimestamp) {
+        log::warn("Shared quests: off, not the game version they were made for");
+        return false;
+    }
     struct Site {
         const char* name;
         uintptr_t rva;
@@ -218,6 +224,11 @@ std::vector<uint32_t> quest_link_take_finished() {
     return out;
 }
 
+bool quest_link_idle() {
+    std::lock_guard lock(g_m);
+    return !g_ask && !g_have_answer;
+}
+
 void quest_link_ask(uint32_t key) {
     {
         std::lock_guard lock(g_m);
@@ -236,7 +247,7 @@ void quest_link_ask(uint32_t key) {
 bool quest_link_take_answer(QuestAnswer& out) {
     std::lock_guard lock(g_m);
     if (g_ask && !g_ask_running && GetTickCount64() - g_ask_at > kAskTimeoutMs) {
-        g_answer = QuestAnswer{g_ask, Outcome::Unavailable, 0};
+        g_answer = QuestAnswer{g_ask, Outcome::Unavailable, 0, false};
         g_ask = 0;
         g_have_answer = true;
     }

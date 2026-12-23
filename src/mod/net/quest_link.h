@@ -20,11 +20,14 @@ bool quest_link_shared();  // installed, mode Shared
 std::vector<uint32_t> quest_link_take_finished();
 // Ask our quest server to finish this step if it is in progress; one at a time. The answer comes from
 // quest_link_take_answer() (Unavailable if the server did not run it within 5 s).
+// Only while quest_link_idle().
 void quest_link_ask(uint32_t key);
+bool quest_link_idle();  // nothing asked, no answer waiting
 struct QuestAnswer {
     uint32_t key = 0;
     quest_share::Outcome outcome = quest_share::Outcome::Unavailable;
     uint32_t code = 0;  // the game's own result when it refused
+    bool faulted = false;  // the feature has switched itself off
 };
 bool quest_link_take_answer(QuestAnswer& out);
 

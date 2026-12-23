@@ -110,34 +110,53 @@ private:
     std::deque<Item> items_;
 };
 
-// Whether our own finished step is told to the partner: both share, no loading screen now or in the last
-// kSettleMs (a save being loaded is not progress), and not the same step twice in a row.
+// Our own finished steps on their way to the partner. A step finished during a loading screen or in the last
+// kSettleMs after one is not queued (a save being loaded is not progress). The rest wait until the partner is
+// known to share and the message is really accepted for sending. The same step again within kRepeatMs is one.
 class Outbox {
 public:
     static constexpr uint32_t kSettleMs = 10000;
-    static constexpr size_t kRemember = 64;
+    static constexpr uint32_t kRepeatMs = 30000;
+    static constexpr size_t kMaxWaiting = 64;
 
     void note_loading(bool loading, uint32_t now_ms) {
         if (loading) {
             loaded_ms_ = now_ms;
             seen_loading_ = true;
+        } else if (now_ms - loaded_ms_ >= kSettleMs) {
+            seen_loading_ = false;
         }
         loading_ = loading;
     }
-    bool settled(uint32_t now_ms) const {
-        return !loading_ && (!seen_loading_ || now_ms - loaded_ms_ >= kSettleMs);
-    }
-    bool take(uint32_t key, bool partner_shares, uint32_t now_ms) {
-        if (!partner_shares || key == 0 || !settled(now_ms)) return false;
-        if (std::find(sent_.begin(), sent_.end(), key) != sent_.end()) return false;
-        sent_.push_back(key);
-        if (sent_.size() > kRemember) sent_.pop_front();
+    bool settled() const { return !loading_ && !seen_loading_; }
+    // False: not queued (loading, a repeat, or too many waiting).
+    bool add(uint32_t key, uint32_t now_ms) {
+        std::erase_if(recent_, [&](const Recent& r) { return now_ms - r.ms >= kRepeatMs; });
+        if (key == 0 || !settled() || waiting_.size() >= kMaxWaiting) return false;
+        for (const auto& r : recent_) {
+            if (r.key == key) return false;
+        }
+        recent_.push_back({key, now_ms});
+        waiting_.push_back(key);
         return true;
     }
-    void clear() { sent_.clear(); }
+    std::optional<uint32_t> front() const {
+        return waiting_.empty() ? std::nullopt : std::optional<uint32_t>(waiting_.front());
+    }
+    void sent() {
+        if (!waiting_.empty()) waiting_.pop_front();
+    }
+    void clear() {
+        waiting_.clear();
+        recent_.clear();
+    }
 
 private:
-    std::deque<uint32_t> sent_;
+    struct Recent {
+        uint32_t key, ms;
+    };
+    std::deque<uint32_t> waiting_;
+    std::vector<Recent> recent_;
     uint32_t loaded_ms_ = 0;
     bool loading_ = false, seen_loading_ = false;
 };
