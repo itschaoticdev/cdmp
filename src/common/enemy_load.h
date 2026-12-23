@@ -106,6 +106,9 @@ Check zone_check(std::span<const uint8_t> load, const ZoneRules& rules);
 
 // Lookups in the build-2976 tables (enemy_tables_2976.h).
 bool is_table_hostile_faction(uint32_t faction);
+// Town guards: they fight a player who broke the law, but the rest of them stay peaceful. Never learnt as hostile
+// (0.5.142: one guard's blow and the host sent 20 guards of the town, the guest hid its own).
+inline constexpr bool is_town_guard_faction(uint32_t faction) { return faction == 1000131 || faction == 1000080; }
 bool is_excluded_variant(uint32_t variant);
 // 1 allowed, 2 caution, 0 neither (quests, bosses, contents...: never).
 int origin_class(uint32_t hash);

@@ -843,7 +843,7 @@ void learn_faction_locked(uint32_t key) {
     auto l = g_loads.find(key);
     if (l == g_loads.end() || l->second.size() < 0x20 || l->second[2] != 3) return;
     const uint32_t faction = u32_at(l->second.data() + 0x1C);
-    if (!faction || enemy_load::is_table_hostile_faction(faction) || g_learnt_factions.size() >= kMaxLearntFactions ||
+    if (!faction || enemy_load::is_table_hostile_faction(faction) || enemy_load::is_town_guard_faction(faction) || g_learnt_factions.size() >= kMaxLearntFactions ||
         std::find(g_learnt_factions.begin(), g_learnt_factions.end(), faction) != g_learnt_factions.end()) {
         return;
     }

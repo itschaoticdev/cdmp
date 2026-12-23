@@ -1000,6 +1000,7 @@ std::vector<uint8_t> make_load(const LoadSpec& s) {
 
 void test_enemy_zone_predicate() {
     using namespace enemy_load;
+    CHECK(is_town_guard_faction(1000131) && is_town_guard_faction(1000080) && !is_town_guard_faction(1000016));
     // The table values these cases rely on.
     CHECK(is_table_hostile_faction(1000016) && is_table_hostile_faction(1000128) && !is_table_hostile_faction(1000001));
     CHECK(!is_excluded_variant(50031) && is_excluded_variant(54001));

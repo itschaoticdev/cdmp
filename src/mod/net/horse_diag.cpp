@@ -55,9 +55,18 @@ constexpr Site kSelLayerRead = {0x87880D, {0x4C, 0x8B, 0x03, 0x49, 0x8B, 0x40, 0
 constexpr uintptr_t kSelLayerEnd = 0x878930;
 constexpr uint8_t kSelLayerEndHead[12] = {0x4C, 0x8D, 0x9C, 0x24, 0xC0, 0x00, 0x00, 0x00, 0x49, 0x8B, 0x5B, 0x30};
 
-SafetyHookMid g_cc_hook, g_post_hook, g_restore_hook, g_pending_hook, g_block_hook, g_sel_hook;
+// 0.5.143: 0xC1C0B0 (called once, from 0x9CD540, the step after 0x9CEC00) ends its layer loop reading a flag of the
+// selected layer's current action: rcx = [layer+0x10], then byte [rcx+0xD] & 1, unchecked. igorg 12-23 23:03:54 and
+// 23:12:44 (reports 0118, 0119): Fault exe+0xC1C3D9 reading 0xD, right after PENDING of enemy copies 0xB01F0006 and
+// 0xB01F0009, just loaded with both layers empty. A missing action reads as a blank one: flag 0. The function holds a
+// lock there, so it is not skipped. Only a null is replaced, which could do nothing but crash.
+constexpr Site kSelFlagRead = {0xC1C3D9, {0x44, 0x0F, 0xB6, 0x61, 0x0D, 0x41, 0x80, 0xE4, 0x01, 0x44, 0x88, 0x64,
+                                          0x24, 0x20, 0x48, 0x8B}, "selected layer flag read"};
+alignas(16) const uint8_t g_blank_action[0x40] = {};
+
+SafetyHookMid g_cc_hook, g_post_hook, g_restore_hook, g_pending_hook, g_block_hook, g_sel_hook, g_flag_hook;
 uintptr_t g_block_end = 0, g_sel_end = 0;
-std::atomic<uint64_t> g_skipped_block{0}, g_skipped_sel{0};
+std::atomic<uint64_t> g_skipped_block{0}, g_skipped_sel{0}, g_blank_flags{0};
 uint8_t* g_ret = nullptr;
 bool g_contain = false;
 std::atomic<uint32_t> g_watch_real{0};
@@ -381,6 +390,13 @@ void on_sel_layer_read(safetyhook::Context& ctx) {
     ctx.rip = g_sel_end;
 }
 
+// At kSelFlagRead: rcx = the selected layer's current action.
+void on_sel_flag_read(safetyhook::Context& ctx) {
+    if (ctx.rcx) return;
+    ctx.rcx = reinterpret_cast<uintptr_t>(g_blank_action);
+    g_blank_flags.fetch_add(1, std::memory_order_relaxed);
+}
+
 // Installs a mid hook at site whose skip target end must start with end_head.
 bool hook_with_end(const Site& site, uintptr_t end_rva, const uint8_t* end_head, size_t end_len, uintptr_t& end_out,
                    SafetyHookMid& out, safetyhook::MidHookFn fn);
@@ -456,12 +472,13 @@ bool horse_diag_install(bool contain) {
     }
     const bool sel = g_contain && hook_with_end(kSelLayerRead, kSelLayerEnd, kSelLayerEndHead, sizeof kSelLayerEndHead,
                                                 g_sel_end, g_sel_hook, on_sel_layer_read);
+    const bool flag = g_contain && hook(kSelFlagRead, g_flag_hook, on_sel_flag_read);
     // Diagnostic only (0.5.132): each one alone may fail without effect on the rest.
     const bool ack_diag = hook(kAckKey, g_ack_key_hook, on_ack_key) && hook(kAckActor, g_ack_actor_hook, on_ack_actor) &&
                           hook(kLoadVerdict, g_load_verdict_hook, on_load_verdict) &&
                           hook(kLoadCheck, g_load_check_hook, on_load_check);
-    log::info("HorseDiag: installed (containment {}, layer 0 block guard {}, selected layer guard {}, action diag {})",
-              g_contain ? "on" : "off", block ? "on" : "off", sel ? "on" : "off", ack_diag ? "on" : "off");
+    log::info("HorseDiag: installed (containment {}, layer 0 block guard {}, selected layer guard {}, flag read guard {}, action diag {})",
+              g_contain ? "on" : "off", block ? "on" : "off", sel ? "on" : "off", flag ? "on" : "off", ack_diag ? "on" : "off");
     return true;
 }
 
@@ -509,22 +526,24 @@ void horse_diag_watch(uint32_t key) {
 }
 
 void horse_diag_tick() {
-    static uint64_t logged = 0, logged_post = 0, logged_block = 0, logged_sel = 0, last = 0;
+    static uint64_t logged = 0, logged_post = 0, logged_block = 0, logged_sel = 0, logged_flag = 0, last = 0;
     const uint64_t a = g_skipped.load(std::memory_order_relaxed), b = g_skipped_post.load(std::memory_order_relaxed);
     const uint64_t c = g_skipped_block.load(std::memory_order_relaxed);
     const uint64_t d = g_skipped_sel.load(std::memory_order_relaxed);
+    const uint64_t e = g_blank_flags.load(std::memory_order_relaxed);
     const uint64_t t = now_ms();
-    if ((a != logged || b != logged_post || c != logged_block || d != logged_sel) && t - last >= 2000) {
-        log::info("HorseDiag: copy's update skipped {} times (post-update {}, layer 0 block {}, selected layer {}) "
+    if ((e != logged_flag || a != logged || b != logged_post || c != logged_block || d != logged_sel) && t - last >= 2000) {
+        log::info("HorseDiag: copy's update skipped {} times (post-update {}, layer 0 block {}, selected layer {}, flag read {}) "
                   "while it has no action | its actions: {} reached the handler, loading check {} passed / {} refused, "
                   "actor {} found / {} not, {} queued",
-                  a, b, c, d, g_ack_seen.load(std::memory_order_relaxed), g_ack_load_passed.load(std::memory_order_relaxed),
+                  a, b, c, d, e, g_ack_seen.load(std::memory_order_relaxed), g_ack_load_passed.load(std::memory_order_relaxed),
                   g_ack_load_refused.load(std::memory_order_relaxed), g_ack_actor.load(std::memory_order_relaxed),
                   g_ack_no_actor.load(std::memory_order_relaxed), g_copy_queued.load(std::memory_order_relaxed));
         logged = a;
         logged_post = b;
         logged_block = c;
         logged_sel = d;
+        logged_flag = e;
         last = t;
     }
 }
