@@ -188,6 +188,12 @@ cdmp_strict(cdmp_example_plugin)
 target_include_directories(cdmp_example_plugin PRIVATE include)
 set_target_properties(cdmp_example_plugin PROPERTIES OUTPUT_NAME "cdmp_hello_plugin" PREFIX "" SUFFIX ".asi")
 
+# Shared quests against the real game code (needs the 4090 exe): tools/quest_sim/main.cpp. Exit 0 = OK.
+add_executable(cdmp_quest_sim tools/quest_sim/main.cpp src/mod/log.cpp src/mod/game/safe_memory.cpp)
+target_include_directories(cdmp_quest_sim PRIVATE src)
+target_link_libraries(cdmp_quest_sim PRIVATE cdmp_common safetyhook::safetyhook)
+target_link_options(cdmp_quest_sim PRIVATE /BASE:0x200000000 /DYNAMICBASE:NO)
+
 add_executable(cdmp_host tools/host/main.cpp)
 cdmp_strict(cdmp_host)
 

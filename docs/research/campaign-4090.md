@@ -1,6 +1,8 @@
 # Shared campaign progress on game 1.0.0.4090 (`[coop] shared_quests`)
 
-State 2026-12-23: written from static work on the exe (PE 0x6B2386B5) and unit-tested. **Never run in the game.**
+State 2026-12-23: written from static work on the exe (PE 0x6B2386B5), unit-tested, and run against the real game code
+in `cdmp_quest_sim` (tools/quest_sim: the exe mapped in a test program with a made-up quest world; what sends to the
+client, gives rewards or saves is replaced). **Never run in the game.**
 Off by default; both players must set it.
 
 The method is Seamless Co-op+'s (Asher Sheets and his Discord playtester team, `docs/NOTICE-coopplus.md`): when one
@@ -46,5 +48,6 @@ count) is done in that player's own game (0x2D58530). Keys with steps of their o
   that loading a save finishes no steps, the 10 s can go.
 - A partner more than 60 s behind misses the step and has to do it themselves.
 - Not known until tested: finishing a step while the other player is in a dialogue or cutscene of that same step.
-- An error inside the game's routine is caught and switches the feature off, but it could leave the quest server's lock
-  held (the game would hang): restart, and use the backup if the save is wrong. Only the newest 5 backups are kept.
+- An error inside the game's routine is caught and switches the feature off. In the simulation the game's own cleanup
+  released its lock; the world handle we asked for stays held until the game closes: restart, and use the backup if the
+  save is wrong. Only the newest 5 backups are kept.
