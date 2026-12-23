@@ -131,6 +131,14 @@ internal sealed class CoopSettingsForm : Form
         ini = Ini.Set(ini, "coop", "no_menu_pause", s.NoMenuPause ? "1" : "0");
         ini = Ini.Set(ini, "coop", "horse", s.HorseCopy ? "1" : "0");
         ini = Ini.Set(ini, "coop", "enemy_hp_scale", s.EnemyHpScale);
+        ini = Ini.Set(ini, "coop", "shared_quests", s.ShareQuests ? "1" : "0");
         return ini;
     }
+
+    /// <summary>
+    /// The finished ini (after the merge): quest sharing never runs without the save backup, so an old
+    /// save_backup=0 is turned back on for it, as the text under the tick box says.
+    /// </summary>
+    internal static string RequireBackup(string ini) =>
+        Ini.Get(ini, "coop", "shared_quests") == "1" ? Ini.Set(ini, "coop", "save_backup", "1") : ini;
 }

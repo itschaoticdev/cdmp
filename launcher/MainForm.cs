@@ -76,6 +76,12 @@ public sealed class MainForm : Form
     private readonly Button _discord = new() { Text = "Discord", Width = 100, Height = 28 };
     private readonly Button _coopSettings = new() { Text = "Co-op settings", Width = 120, Height = 28 };
     private readonly Button _mods = new() { Text = "Mods", Width = 120, Height = 28 };
+    // Shared campaign progress ([coop] shared_quests): on the main window because both players must tick it.
+    private readonly CheckBox _shareQuests = new() { AutoSize = true, Margin = new Padding(3, 14, 3, 0) };
+    private readonly Label _shareQuestsNote = new()
+    {
+        AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(450, 0), Margin = new Padding(22, 0, 3, 0),
+    };
     private readonly CheckBox _liveLog = new() { Text = "Share my log live with the CDMP developer while playing", AutoSize = true };
     private readonly Label _liveLogNote = new()
     {
@@ -166,6 +172,9 @@ public sealed class MainForm : Form
         _serversPanel.Controls.AddRange([_servers, serverButtons, _serversNote]);
         root.Controls.Add(_serversPanel);
 
+        root.Controls.Add(_shareQuests);
+        root.Controls.Add(_shareQuestsNote);
+
         var playHolder = new Panel { Height = 40, Dock = DockStyle.Top, Margin = new Padding(3, 16, 3, 6) };
         playHolder.Controls.Add(_play);
         root.Controls.Add(playHolder);
@@ -216,6 +225,7 @@ public sealed class MainForm : Form
         _s.HostCode ??= RoomCode.New();
         _hostMode.Checked = _s.Host;
         _liveLog.Checked = _s.LiveLog;
+        _shareQuests.Checked = _s.ShareQuests;
         _public.Checked = _s.PublicRoom;
         _publicName.Text = _s.PublicName;
         _autoUpdate.Checked = _s.AutoUpdate;
@@ -245,6 +255,7 @@ public sealed class MainForm : Form
         _newCode.Click += (_, _) => { _s.HostCode = RoomCode.New(); ShowMode(); _s.Save(); };
         _joinCode.TextChanged += (_, _) => ShowMode();
         _play.Click += (_, _) => Play();
+        _shareQuests.CheckedChanged += (_, _) => { _s.ShareQuests = _shareQuests.Checked; _s.Save(); };
         _public.CheckedChanged += (_, _) => { _s.PublicRoom = _public.Checked; _s.Save(); ShowMode(); };
         _refreshServers.Click += async (_, _) => await RefreshServersAsync();
         _joinServer.Click += (_, _) => JoinSelectedServer();
@@ -435,6 +446,8 @@ public sealed class MainForm : Form
         _mods.Text = L.T("Mods");
         _refreshServers.Text = L.T("Refresh");
         _joinServer.Text = L.T("Join selected");
+        _shareQuests.Text = L.T("Share quest progress with my friend (beta)");
+        _shareQuestsNote.Text = L.T("When one of you finishes a quest step you are both on, it finishes for both. You both need to tick this. Your save is backed up first.");
         _liveLog.Text = L.T("Share my log live with the CDMP developer while playing");
         _liveLogNote.Text = L.T("Helps fix bugs. Includes your player name; room codes are removed. After a crash, the last log is sent once too.");
         _autoUpdate.Text = L.T("Update automatically (launcher and mod)");
@@ -533,6 +546,7 @@ public sealed class MainForm : Form
             // The player's own choices survive a Start: the ban list etc. from the old cdmp.ini, then cdmp.user.ini.
             var userIni = Path.Combine(bin, "cdmp.user.ini");
             text = Ini.Merge(text, File.Exists(ini) ? File.ReadAllText(ini) : null, File.Exists(userIni) ? File.ReadAllText(userIni) : null);
+            text = CoopSettingsForm.RequireBackup(text);
             File.WriteAllText(ini, text, new System.Text.UTF8Encoding(false));
             _started = true;
             _s.Name = _name.Text;

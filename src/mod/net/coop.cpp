@@ -154,8 +154,9 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
         log::info("Co-op: link lost; removing the other player");
         forget_partner(now_ms);
         if (mods_noticed_) render::hud_notice(render::NoticeSlot::Mods, "", false);
+        if (quest_told_) render::hud_notice(render::NoticeSlot::Chat, "", false);
         mods_sent_ = mods_noticed_ = false;
-        quest_hello_sent_ = quest_partner_ = false;
+        quest_hello_sent_ = quest_partner_ = quest_told_ = false;
         quests_in_.clear();
         quests_out_.clear();
     }
@@ -178,7 +179,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
         ordered_out_ = 0;  // the new partner's channel starts from scratch
         mods_sent_ = mods_noticed_ = false;  // a new partner gets our mod list and we compare theirs
         // Nor do the old partner's quest steps, or their word that they share, count for the new one.
-        quest_hello_sent_ = quest_partner_ = false;
+        quest_hello_sent_ = quest_partner_ = quest_told_ = false;
         quests_in_.clear();
         quests_out_.clear();
         partner_ = session_.peer_name();
@@ -1405,6 +1406,19 @@ void CoopLink::update_quests(bool linked, uint32_t now_ms) {
     if (!linked || !quest_link_shared() || !save_backup_done()) return;
     if (!quest_hello_sent_ && session_.send_reliable(proto::RelKind::Quest, quest_share::encode({}), now_ms)) {
         quest_hello_sent_ = true;
+        quest_wait_ms_ = now_ms;
+    }
+    // Said once per partner. Theirs comes when their own save backup is done; a partner without it says nothing.
+    if (!quest_told_ && quest_hello_sent_ && local_in_world_) {
+        if (quest_partner_) {
+            quest_told_ = true;
+            render::hud_notice(render::NoticeSlot::Chat, "Quest sharing is ON with " + partner_, false, 8000, true);
+        } else if (now_ms - quest_wait_ms_ >= 60000) {
+            quest_told_ = true;
+            log::info("Shared quests: nothing from '{}' after 60 s: they do not have it on", partner_);
+            render::hud_notice(render::NoticeSlot::Chat, partner_ + " has not turned on quest sharing, so quest steps are "
+                               "not shared", true, 12000, true);
+        }
     }
     while (quest_partner_) {
         const auto key = quests_out_.front();
@@ -1429,6 +1443,7 @@ void CoopLink::on_quest(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
             log::info("Shared quests: '{}' shares quest steps; {}", partner_,
                       quest_link_shared() ? "so do we" : "we do not ([coop] shared_quests)");
         }
+        if (!quest_partner_ && quest_told_) quest_told_ = false;  // later than we waited: now it is on after all
         quest_partner_ = true;
     } else if (quest_link_shared() && !quests_in_.add(m->key, now_ms)) {
         log::info("Shared quests: '{}' finished step {:08X}: already waiting, or too many", partner_, m->key);

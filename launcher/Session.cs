@@ -197,6 +197,8 @@ internal sealed class Settings
     public string EnemyHpScale { get; set; } = "1.5";
     /// <summary>Launcher 0.6.14: [coop] horse (the other player's horse copy, mod 0.5.74+; off = test feature).</summary>
     public bool HorseCopy { get; set; }
+    /// <summary>Launcher 0.7.2: [coop] shared_quests (mod 0.5.138+), the tick box above Start. Off by default: beta.</summary>
+    public bool ShareQuests { get; set; }
 
     private static string PathOf() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CDMP", "launcher.json");

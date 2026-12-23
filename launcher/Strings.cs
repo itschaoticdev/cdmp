@@ -50,6 +50,10 @@ internal static class L
         ["Start Crimson Desert"] = ("Iniciar Crimson Desert", "Crimson Desert 시작"),
         ["Send logs"] = ("Enviar registros", "로그 보내기"),
         ["Save backups"] = ("Copias de partidas", "세이브 백업"),
+        ["Share quest progress with my friend (beta)"] = ("Compartir el progreso de misiones con mi amigo (beta)", "친구와 퀘스트 진행 공유 (베타)"),
+        ["When one of you finishes a quest step you are both on, it finishes for both. You both need to tick this. Your save is backed up first."] =
+            ("Cuando uno termina un paso de misión en el que están los dos, se completa para ambos. Los dos deben marcar esto. Antes se hace una copia de tu partida.",
+             "둘 다 진행 중인 퀘스트 단계를 한 명이 끝내면 두 사람 모두 완료됩니다. 두 사람 모두 체크해야 합니다. 먼저 세이브를 백업합니다."),
         ["Co-op settings"] = ("Ajustes co-op", "협동 설정"),
         ["Voice chat (push to talk, uses your Steam microphone settings)"] = ("Chat de voz (pulsar para hablar, usa el micrófono de Steam)", "음성 채팅 (누르고 말하기, Steam 마이크 설정 사용)"),
         ["Revive your partner (hold E next to them when they are down)"] = ("Revivir a tu compañero (mantén E a su lado cuando caiga)", "동료 부활 (쓰러지면 옆에서 E 길게 누르기)"),

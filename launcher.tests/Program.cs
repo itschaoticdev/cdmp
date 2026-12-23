@@ -438,6 +438,14 @@ Check(new Settings().AutoUpdate, "auto-update defaults on");
           && Ini.Get(built, "coop", "horse") == "1", "co-op settings: changed values replace the old ones");
     var merged = Ini.Merge(built, null, "[coop]" + Environment.NewLine + "enemy_hp_scale=1" + Environment.NewLine + "");
     Check(Ini.Get(merged, "coop", "enemy_hp_scale") == "1", "co-op settings: cdmp.user.ini still overrides");
+    // Shared quests (0.7.2): off until ticked, and never without the save backup.
+    Check(!new Settings().ShareQuests && Ini.Get(built, "coop", "shared_quests") == "0", "shared quests: off by default");
+    var noBackup = Ini.Set(built, "coop", "save_backup", "0");
+    Check(Ini.Get(CoopSettingsForm.RequireBackup(noBackup), "coop", "save_backup") == "0", "shared quests off: the backup choice stays");
+    st.ShareQuests = true;
+    noBackup = Ini.Merge(CoopSettingsForm.Apply(built, st), noBackup, null);
+    Check(Ini.Get(noBackup, "coop", "shared_quests") == "1" && Ini.Get(noBackup, "coop", "save_backup") == "0"
+          && Ini.Get(CoopSettingsForm.RequireBackup(noBackup), "coop", "save_backup") == "1", "shared quests on: the backup is on too");
     Check(CoopSettingsForm.VoiceKeys.Any(k => k.Vk == st.VoiceKey) && CoopSettingsForm.Toughness.Any(t => t.Value == "1.5"), "co-op settings: offered choices");
 }
 {

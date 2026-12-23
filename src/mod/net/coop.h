@@ -103,6 +103,8 @@ private:
     quest_share::Outbox quests_out_;
     bool quest_hello_sent_ = false;
     bool quest_partner_ = false;
+    uint32_t quest_wait_ms_ = 0;  // when we told the partner that we share
+    bool quest_told_ = false;     // the player was told whether sharing works with this partner
     bool mods_sent_ = false;
     bool mods_noticed_ = false;
     std::deque<uint32_t> zone_msgs_in_;  // when the other side's EnemyZone messages came lately
