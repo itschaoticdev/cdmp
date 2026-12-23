@@ -940,6 +940,7 @@ struct LoadSpec {
     proto::Vec3 pos{-10284.0f, 640.0f, -3383.0f};
     std::vector<uint8_t> pad;  // after the children list (1.0.0.3840 adds 3 bytes)
     bool b3840 = false;        // 1.0.0.3840: one more u32 between the signature and T0
+    size_t seq_at = 0;         // builds 3999..4090: 8 more bytes there, and the sequence block at T0 + this
 };
 
 std::vector<uint8_t> make_load(const LoadSpec& s) {
@@ -963,13 +964,16 @@ std::vector<uint8_t> make_load(const LoadSpec& s) {
         std::memset(v.data() + sig + 10, 0xFF, 4);
         t0 = sig + 18;
         if (s.b3840) put32(t0, 0xB0100092), t0 += 4;  // karna's 11-28 dump
+        if (s.seq_at) t0 += 8;
         putf(t0, 1.0f), putf(t0 + 4, 2.0f), putf(t0 + 8, 3.0f);  // its spawn point
         putf(t0 + 24, 1.0f);                                        // rotation w
         putf(t0 + 28, 1.0f), putf(t0 + 32, 1.0f), putf(t0 + 36, 1.0f);
         v[t0 + 40] = 1;  // u8 = 1 (as in every captured load)
         if (s.origin == 'S') put32(t0 + 42, s.origin_id), put32(t0 + 46, 7);
         if (s.origin == 'F') put32(t0 + 390, s.origin_id), v[t0 + 394] = 3;
-        if (s.origin == 'Q') put32(t0 + 1043, s.origin_id), put32(t0 + 1047, 0x20000005);
+        if (s.seq_at && (s.origin == 'S' || s.origin == 'Q')) {
+            put32(t0 + s.seq_at, s.origin_id), put32(t0 + s.seq_at + 8, 0x20000005);
+        } else if (s.origin == 'Q') put32(t0 + 1043, s.origin_id), put32(t0 + 1047, 0x20000005);
     } else {
         v.resize(v.size() + 1200, 0x11);
     }
@@ -1072,8 +1076,30 @@ void test_enemy_zone_predicate() {
         p.b3840 = false;  // and 2976's place still works
         CHECK(origin(make_load(p)).kind == o.kind && verdict(p) == Verdict::Yes);
     }
+    // Builds 3999..4090 (dumps of 0.5.80..0.5.136): T0 at signature + 26, the sequence block at +1011 or +1007.
+    for (size_t seq_at : {size_t{1011}, size_t{1007}}) {
+        for (char kind : {'S', 'F', 'Q', '-'}) {
+            LoadSpec p = bandit;
+            p.seq_at = seq_at;
+            p.origin = kind;
+            if (kind == 'F') p.origin_id = 1234;
+            const auto load = make_load(p);
+            const auto o = origin(load);
+            const auto t0 = t0_offset(load);
+            CHECK(t0 && load[*t0 - 26] == 0x0C);
+            CHECK(kind != 'S' || (o.kind == OriginKind::Schedule && o.id == 0x343A74A6 && o.sub == 7));
+            CHECK(kind != 'F' || (o.kind == OriginKind::FactionNode && o.id == 1234 && o.sub == 3));
+            CHECK(kind != 'Q' || (o.kind == OriginKind::Sequence && o.id == 0x343A74A6 && o.sub == 5));
+            CHECK(kind != '-' || o.kind == OriginKind::None);
+            CHECK(verdict(p) == Verdict::Yes);
+            if (kind == 'Q') {  // a quest's or a boss's sequence is never shared
+                p.origin_id = 0x12345678;
+                CHECK(verdict(p) == Verdict::No);
+            }
+        }
+    }
     {
-        // A signature with no Transform at +18 or +22: no T0 (no origin guessed).
+        // A signature with no Transform at +18, +22 or +26: no T0 (no origin guessed).
         auto load = make_load(bandit);
         const auto t0 = t0_offset(load);
         CHECK(t0.has_value());
@@ -1153,6 +1179,16 @@ void test_enemy_zone_message() {
     CHECK(bytes.size() == 9 + 2 + 8);
     d = proto::decode_enemy_zone(bytes);
     CHECK(d && d->answer() && d->on() && d->caution() && d->factions == ans.factions && d->radius_m == 120.0f);
+    // The guest says it can read this build's camps (0.5.142); older ones do not.
+    CHECK(!d->reads_loads());
+    {
+        proto::EnemyZoneMsg m = req;
+        m.flags |= proto::EnemyZoneMsg::kReadsLoads;
+        const auto r = proto::decode_enemy_zone(proto::encode_enemy_zone(m));
+        CHECK(r && r->on() && r->reads_loads());
+    }
+    CHECK(!too_many_copies_missing(0, 4) && too_many_copies_missing(0, 5) && too_many_copies_missing(15, 5));
+    CHECK(!too_many_copies_missing(16, 5) && !too_many_copies_missing(48, 10));
     // Everything else is refused.
     auto bad = proto::encode_enemy_zone(req);
     bad[0] |= 0x10;  // unknown flag

@@ -100,9 +100,10 @@ size_t g_user_pos_from_end = 0;  // where its Transform is (0 = not found)
 uint32_t g_waiting_logged_gen = 0;
 std::atomic<bool> g_local_in_world{false};
 std::atomic<uint64_t> g_in_world_since_ms{0};
-// A template from before we were in the world is still sent after this long
-// in the world, if it places us near where we are (no newer load came).
-constexpr uint64_t kPreWorldTemplateAfterMs = 30000;
+// A template from before we were in the world is still sent after this long in the world. 30 s until
+// 0.5.141, waiting for a load that never comes: in the logs 66 loads came on the loading screen and none was
+// followed by another within a minute.
+constexpr uint64_t kPreWorldTemplateAfterMs = 2000;
 constexpr float kPreWorldTemplateMaxDist = 300.0f;
 
 // ---------------------------------------------------------------- combat tests
@@ -1096,6 +1097,8 @@ void capture_tick() {
     }
     if (!g_reader_ready) return;
     const uint64_t now = steady_ms();
+    static uint64_t loading_seen_ms = 0;  // capture thread only
+    if (sniffer_world_loading()) loading_seen_ms = now;
     if (now - g_controlled_checked_ms >= 1000) {
         g_controlled_checked_ms = now;
         const uint32_t ck = g_reader.controlled_key().value_or(0);
@@ -1106,9 +1109,19 @@ void capture_tick() {
         const uint64_t since = g_in_world_since_ms.load();
         constexpr uint64_t kFallbackAfterMs = 8000;
         std::lock_guard lock(g_mutex);
-        if (!g_player_key && ck && g_local_in_world.load() && since && now - since >= kFallbackAfterMs &&
-            g_fallback_key.load() != ck) {
+        if (!g_player_key && ck && g_local_in_world.load() && since && now >= since &&
+            now - since >= kFallbackAfterMs && g_fallback_key.load() != ck) {
             g_fallback_key = ck;
+            log::info("Capture: no character load of ours yet; reading our own moves from the controlled actor "
+                      "0x{:08X} meanwhile", ck);
+        }
+        // Only a real miss is told: in the logs the load came 6 to 90 s after "in the world", during the
+        // loading screen, and players were told to load their save again for nothing.
+        constexpr uint64_t kToldAfterMs = 20000;
+        static uint32_t told_key = 0;
+        if (!g_player_key && ck && g_local_in_world.load() && since && now >= since && now - since >= kToldAfterMs &&
+            now - loading_seen_ms >= kToldAfterMs && told_key != ck) {
+            told_key = ck;
             log::warn("Capture: no character load of ours was seen ({} s in the world); reading our own moves from "
                       "the controlled actor 0x{:08X}, so the other player's moves can show. The other player can't "
                       "see us until one comes (a fast travel may send one). Please report this line.",

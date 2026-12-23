@@ -9,6 +9,9 @@
 
 namespace cdmp {
 
+// The public relay, as the launcher's Session.DefaultRelay.
+inline constexpr const char* kDefaultRelay = "66.51.99.113:37020";
+
 struct Config {
     std::string player_name = "Player";
     uint32_t startup_delay_ms = 0;
@@ -23,7 +26,7 @@ struct Config {
     // [relay] transport=relay: join a room through cdmp_relay with a room code
     // instead of being Steam friends. A host with an empty room makes one.
     bool net_transport_relay = false;
-    std::string relay_server;  // host:port of cdmp_relay
+    std::string relay_server;  // host:port of cdmp_relay; empty = kDefaultRelay
     std::string relay_room;    // XXXX-XXXX-XXXX-XXXX
     // [relay] public=1: a host lists its room (code, name, players) on the
     // CDMP server's public room list (mod/room_announce.h). Off by default:

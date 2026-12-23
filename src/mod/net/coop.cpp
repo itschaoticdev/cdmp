@@ -46,7 +46,7 @@ constexpr size_t kMaxReliableBacklog = 512;      // fragments (~560 KB) before e
 constexpr uint32_t kRemoteSilenceMs = 8000;       // other player gone or loading
 // A load often captures two template sets within ~100 ms; announce only the
 // one that stays.
-constexpr uint32_t kAnnounceSettleMs = 1500;
+constexpr uint32_t kAnnounceSettleMs = 600;
 
 // Applies an OtherEquipItemAck payload (04 | key | serial | n x {item, slot})
 // on top of the gear a SpawnInfo carries, so a later (re)load shows it. The
@@ -329,7 +329,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
             log::info("Co-op: the other player's character came");
         }
     } else if (last_remote_states_ && now_ms - last_remote_ms_ < 2000) {
-        constexpr uint32_t kNoSpawnNoticeMs = 60000;
+        constexpr uint32_t kNoSpawnNoticeMs = 30000;
         if (!moves_no_spawn_since_ms_) {
             moves_no_spawn_since_ms_ = now_ms;
         } else if (!no_spawn_notice_ && now_ms - moves_no_spawn_since_ms_ >= kNoSpawnNoticeMs) {

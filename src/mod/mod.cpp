@@ -473,7 +473,8 @@ void run_network(const Config& cfg, LocalSource& local) {
             net::cleanup();
             return;
         }
-        std::string server_host = cfg.relay_server;
+        // An empty server (2 players' ini, 12-20 and 12-22) ended co-op without a word: the public relay.
+        std::string server_host = cfg.relay_server.empty() ? std::string(kDefaultRelay) : cfg.relay_server;
         uint16_t server_port = 37020;
         if (const auto colon = server_host.rfind(':'); colon != std::string::npos) {
             server_port = static_cast<uint16_t>(std::strtoul(server_host.c_str() + colon + 1, nullptr, 10));

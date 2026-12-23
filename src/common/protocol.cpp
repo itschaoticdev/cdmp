@@ -434,7 +434,7 @@ std::vector<uint8_t> encode_enemy_zone(const EnemyZoneMsg& msg) {
 
 std::optional<EnemyZoneMsg> decode_enemy_zone(std::span<const uint8_t> bytes) {
     constexpr uint8_t kKnown = EnemyZoneMsg::kOn | EnemyZoneMsg::kDryRun | EnemyZoneMsg::kCaution |
-                               EnemyZoneMsg::kAnswer;
+                               EnemyZoneMsg::kReadsLoads | EnemyZoneMsg::kAnswer;
     Reader r(bytes);
     EnemyZoneMsg m;
     m.flags = r.u8();

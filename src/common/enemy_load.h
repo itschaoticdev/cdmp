@@ -71,6 +71,8 @@ struct Origin {
 Origin origin(std::span<const uint8_t> load);
 // Offset of T0 in the load (the origin fields are relative to it), if found.
 std::optional<size_t> t0_offset(std::span<const uint8_t> load);
+// Where the sequence block (hash | 0 | id) sits after T0 on builds 3999..4090, if it names one.
+std::optional<size_t> sequence_block(std::span<const uint8_t> load, size_t t0);
 
 // Horizontal distance (the zone is a disk: x, z).
 float flat_distance(const proto::Vec3& a, const proto::Vec3& b);

@@ -273,6 +273,10 @@ struct EnemyZoneMsg {
         kOn = 1 << 0,       // request: the zone is on; answer: the host relays
         kDryRun = 1 << 1,   // the guest only logs what it would hide (nothing changes)
         kCaution = 1 << 2,  // node and faction events count too ([coop] suppress_node_events)
+        // Request (0.5.142): this guest can read the camp enemies of builds 3999 and later, so it really hides
+        // them. An older host refuses the unknown flag and never answers: nothing is hidden there, on purpose
+        // (it would relay none).
+        kReadsLoads = 1 << 3,
         kAnswer = 1 << 7,   // from the host
     };
     uint8_t flags = 0;
@@ -282,6 +286,7 @@ struct EnemyZoneMsg {
     bool answer() const { return (flags & kAnswer) != 0; }
     bool on() const { return (flags & kOn) != 0; }
     bool dry_run() const { return (flags & kDryRun) != 0; }
+    bool reads_loads() const { return (flags & kReadsLoads) != 0; }
     bool caution() const { return (flags & kCaution) != 0; }
 };
 std::vector<uint8_t> encode_enemy_zone(const EnemyZoneMsg& msg);

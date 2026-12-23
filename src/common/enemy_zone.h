@@ -31,6 +31,15 @@
 
 namespace cdmp {
 
+// Since the zone went on: copies of the host's enemies that came to life here and those that never did (the
+// game dropped the load, or it stood without an action). The guest's own are hidden there, so too many
+// missing means empty camps: then hiding ends and its own come back. On build 3850 some sessions lost a
+// quarter or more. A few alone prove nothing.
+inline constexpr uint32_t kMinCopiesMissing = 5;
+constexpr bool too_many_copies_missing(uint32_t came, uint32_t missing) {
+    return missing >= kMinCopiesMissing && uint64_t{missing} * 3 >= came;
+}
+
 class EnemyZoneMachine {
 public:
     static constexpr uint64_t kOnAfterMs = 2000;    // within on_m that long

@@ -3555,7 +3555,7 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
             }
             return;
         }
-        log::warn("Puppet: event kind {} has unexpected size {}; dropped",
+        log::warn("Puppet: event kind {} ({} bytes) failed its size or content checks; dropped",
                   static_cast<int>(ev.kind), ev.payload.size());
         return;
     }

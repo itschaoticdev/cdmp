@@ -331,6 +331,10 @@ int strip_spawn_identity(Bytes& load) {
         replace_all(load, seq, 0);
         zero(1047, 8);
         stripped = 3;
+    } else if (const auto s = enemy_load::sequence_block(load, t0)) {
+        replace_all(load, at(*s), 0);
+        zero(*s + 8, 4);
+        stripped = 3;
     } else if (at(390)) {
         zero(390, 6);  // faction node + slot
         stripped = 2;
@@ -1428,6 +1432,12 @@ void enemy_hold_variant(uint32_t variant) {
 }
 
 namespace {
+// A zone tick reads every load near us (500 ms); without a zone only the enemies in a fight: sooner.
+uint64_t auto_every_ms() {
+    std::lock_guard lock(g_mutex);
+    return g_partner_zone.on ? 500 : 200;
+}
+
 bool zone_capable() { return g_relay_running.load() && g_auto.load(); }
 
 proto::EnemyZoneMsg zone_answer_locked(bool capable) {
@@ -1445,7 +1455,14 @@ proto::EnemyZoneMsg zone_answer_locked(bool capable) {
 }
 }  // namespace
 
-proto::EnemyZoneMsg enemy_on_zone_request(const proto::EnemyZoneMsg& req) {
+proto::EnemyZoneMsg enemy_on_zone_request(const proto::EnemyZoneMsg& asked_msg) {
+    // A guest before 0.5.142 cannot tell its own camp enemies on this game build and hides none: copying every
+    // one of ours would show them twice. Its zone counts as off (it is told we do not relay), as before.
+    proto::EnemyZoneMsg req = asked_msg;
+    if (!req.reads_loads() && req.on()) {
+        log::info("Enemy relay: the guest's CDMP is older than 0.5.142: only the enemies that fight are copied");
+        req.flags &= static_cast<uint8_t>(~proto::EnemyZoneMsg::kOn);
+    }
     const bool capable = zone_capable();
     bool was_relaying = false, relays = false;
     proto::EnemyZoneMsg answer;
@@ -1526,7 +1543,7 @@ void enemy_test_loop(void* stop) {
         was6 = f6;
         was7 = f7;
         const uint64_t now = GetTickCount64();
-        if (g_auto && g_linked && now - last_auto >= 500) {
+        if (g_auto && g_linked && now - last_auto >= auto_every_ms()) {
             last_auto = now;
             auto_tick();
         }
@@ -2292,6 +2309,7 @@ void actions_tick() {
                 g_good_dumped = true;
                 dump_load("worked", copy, w.load);
             }
+            suppress_note_copy(true);
             it = g_action_watch.erase(it);
             continue;
         }
@@ -2319,6 +2337,7 @@ void actions_tick() {
         }
         ++it;
     }
+    for (size_t i = 0; i < gave_up.size() + never.size() + failed.size(); ++i) suppress_note_copy(false);
     for (uint32_t copy : gave_up) {
         if (log_turn(g_gave_up_logged)) {
             log::warn("Enemy relay: copy 0x{:08X} still has no action after {} re-sends; removed, and this enemy is "

@@ -46,11 +46,14 @@ bool transform_at(std::span<const uint8_t> load, size_t at) {
 // bytes 80 3F 01 00) and every enemy was "origin not allowed". The Transform's
 // shape decides which; neither = no T0 (a wrong T0 is worse than none: the
 // sender zeroes the schedule fields it finds there).
+// Since build 3999/4014 there are 12 bytes: T0 is signature + 26 (every one of the 20 loads dumped by
+// 0.5.80..0.5.136, 4014 and 4090). Not known until 0.5.142: "no T0" for every enemy, so no camp was ever
+// relayed or hidden and the guest saw the host's enemies only once they fought.
 std::optional<size_t> find_t0(std::span<const uint8_t> load) {
     static const uint8_t kSig[14] = {0x0C, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF};
-    for (size_t i = 0x24; i + sizeof kSig + 18 + 40 <= load.size(); ++i) {
+    for (size_t i = 0x24; i + 18 + 40 <= load.size(); ++i) {
         if (std::memcmp(load.data() + i, kSig, sizeof kSig) != 0) continue;
-        for (size_t extra : {size_t{0}, size_t{4}}) {
+        for (size_t extra : {size_t{0}, size_t{4}, size_t{8}}) {
             if (transform_at(load, i + 18 + extra)) return i + 18 + extra;
         }
         return std::nullopt;  // the signature is unique: no other place to look
@@ -153,6 +156,17 @@ std::optional<Tail> parse_tail_at(std::span<const uint8_t> pl) {
 
 std::optional<size_t> t0_offset(std::span<const uint8_t> load) { return find_t0(load); }
 
+// Builds 3999..4090: u32 hash | u32 0 | u32 0x2000xxxx at T0 + 1011, or 4 bytes earlier when a list before it
+// is empty. It repeats a schedule's hash too, so the schedule field (+42) is read first.
+std::optional<size_t> sequence_block(std::span<const uint8_t> load, size_t t0) {
+    for (size_t off : {size_t{1011}, size_t{1007}}) {
+        if (t0 + off + 12 > load.size()) continue;
+        const uint8_t* p = load.data() + t0 + off;
+        if (u32_at(p) && u32_at(p + 4) == 0 && (u32_at(p + 8) & 0xF0000000u) == 0x20000000u) return off;
+    }
+    return std::nullopt;
+}
+
 Origin origin(std::span<const uint8_t> load) {
     const auto t0 = find_t0(load);
     if (!t0) return {};
@@ -161,6 +175,7 @@ Origin origin(std::span<const uint8_t> load) {
     if (const uint32_t seq = at(1043); seq && (at(1047) & 0xF0000000u) == 0x20000000u) {
         return {OriginKind::Sequence, seq, at(1047) & 0xFFFFu};
     }
+    if (const auto s = sequence_block(load, *t0)) return {OriginKind::Sequence, at(*s), at(*s + 8) & 0xFFFFu};
     if (const uint32_t node = at(390); node && *t0 + 396 <= load.size()) {
         uint16_t slot;
         std::memcpy(&slot, load.data() + *t0 + 394, 2);

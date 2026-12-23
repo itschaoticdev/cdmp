@@ -164,6 +164,7 @@ float hide_radius() {
 }
 std::atomic<bool> g_caution{false};
 std::atomic<bool> g_breaker_tripped{false};
+std::atomic<uint32_t> g_copies_came{0}, g_copies_missing{0};  // since the zone went on (CopyHealth)
 std::atomic<bool> g_loading_screen{false};
 std::atomic<uint64_t> g_lock_misses{0};
 
@@ -448,7 +449,7 @@ const char* why_text(EnemyZoneMachine::Why w) {
 
 proto::EnemyZoneMsg request(bool on) {
     proto::EnemyZoneMsg m;
-    m.flags = static_cast<uint8_t>((on ? proto::EnemyZoneMsg::kOn : 0) |
+    m.flags = static_cast<uint8_t>((on ? proto::EnemyZoneMsg::kOn : 0) | proto::EnemyZoneMsg::kReadsLoads |
                                    (g_dry ? proto::EnemyZoneMsg::kDryRun : 0) |
                                    (g_caution ? proto::EnemyZoneMsg::kCaution : 0));
     m.seq = g_zone.seq();
@@ -477,6 +478,7 @@ std::optional<proto::EnemyZoneMsg> apply(const EnemyZoneMachine::Step& st) {
         g_deferred_told.clear();
         g_would_sweep.clear();
         g_restore.clear();  // back in the zone: whatever was still held stays so
+        g_copies_came = 0, g_copies_missing = 0;
         g_dropping = true;
         g_last_sweep = 0;
         log::info("Suppress: zone ON ({} {:.0f} m away, {} natives to hide){}", lab ? "lab centre" : "host",
@@ -1086,6 +1088,13 @@ std::optional<proto::EnemyZoneMsg> suppress_tick(const ZoneInput& in) {
         g_dry = false;  // a real partner now
         g_echo_told = false;
     }
+    if (const uint32_t came = g_copies_came.load(), missing = g_copies_missing.load();
+        !g_broken && !g_dry && g_zone.on() && too_many_copies_missing(came, missing)) {
+        g_broken = true;
+        log::warn("Suppress: {} of the host's {} enemies did not appear here: hiding is off for this session and "
+                  "your own enemies are given back", missing, came + missing);
+        if (auto msg = apply(g_zone.stop(EnemyZoneMachine::Why::Stopped, true, now))) out = msg;
+    }
     if (g_breaker_tripped.exchange(false) && !g_broken) {
         g_broken = true;
         log::warn("Suppress: BREAKER: the same enemies keep coming back (or more than 60 loads a minute were "
@@ -1189,6 +1198,8 @@ std::optional<proto::EnemyZoneMsg> suppress_stop(bool restore) {
     g_answered = false;
     return apply(g_zone.stop(EnemyZoneMachine::Why::Stopped, restore, now));
 }
+
+void suppress_note_copy(bool appeared) { ++(appeared ? g_copies_came : g_copies_missing); }
 
 bool suppress_zone_on() { return g_dropping.load() && !g_dry.load(); }
 

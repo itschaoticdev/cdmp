@@ -74,6 +74,7 @@ void suppress_on_answer(const proto::EnemyZoneMsg& answer);
 std::optional<proto::EnemyZoneMsg> suppress_stop(bool restore);
 
 // Any thread.
+void suppress_note_copy(bool appeared);  // a copy of the host's enemy came to life here, or never did
 bool suppress_zone_on();               // hiding our natives right now (not in a dry run)
 bool suppress_is_hidden(uint32_t key);  // one of our natives held out of the client
 std::string suppress_hud_text();        // a line for the overlay ("" = none)
