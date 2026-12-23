@@ -43,6 +43,7 @@
 #include "common/capture_format.h"
 #include "common/mod_list.h"
 #include "common/boss_share.h"
+#include "common/frame_event.h"
 #include "common/quest_share.h"
 #include "common/plugin_channels.h"
 #include "common/ride_math.h"
@@ -904,7 +905,7 @@ void test_learnt_file() {
     CHECK(!learnt::parse("", kBuild));
     // Lines out of range or malformed are skipped, the rest kept (CRLF too).
     const std::string odd =
-        "cdmp-learnt 1\r\nbuild 6AB28F00\r\n"
+        "cdmp-learnt 2\r\nbuild 6AB28F00\r\n"
         "attack F653A168 0 99999 3 1 0 0 1\n"     // 9,999.9 HP: no
         "attack F653A168 1 280 3 5 0 0 1\n"       // more clean blows than blows: no
         "attack F653A168 2 280 3 1 0 0 1 7\n"     // a field too many: no
@@ -1443,6 +1444,7 @@ void test_enemy_zone_machine() {
 #include "mod_list_tests.inc"
 #include "quest_share_tests.inc"
 #include "boss_share_tests.inc"
+#include "frame_event_tests.inc"
 #include "plugin_tests.inc"
 #include "update_tests.inc"
 #include "phase1_robust_tests.inc"
@@ -1531,6 +1533,7 @@ int main() {
     test_live_crash_upload();
     test_capture_want();
     test_capture_frames();
+    test_frame_event();
     test_boss_share_wire();
     test_boss_share_bank();
     test_boss_share_echo();

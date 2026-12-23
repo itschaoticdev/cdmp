@@ -96,6 +96,8 @@ void enemy_set_receive_enabled(bool on);
 void enemy_on_spawn(const std::vector<uint8_t>& bytes);
 // Network thread: a copy of the other side's enemies is loaded here.
 bool enemy_copy_loaded(uint32_t copy);
+// Network thread: the copy here nearest to this actor and how far (0 = none).
+uint32_t enemy_nearest_copy(uint32_t from, float& metres);
 void enemy_on_remove(const std::vector<uint8_t>& bytes);
 // Network thread: the other side changed (new partner, restart, link lost):
 // our copies sent there are forgotten (to be sent again) and the copies of

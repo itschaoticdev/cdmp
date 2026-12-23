@@ -19,6 +19,7 @@
 #include "mod/net/aggro_test.h"
 #include "mod/net/enemy_relay.h"
 #include "common/keys.h"
+#include "common/frame_event.h"
 #include "mod/net/local_capture.h"
 #include "mod/net/remote_puppet.h"
 #include "mod/net/troc_sniffer.h"
@@ -48,9 +49,7 @@ constexpr uint8_t kHitHasTemplates = 1, kHitStaggers = 2;
 constexpr uint32_t kStatHP = 0x000F4240;
 constexpr uint32_t kPuppetPlayer = 0xA010F001;
 constexpr size_t kTargetEntry = cdmp::game::build_4090::kFrameEventEntry;  // DoFrameEventReq target entry size (game/offsets.h)
-constexpr size_t kAccessor = 0x1F7;      // FrameEventAccessor: u8 type | ...
-constexpr size_t kAccessorHash = 0x1F9;  // type 0: u8 type | u8 slot | u32 action hash
-constexpr size_t kFirstEntry = 0x203;
+using frame_event::kFirstEntry;
 constexpr uint64_t kLearnWindowMs = 600;  // a blow on us and its HP loss
 constexpr double kDefaultShare = 0.05;    // unknown attack: 5% of max HP
 
@@ -109,6 +108,10 @@ struct Pending {
 std::deque<Pending> g_pending;            // blows on our player waiting for their HP loss
 std::map<uint64_t, int64_t> g_damage;     // variant << 32 | hash -> HP x1000 it took
 std::map<uint32_t, int64_t> g_by_variant;  // variant -> last HP x1000 any of its attacks took
+// The same from the game's memory: the server says our HP only once it changes, so a guest nothing of its own
+// world had hurt yet took no damage at all from the host's enemies (12-11..12-23 logs).
+int64_t g_read_hp = -1, g_read_hp_max = 0;
+uint64_t g_read_hp_ms = 0;
 int64_t g_own_hp = -1;                     // our player's HP x1000 (last VaryHPAck)
 // How our player reacts to each enemy attack, from the blows it takes: the
 // server's batch AttackTargetAck + ApplyActionRestrictionAck + hit buff
@@ -204,6 +207,14 @@ int64_t hits_own_hp_max() {
     return g_own_hp_max;
 }
 
+void hits_note_own_health(float hp, float max) {
+    std::lock_guard lock(g_mutex);
+    const bool ok = std::isfinite(hp) && std::isfinite(max) && hp >= 1.0f && max >= hp && max < 1e7f;
+    g_read_hp = ok ? static_cast<int64_t>(hp * 1000.0f) : -1;
+    g_read_hp_max = ok ? static_cast<int64_t>(max * 1000.0f) : 0;
+    g_read_hp_ms = now_ms();
+}
+
 void hits_set_duel(bool on) { g_duel = on; }
 
 bool hits_vary_own_hp(int64_t delta) {
@@ -248,7 +259,8 @@ void hits_observe_c2s(const uint8_t* packet, size_t size) {
     if (!variant) return;  // not one of our enemies
     // Arrows (accessor type 1) carry their ProjectileInfo key at +9, which decides
     // their damage; at +2 they have no hash (pendiente-proyectiles.md §2.2).
-    const uint32_t hash = p[kAccessor] == 1 ? u32_at(p + kAccessor + 9) : u32_at(p + kAccessorHash);
+    const auto attack = frame_event::attack_of(p);
+    const uint32_t hash = attack.hash;
     const uint64_t key = static_cast<uint64_t>(variant) << 32 | hash;
     const uint32_t own = capture_own_player_key();
     std::lock_guard lock(g_mutex);
@@ -262,7 +274,7 @@ void hits_observe_c2s(const uint8_t* packet, size_t size) {
             int64_t damage = 0;
             if (auto d = g_damage.find(key); d != g_damage.end()) {
                 damage = d->second;
-            } else if (const int64_t seed = p[kAccessor] == 1 ? seed_projectile_damage(hash) : 0; seed > 0) {
+            } else if (const int64_t seed = attack.projectile ? seed_projectile_damage(hash) : 0; seed > 0) {
                 damage = seed;
             } else if (auto v = g_by_variant.find(variant); v != g_by_variant.end()) {
                 damage = v->second;
@@ -561,6 +573,7 @@ void hits_on_event(const proto::GameEvent& ev) {
         std::lock_guard lock(g_mutex);
         max = g_own_hp_max;
         hp = g_own_hp;
+        if ((hp < 0 || max <= 0) && now_ms() - g_read_hp_ms < 2000) hp = g_read_hp, max = g_read_hp_max;
         if (g_server_ms) server_ms = g_server_ms + (now_ms() - g_server_ms_at);
     }
     if (hp == 0) return;  // dead here: a blow on our corpse over there

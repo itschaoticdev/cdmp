@@ -30,6 +30,12 @@ other's game is not done: a stage writes that player's story and save.
 Signal: `SetAvoidByCutSceneAck` 2648, `u8 4 | u32 user | u64 stage | u8 1 starts, 0 ends | ...`; the layout was read from
 the 4090 parser (`troc_layout.py`), its meaning comes from captures of an older build.
 
+## What the players' logs say (1100 sessions, checked 12-23)
+
+- Seven hosts sent copies of real bosses (Ludvig, awakened Ludvig, Myurdin, the Forgotten General, Kliff's Clone): bosses load as record type 3.
+- DARKL, 0.5.135, game 4090: our blows on `Boss_ReedDevil_DualSword` (55504) gave damage receipts, which the link needs.
+- No log shows a cutscene message or two players at one boss: those parts stay unproven.
+
 ## Known limits
 
 - The two bosses move on their own: the partner may seem to strike at the air.

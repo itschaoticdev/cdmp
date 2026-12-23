@@ -758,7 +758,10 @@ void run_network(const Config& cfg, LocalSource& local) {
 
         if (now - last_state >= state_interval) {
             last_state = now;
-            if (auto state = local.sample(now)) session.send_local_state(*state, now);
+            if (auto state = local.sample(now)) {
+                net::hits_note_own_health(state->health, state->health_max);
+                session.send_local_state(*state, now);
+            }
 
             render::HudData hud;
             hud.connected = session.state() == ClientSession::State::Connected;

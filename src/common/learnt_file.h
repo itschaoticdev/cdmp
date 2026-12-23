@@ -46,7 +46,7 @@ struct LearntCombat {
 
 namespace learnt {
 
-constexpr std::string_view kHeader = "cdmp-learnt 1";
+constexpr std::string_view kHeader = "cdmp-learnt 2";  // 1: attacks read from the wrong place since 3840 (frame_event.h)
 constexpr size_t kMaxFileBytes = 1 << 20;
 constexpr size_t kMaxEntries = 4096;  // per kind
 // What a new session starts from: each attack's base keeps at most this many

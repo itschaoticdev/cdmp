@@ -2062,6 +2062,20 @@ void note_removed(uint32_t copy) {
 
 bool enemy_copy_loaded(uint32_t copy) { return g_copies.count(copy) != 0; }
 
+uint32_t enemy_nearest_copy(uint32_t from, float& metres) {
+    if (g_copies.empty() || !from) return 0;
+    const auto me = game::actor_world_position(from);
+    if (!me) return 0;
+    uint32_t best = 0;
+    for (const auto& [copy, loaded] : g_copies) {
+        const auto at = game::actor_world_position(copy);
+        if (!at) continue;
+        const float d = distance(*at, *me);
+        if (!best || d < metres) best = copy, metres = d;
+    }
+    return best;
+}
+
 void enemy_on_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t delay_ms) {
     if (ev.payload.size() < 4) return;
     if (ev.kind == proto::EventKind::EnemyPos) {

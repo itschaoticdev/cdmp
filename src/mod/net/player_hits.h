@@ -36,6 +36,8 @@ void hits_set_enabled(bool on);
 // [coop] player_hit_lethal: a blow that takes all our HP kills us (a normal
 // death); otherwise we stay at 1 HP.
 void hits_set_react(bool on, bool lethal);
+// Our player's HP read from the game's memory, used until the server has said it (0/0 = could not be read).
+void hits_note_own_health(float hp, float max);
 // Our player's HP x1000 from its last VaryHPAck (-1 unknown).
 int64_t hits_own_hp();
 // Duels (minigames.h): our max HP (x1000, 0 = unknown), a change of our own HP through the generic

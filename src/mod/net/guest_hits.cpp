@@ -22,6 +22,7 @@
 #include "mod/net/enemy_relay.h"
 #include "common/coop_scaling.h"
 #include "common/enemy_load.h"
+#include "common/frame_event.h"
 #include "common/keys.h"
 #include "mod/net/local_capture.h"
 #include "mod/net/remote_puppet.h"
@@ -82,8 +83,8 @@ constexpr uint32_t kPuppetPlayer = 0xA010F001;
 constexpr size_t kAarSize = 77;
 constexpr size_t kBuffSize = 77;
 constexpr size_t kTargetEntry = cdmp::game::build_4090::kFrameEventEntry;  // DoFrameEventReq target entry size (game/offsets.h)
-constexpr size_t kAccessor = 0x1F7;   // FrameEventAccessor: u8 type | u8 slot | u32 hash | u16 id | u32 frame
-constexpr size_t kFirstEntry = 0x203;
+using frame_event::kAccessor;
+using frame_event::kFirstEntry;
 constexpr size_t kGuestHitSize = 17;  // u32 copy | u32 action hash | u32 frame | u8 accessor type | i32 base x1000
 constexpr uint8_t kFlagsClean = 0xF7;  // AttackTargetAck +8: a clean blow
 constexpr uint8_t kFlagsNoDamage = 0xE3;  // frames that never hurt (pieza4-capturas.md §2.1)
@@ -231,6 +232,12 @@ struct PendingBlow {  // a DoFrameEventReq of ours waiting for its AttackTargetA
     uint64_t ms = 0;
 };
 std::deque<PendingBlow> g_pending;
+struct NoCopyBlow {  // a blow of ours that names no enemy copy (log_no_copy_blows)
+    uint64_t act;
+    uint32_t first;
+    size_t targets;
+};
+std::deque<NoCopyBlow> g_no_copy;
 struct LastBlow {  // per enemy: our last blow on it, to pair its AAR / damage
     uint64_t act = 0;
     uint8_t flags = 0;
@@ -273,9 +280,8 @@ std::vector<uint32_t> targets_of(const uint8_t* p, size_t n) {
 }
 
 uint64_t act_of(const uint8_t* p) {
-    const uint8_t type = p[kAccessor];
-    if (type == 1) return act_key(u32_at(p + kAccessor + 9), u32_at(p + kAccessor + 14) << 8 | p[kAccessor + 18]);
-    return act_key(u32_at(p + kAccessor + 2), u32_at(p + kAccessor + 8));
+    const auto a = frame_event::attack_of(p);
+    return act_key(a.hash, a.frame);
 }
 
 double seed_factor(uint32_t variant) {
@@ -592,6 +598,7 @@ void guest_hits_observe_c2s(const uint8_t* packet, size_t size) {
             log::info("Duel: the game lists the other player's copy as a target of our blow (attack {})", act_text(act));
         }
     }
+    const bool no_copy = std::none_of(targets.begin(), targets.end(), [](uint32_t t) { return is_enemy_copy_key(t); });
     std::optional<proto::Vec3> duel_at, duel_them;
     if (g_duel_on.load(std::memory_order_relaxed)) {
         duel_at = game::actor_world_position(own);
@@ -600,6 +607,7 @@ void guest_hits_observe_c2s(const uint8_t* packet, size_t size) {
     std::lock_guard lock(g_mutex);
     g_pending.push_back({act, targets, now_ms()});
     while (g_pending.size() > 32) g_pending.pop_front();
+    if (no_copy && g_no_copy.size() < 8) g_no_copy.push_back({act, targets.empty() ? 0u : targets.back(), targets.size()});
     if (duel_at && duel_them && now_ms() - g_duel_last_ms >= 350) {
         const float dx = duel_at->x - duel_them->x, dy = duel_at->y - duel_them->y, dz = duel_at->z - duel_them->z;
         double base = learnt_base_locked(act);
@@ -669,7 +677,28 @@ void guest_hits_observe_s2c(const uint8_t* packet, size_t size) {
     }
 }
 
+// Network thread. Not one "we hit the copy" since the entry size was fixed (12-10), and no log says whether a guest
+// ever struck beside a copy: the first blows near one that do not name it are logged.
+void log_no_copy_blows() {
+    std::deque<NoCopyBlow> blows;
+    {
+        std::lock_guard lock(g_mutex);
+        blows.swap(g_no_copy);
+    }
+    static int s_logged = 0;
+    if (blows.empty() || s_logged >= 12) return;
+    float near_m = 0;
+    const uint32_t copy = enemy_nearest_copy(capture_own_player_key(), near_m);
+    if (!copy || near_m >= 4.0f) return;
+    for (const auto& b : blows) {
+        if (s_logged++ >= 12) break;
+        log::info("Piece 4: our blow {} {:.1f} m from the copy 0x{:08X} does not name it ({} target(s), first 0x{:08X})",
+                  act_text(b.act), near_m, copy, b.targets, b.first);
+    }
+}
+
 std::vector<proto::GameEvent> guest_hits_take_events() {
+    log_no_copy_blows();
     std::vector<proto::GameEvent> due;
     {
         std::lock_guard lock(g_mutex);
