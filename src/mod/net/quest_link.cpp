@@ -43,7 +43,9 @@ uint32_t key_of_index(uint16_t index) {
         const uintptr_t table = *reinterpret_cast<const uintptr_t*>(g_base + off::kMissionTable);
         if (!table || index == 0xFFFF) return 0;
         const uint32_t* info = reinterpret_cast<InfoFn>(g_base + off::kMissionInfoOf)(table, index);
-        return info ? *info : 0;
+        // A whole quest ends by itself in each game when all its steps are done: only steps are shared.
+        if (!info || info[off::kMissionInfo_Children / 4] != 0) return 0;
+        return *info;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
@@ -62,6 +64,32 @@ void on_advance(safetyhook::Context& ctx) {
     if (g_finished.size() < 256) g_finished.push_back(key);
 }
 
+template <class T>
+T at(uintptr_t p) {
+    return *reinterpret_cast<const T*>(p);
+}
+
+// The game's hash maps by u32 key: u32 buckets, u32 count, +0x10 buckets of 0x100 bytes (u32 n, then {key, slot}
+// from +8), +0x18 nodes by slot (+4 key, +8 value). Returns the value's address or 0. Call under __try.
+uintptr_t find_in_map(uintptr_t map, uint32_t key) {
+    const uint32_t buckets = at<uint32_t>(map);
+    if (!buckets || !at<uint32_t>(map + 4)) return 0;
+    const uintptr_t bucket = at<uintptr_t>(map + 0x10) + (uintptr_t{key % buckets} << 8);
+    const uint32_t n = at<uint32_t>(bucket);
+    for (uint32_t i = 0; i < n && i < 31; ++i) {
+        if (at<uint32_t>(bucket + 8 + i * 8) != key) continue;
+        const uintptr_t node = at<uintptr_t>(at<uintptr_t>(map + 0x18) + uintptr_t{at<uint32_t>(bucket + 12 + i * 8)} * 8);
+        if (at<uint32_t>(node + 4) == key) return node + 8;
+    }
+    return 0;
+}
+
+// A single step of a quest, not a whole quest (whatever the partner sent). Call under __try.
+bool is_single_step(uint32_t key) {
+    const uintptr_t index = find_in_map(at<uintptr_t>(g_base + off::kMissionTable) + off::kMissionTable_ByKey, key);
+    return index && key_of_index(at<uint16_t>(index)) == key;
+}
+
 // The game's step record as far as the finish routine reads it (scalars only: a plain copy is enough).
 struct Finish {
     uintptr_t user = 0;
@@ -72,11 +100,6 @@ struct Finish {
     alignas(16) uint8_t handle[0x80] = {};
     alignas(16) uint8_t record[0x100] = {};
 };
-
-template <class T>
-T at(uintptr_t p) {
-    return *reinterpret_cast<const T*>(p);
-}
 
 // The steps of the game's own timed-step handler (exe+0x30A9960 -> 0x2D46F10): the user's world, its quest
 // manager, the step's in-progress record copied under the manager's lock, then the finish routine.
@@ -99,26 +122,17 @@ void finish_step(Finish* f) {
                 bool found = false;
                 uintptr_t guard[2] = {};
                 reinterpret_cast<GuardFn>(g_base + off::kSharedLockGuard)(guard, at<uintptr_t>(manager + 8));
-                const uintptr_t map = manager + off::kQuestManager_UnderWay;
-                const uint32_t buckets = at<uint32_t>(map);
-                if (at<uint32_t>(map + 4) && buckets) {
-                    const uintptr_t bucket = at<uintptr_t>(map + 0x10) + (uintptr_t{f->key % buckets} << 8);
-                    const uint32_t n = at<uint32_t>(bucket);
-                    for (uint32_t i = 0; i < n && i < 31; ++i) {
-                        if (at<uint32_t>(bucket + 8 + i * 8) != f->key) continue;
-                        const uintptr_t node = at<uintptr_t>(at<uintptr_t>(map + 0x18) + uintptr_t{at<uint32_t>(bucket + 12 + i * 8)} * 8);
-                        if (at<uint32_t>(node + 4) != f->key) continue;
-                        std::memcpy(f->record, reinterpret_cast<const void*>(node + 8), off::kStepRecordSize);
-                        found = true;
-                        break;
-                    }
+                if (const uintptr_t record = find_in_map(manager + off::kQuestManager_UnderWay, f->key)) {
+                    std::memcpy(f->record, reinterpret_cast<const void*>(record), off::kStepRecordSize);
+                    found = true;
                 }
                 at<UnlockFn>(at<uintptr_t>(guard[0]) + 0x20)(guard[0], 1);
                 if (!found) {
                     f->outcome = Outcome::NotUnderWay;
                 } else if (at<uint32_t>(reinterpret_cast<uintptr_t>(f->record) + 0x28) != f->key ||
-                           f->record[0xCD] != 0) {
-                    f->outcome = Outcome::Refused;  // not the record we think, or a kind the game ends another way
+                           f->record[0xCD] != 0 || !is_single_step(f->key)) {
+                    f->outcome = Outcome::Refused;  // not the record we think, a kind the game ends another way, or
+                                                    // a whole quest
                     f->code = 0xFFFFFFFF;
                 } else {
                     uint32_t result = 0xFFFFFFFF;

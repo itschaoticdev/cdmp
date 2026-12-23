@@ -35,6 +35,11 @@ within 60 s is dropped. Players at different points of the story get nothing fro
    other must log `finished here too`, get the reward and the next step, then save, reload and still have it.
 3. Then different points of the story: nothing may change, the log says `it is not in progress in our story`.
 
+## Whole quests
+
+The advance routine ends the parent quest (info +0x1A) only when every required step of it (info +0x30 list, +0x38
+count) is done in that player's own game (0x2D58530). Keys with steps of their own are neither sent nor accepted.
+
 ## Audit 2026-12-23: known limits
 
 - Go-to steps reached within 10 s after a loading screen (fast travel) are not shared; the log says so. If test 1 shows

@@ -595,6 +595,8 @@ inline constexpr uintptr_t kMissionTable = 0x70AD450;      // -> table
 // (table, index) -> info, +0 = the key; loads it if needed (infos are loaded on demand and dropped after 30 s).
 inline constexpr uintptr_t kMissionInfoOf = 0x54C250;
 inline constexpr uint8_t kMissionInfoOfHead[16] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57};
+inline constexpr uint32_t kMissionInfo_Children = 0x38;    // u32: how many steps this quest is made of; 0 = a step
+inline constexpr uint32_t kMissionTable_ByKey = 0x58;      // hash key -> node (+4 key, +8 u16 index), same layout as below
 inline constexpr uint32_t kQuestManager_UnderWay = 0x140;  // hash of steps in progress, by key
 inline constexpr uint32_t kStepRecordSize = 0xD8;          // +0x28 key
 inline constexpr uint16_t kOpMissionTriggerInOutReq = 3042;
