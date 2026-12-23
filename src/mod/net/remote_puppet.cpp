@@ -2792,12 +2792,13 @@ void fill_horse_action(Bytes& req, bool first) {
     const bool lower_playing = horse_diag_horse_lower_playing(2000);
     const uint64_t now = GetTickCount64();
     const uint64_t queued = horse_diag_copy_queued();
+    const uint64_t loading = horse_diag_copy_load_refused();
     Bytes pair, lower;
     int src = -1, given_up = -1;
     {
         std::lock_guard lock(g_horse_lower_mutex);
         load_horse_pair_locked();
-        given_up = g_pair_picker.settle(now, queued);
+        given_up = g_pair_picker.settle(now, queued, loading);
         src = g_pair_picker.pick();
         if (src >= 0) pair = g_horse_pairs[src];
         lower = g_horse_lower;
@@ -2815,7 +2816,7 @@ void fill_horse_action(Bytes& req, bool first) {
         horse_fill::apply_pair(req.data(), pair.data());
         {
             std::lock_guard lock(g_horse_lower_mutex);
-            g_pair_picker.tried(src, now, queued);
+            g_pair_picker.tried(src, now, queued, loading);
         }
         const uint64_t n = g_horse_pair_filled.fetch_add(1) + 1;
         if (n <= 5 || n % 50 == 0) {

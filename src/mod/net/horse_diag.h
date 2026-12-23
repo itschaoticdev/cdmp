@@ -44,5 +44,7 @@ bool horse_diag_horse_upper_playing(uint64_t max_age_ms);
 // How many actions the game has queued for the horse copy so far (its pending-action function saw one):
 // an injected action the game refused never shows here (0.5.131 PairPicker).
 uint64_t horse_diag_copy_queued();
+// How many actions for the horse copy the game refused because the copy was still loading (0.5.137).
+uint64_t horse_diag_copy_load_refused();
 
 }  // namespace cdmp::net

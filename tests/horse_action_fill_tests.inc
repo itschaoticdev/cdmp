@@ -72,6 +72,23 @@ void test_horse_action_fill() {
             q.settle(t * 10000 + 5000, 0);
         }
         CHECK(q.pick() == -1);
+
+        // 0.5.137 (nmmta 12-22): the game refused them because the copy was still loading: the pair is not
+        // given up, however long the load takes; once the copy is loaded a refusal counts again.
+        hf::PairPicker r;
+        r.set(hf::kBuiltIn, true);
+        uint64_t refused = 0;
+        for (uint64_t t = 0; t < 6; ++t) {
+            r.tried(hf::kBuiltIn, t * 4000, 0, refused);
+            ++refused;
+            CHECK(r.settle(t * 4000 + 3500, 0, refused) == -1);
+            CHECK(r.pick() == hf::kBuiltIn);
+        }
+        r.tried(hf::kBuiltIn, 30000, 0, refused);
+        CHECK(r.settle(33500, 0, refused) == -1);
+        r.tried(hf::kBuiltIn, 34000, 0, refused);
+        CHECK(r.settle(37500, 0, refused) == hf::kBuiltIn);
+        CHECK(r.pick() == -1);
     }
     {
         std::vector<uint8_t> req(729, 0xAB);

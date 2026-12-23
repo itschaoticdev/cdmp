@@ -79,16 +79,20 @@ public:
         }
         return -1;
     }
-    // A pair from `src` was delivered at now_ms; `queued` = the game's count of queued copy actions then.
-    void tried(int src, uint64_t now_ms, uint64_t queued) {
+    // A pair from `src` was delivered at now_ms; `queued` = the game's count of queued copy actions then,
+    // `loading` = its count of copy actions refused because the copy was still loading.
+    void tried(int src, uint64_t now_ms, uint64_t queued, uint64_t loading = 0) {
         if (open_) return;  // the earlier try is still being judged
         open_ = true;
         src_ = src;
         at_ = now_ms;
         queued_ = queued;
+        loading_ = loading;
     }
     // Judges the open try. -> the source just given up (refused kMaxRefused times), or -1.
-    int settle(uint64_t now_ms, uint64_t queued) {
+    // 0.5.137 (nmmta 12-22): an action refused because the copy is still loading says nothing about the pair (a
+    // far copy loads for 10 s and more, and both tries of a good pair were spent in that time): not counted.
+    int settle(uint64_t now_ms, uint64_t queued, uint64_t loading = 0) {
         if (!open_) return -1;
         if (queued != queued_) {  // the game queued it: this source works
             open_ = false;
@@ -98,6 +102,7 @@ public:
         }
         if (now_ms - at_ < kTakeWaitMs) return -1;
         open_ = false;
+        if (loading != loading_) return -1;
         if (taken_[src_]) return -1;  // took before: a late or lost delivery, not a refusal
         return ++refused_[src_] == kMaxRefused ? src_ : -1;
     }
@@ -109,7 +114,7 @@ private:
     bool taken_[kSources] = {};
     bool open_ = false;
     int src_ = 0;
-    uint64_t at_ = 0, queued_ = 0;
+    uint64_t at_ = 0, queued_ = 0, loading_ = 0;
 };
 
 // Puts the pair's two action records into a StartAction, keeping its own key.

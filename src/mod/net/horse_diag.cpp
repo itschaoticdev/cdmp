@@ -316,7 +316,12 @@ void on_load_verdict(safetyhook::Context& ctx) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     const uint64_t n = (refused ? g_ack_load_refused : g_ack_load_passed).fetch_add(1, std::memory_order_relaxed) + 1;
-    if (n <= 3) {
+    // 0.5.137: also each change of the answer (loading -> loaded -> gone), so a log shows how long a load took.
+    static std::atomic<int> last_answer{-1}, changes{0};
+    const int answer = refused ? 0 : found ? 1 : 2;
+    const bool changed = last_answer.exchange(answer, std::memory_order_relaxed) != answer &&
+                         changes.fetch_add(1, std::memory_order_relaxed) < 40;
+    if (n <= 3 || changed) {
         log::info("HorseDiag: the game's loading check for the copy: {} (entry {}, state 0x{:X}, +0xCF {}; #{})",
                   refused ? "STILL LOADING, its action is refused" : "loaded", found ? "found" : "none", state,
                   flag, n);
@@ -477,6 +482,7 @@ bool horse_diag_horse_lower_playing(uint64_t max_age_ms) {
 }
 
 uint64_t horse_diag_copy_queued() { return g_copy_queued.load(std::memory_order_relaxed); }
+uint64_t horse_diag_copy_load_refused() { return g_ack_load_refused.load(std::memory_order_relaxed); }
 
 bool horse_diag_horse_upper_playing(uint64_t max_age_ms) {
     const uint64_t at = g_horse_lower_at.load(std::memory_order_acquire);
