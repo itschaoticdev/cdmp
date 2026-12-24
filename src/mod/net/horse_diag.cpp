@@ -64,9 +64,29 @@ constexpr Site kSelFlagRead = {0xC1C3D9, {0x44, 0x0F, 0xB6, 0x61, 0x0D, 0x41, 0x
                                           0x24, 0x20, 0x48, 0x8B}, "selected layer flag read"};
 alignas(16) const uint8_t g_blank_action[0x40] = {};
 
-SafetyHookMid g_cc_hook, g_post_hook, g_restore_hook, g_pending_hook, g_block_hook, g_sel_hook, g_flag_hook;
-uintptr_t g_block_end = 0, g_sel_end = 0;
-std::atomic<uint64_t> g_skipped_block{0}, g_skipped_sel{0}, g_blank_flags{0};
+// 0.5.144: the rest of 0x9CD540. grass 12-23 20:44:36 (0.5.143): the flag read guard above worked, then Fault
+// exe+0x866462 reading 0xA, the same missing action one step later (0x866310, called at 0x9CE300). Enemy copy
+// 0xB01F000D had an action on layer 1 only. 0x9CD540 first calls 0x268F1B0, which applies the pending actions and
+// fills its 5th argument with the two new layers {.., .., action} (0x18 each); all after that tells the actor's other
+// parts and takes layer 0's action for granted. So for an enemy copy whose new layer 0 has no action it goes from
+// there to the function's own ending. The actions are applied by then, and layer 0's first action runs it in full.
+// Never skip from the function's start: the copy would get no action at all.
+constexpr Site kApplied = {0x9CD5F6, {0x48, 0x8B, 0x8E, 0xC8, 0x00, 0x00, 0x00, 0xE8, 0xEE, 0x1D, 0x04, 0x00,
+                                      0x44, 0x0F, 0xB6, 0xE0}, "after applying actions"};
+constexpr uintptr_t kAppliedEnd = 0x9CE779;
+constexpr uint8_t kAppliedEndHead[16] = {0xC5, 0xF8, 0x28, 0xB4, 0x24, 0xC0, 0x01, 0x00,
+                                         0x00, 0x48, 0x81, 0xC4, 0xD8, 0x01, 0x00, 0x00};
+// The read itself, for any other actor (the horse and player copies keep the full step): a null action takes the
+// branch its flag 0 would take, to 0x866468.
+constexpr Site kActionBit = {0x86645B, {0x49, 0x8B, 0x06, 0x48, 0x8B, 0x48, 0x10, 0xF6, 0x41, 0x0A, 0x08, 0x74,
+                                        0x18, 0x48, 0x8B, 0xCF}, "new action flag read"};
+constexpr uintptr_t kActionBitEnd = 0x866468;
+constexpr uint8_t kActionBitEndHead[8] = {0x48, 0x8B, 0xCF, 0x48, 0x8B, 0x5C, 0x24, 0x68};
+
+SafetyHookMid g_cc_hook, g_post_hook, g_restore_hook, g_pending_hook, g_block_hook, g_sel_hook, g_flag_hook, g_applied_hook,
+    g_bit_hook;
+uintptr_t g_block_end = 0, g_sel_end = 0, g_applied_end = 0, g_bit_end = 0;
+std::atomic<uint64_t> g_skipped_block{0}, g_skipped_sel{0}, g_blank_flags{0}, g_skipped_applied{0}, g_skipped_bit{0};
 uint8_t* g_ret = nullptr;
 bool g_contain = false;
 std::atomic<uint32_t> g_watch_real{0};
@@ -397,6 +417,41 @@ void on_sel_flag_read(safetyhook::Context& ctx) {
     g_blank_flags.fetch_add(1, std::memory_order_relaxed);
 }
 
+// layers = {array, count}: does the new layer 0 have no action?
+bool new_layer0_empty(uintptr_t layers) {
+    const auto array = *reinterpret_cast<const uintptr_t*>(layers);
+    return array && !*reinterpret_cast<const uintptr_t*>(array + 0x10);
+}
+
+// At kApplied: rsi = the CC, [rbp+0x140] = the new layers.
+void on_applied(safetyhook::Context& ctx) {
+    bool empty = false;
+    __try {
+        uint32_t key = 0;
+        if (!read_key(ctx.rsi, key) || !is_copy(key) || key == kCopyHorse) return;
+        const auto layers = *reinterpret_cast<const uintptr_t*>(ctx.rbp + 0x140);
+        empty = layers && new_layer0_empty(layers);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+    if (!empty) return;
+    g_skipped_applied.fetch_add(1, std::memory_order_relaxed);
+    ctx.rip = g_applied_end;
+}
+
+// At kActionBit: r14 = the new layers.
+void on_action_bit(safetyhook::Context& ctx) {
+    bool empty = false;
+    __try {
+        empty = new_layer0_empty(ctx.r14);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+    if (!empty) return;
+    g_skipped_bit.fetch_add(1, std::memory_order_relaxed);
+    ctx.rip = g_bit_end;
+}
+
 // Installs a mid hook at site whose skip target end must start with end_head.
 bool hook_with_end(const Site& site, uintptr_t end_rva, const uint8_t* end_head, size_t end_len, uintptr_t& end_out,
                    SafetyHookMid& out, safetyhook::MidHookFn fn);
@@ -473,12 +528,18 @@ bool horse_diag_install(bool contain) {
     const bool sel = g_contain && hook_with_end(kSelLayerRead, kSelLayerEnd, kSelLayerEndHead, sizeof kSelLayerEndHead,
                                                 g_sel_end, g_sel_hook, on_sel_layer_read);
     const bool flag = g_contain && hook(kSelFlagRead, g_flag_hook, on_sel_flag_read);
+    const bool applied = g_contain && hook_with_end(kApplied, kAppliedEnd, kAppliedEndHead, sizeof kAppliedEndHead,
+                                                    g_applied_end, g_applied_hook, on_applied);
+    const bool bit = g_contain && hook_with_end(kActionBit, kActionBitEnd, kActionBitEndHead, sizeof kActionBitEndHead,
+                                                g_bit_end, g_bit_hook, on_action_bit);
     // Diagnostic only (0.5.132): each one alone may fail without effect on the rest.
     const bool ack_diag = hook(kAckKey, g_ack_key_hook, on_ack_key) && hook(kAckActor, g_ack_actor_hook, on_ack_actor) &&
                           hook(kLoadVerdict, g_load_verdict_hook, on_load_verdict) &&
                           hook(kLoadCheck, g_load_check_hook, on_load_check);
-    log::info("HorseDiag: installed (containment {}, layer 0 block guard {}, selected layer guard {}, flag read guard {}, action diag {})",
-              g_contain ? "on" : "off", block ? "on" : "off", sel ? "on" : "off", flag ? "on" : "off", ack_diag ? "on" : "off");
+    log::info("HorseDiag: installed (containment {}, layer 0 block guard {}, selected layer guard {}, flag read guard {}, "
+              "after-apply guard {}, new action guard {}, action diag {})",
+              g_contain ? "on" : "off", block ? "on" : "off", sel ? "on" : "off", flag ? "on" : "off",
+              applied ? "on" : "off", bit ? "on" : "off", ack_diag ? "on" : "off");
     return true;
 }
 
@@ -526,17 +587,21 @@ void horse_diag_watch(uint32_t key) {
 }
 
 void horse_diag_tick() {
-    static uint64_t logged = 0, logged_post = 0, logged_block = 0, logged_sel = 0, logged_flag = 0, last = 0;
+    static uint64_t logged = 0, logged_post = 0, logged_block = 0, logged_sel = 0, logged_flag = 0, logged_applied = 0,
+                    logged_bit = 0, last = 0;
     const uint64_t a = g_skipped.load(std::memory_order_relaxed), b = g_skipped_post.load(std::memory_order_relaxed);
     const uint64_t c = g_skipped_block.load(std::memory_order_relaxed);
     const uint64_t d = g_skipped_sel.load(std::memory_order_relaxed);
     const uint64_t e = g_blank_flags.load(std::memory_order_relaxed);
+    const uint64_t f = g_skipped_applied.load(std::memory_order_relaxed);
+    const uint64_t g = g_skipped_bit.load(std::memory_order_relaxed);
     const uint64_t t = now_ms();
-    if ((e != logged_flag || a != logged || b != logged_post || c != logged_block || d != logged_sel) && t - last >= 2000) {
-        log::info("HorseDiag: copy's update skipped {} times (post-update {}, layer 0 block {}, selected layer {}, flag read {}) "
+    if ((f != logged_applied || g != logged_bit || e != logged_flag || a != logged || b != logged_post || c != logged_block || d != logged_sel) && t - last >= 2000) {
+        log::info("HorseDiag: copy's update skipped {} times (post-update {}, layer 0 block {}, selected layer {}, flag read {}, "
+                  "after apply {}, new action flag {}) "
                   "while it has no action | its actions: {} reached the handler, loading check {} passed / {} refused, "
                   "actor {} found / {} not, {} queued",
-                  a, b, c, d, e, g_ack_seen.load(std::memory_order_relaxed), g_ack_load_passed.load(std::memory_order_relaxed),
+                  a, b, c, d, e, f, g, g_ack_seen.load(std::memory_order_relaxed), g_ack_load_passed.load(std::memory_order_relaxed),
                   g_ack_load_refused.load(std::memory_order_relaxed), g_ack_actor.load(std::memory_order_relaxed),
                   g_ack_no_actor.load(std::memory_order_relaxed), g_copy_queued.load(std::memory_order_relaxed));
         logged = a;
@@ -544,6 +609,8 @@ void horse_diag_tick() {
         logged_block = c;
         logged_sel = d;
         logged_flag = e;
+        logged_applied = f;
+        logged_bit = g;
         last = t;
     }
 }
