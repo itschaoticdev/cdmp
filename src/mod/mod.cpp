@@ -538,6 +538,12 @@ void run_network(const Config& cfg, LocalSource& local) {
         // One guest place, or two with [relay] players=3 (second_friend.h).
         net::RelayTransport::Options ro;
         ro.max_guests = cfg.relay_three ? 2 : 1;
+        if (cfg.relay_fallback && relay_ep->is_loopback()) {
+            const std::string normal = kDefaultRelay;
+            const auto colon = normal.rfind(':');
+            ro.fallback = net::Endpoint::resolve(
+                normal.substr(0, colon), static_cast<uint16_t>(std::strtoul(normal.c_str() + colon + 1, nullptr, 10)));
+        }
         if (!rt->open(*relay_ep, code, host, ro)) {
             log::error("Network: cannot open the relay transport: {}", net::UdpSocket::last_error());
             net::cleanup();
@@ -634,7 +640,7 @@ void run_network(const Config& cfg, LocalSource& local) {
     uint32_t last_busy_reply = 0;  // host: "room full" answers to other players, at most 1/s
     bool relay_stop_seen = false;
     bool relay_waiting_seen = false;
-    bool local_relay_told = false, local_alone_told = false;
+    bool local_relay_told = false, local_alone_told = false, fell_back_told = false;
     bool relay_full_seen = false;  // 0.5.101: RoomFull was on the overlay only
     uint32_t relay_ready_ms = 0;   // 12-13: last time the relay had us in the room
     uint32_t relay_alone_since = 0;  // 0.5.98: guest alone in a room nobody hosts, since (now_ms)
@@ -852,6 +858,16 @@ void run_network(const Config& cfg, LocalSource& local) {
             session.stop(why, now_ms());
         }
         if (relay && !relay->stopped()) relay_stop_seen = false;
+        if (relay && relay->fell_back() && !fell_back_told) {
+            fell_back_told = true;
+            log::warn("Network: the relay is set to this PC and nothing answers there, so we use the normal relay ({}) "
+                      "for this session. To stay on your own relay start it before the game, or set fallback=0 in "
+                      "cdmp.ini under [relay]", kDefaultRelay);
+            render::hud_notice(render::NoticeSlot::Relay,
+                               "your own relay doesn't answer, so you are on the normal relay now. Your friend must "
+                               "be on the normal relay too.",
+                               true, 2 * 60 * 1000);
+        }
         if (relay && relay->local_relay_silent() != local_relay_told) {
             local_relay_told = !local_relay_told;
             if (local_relay_told) {

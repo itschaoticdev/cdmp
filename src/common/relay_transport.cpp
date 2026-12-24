@@ -210,6 +210,22 @@ void RelayTransport::retry_again() {
     last_join_ms_ = 0;
 }
 
+void RelayTransport::fall_back() {
+    const Endpoint to = *opt_.fallback;
+    opt_.fallback.reset();  // once, whether it works or not
+    // The socket for a relay on this PC cannot reach any other.
+    if (!sock_.open(0, /*loopback_only=*/to.is_loopback())) {
+        sock_.open(0, /*loopback_only=*/true);
+        return;
+    }
+    relay_ = to;
+    fell_back_ = true;
+    version_ = 0;
+    join_attempts_ = 0;
+    last_join_ms_ = 0;
+    first_poll_ms_ = now_ms_;  // the new one gets its own time to answer
+}
+
 void RelayTransport::poll(uint32_t now_ms) {
     now_ms_ = now_ms;
     if (!polled_) {
@@ -220,6 +236,8 @@ void RelayTransport::poll(uint32_t now_ms) {
         joined_ = false;
         set_mask(0);
     }
+    // Never answered: a relay on this PC that did answer once may be restarting, and the friend waits there.
+    if (opt_.fallback && last_heard_ms_ == 0 && local_relay_silent()) fall_back();
     if (peer_present()) someone_came_ = true;
     if (!host_ || !joined_ || someone_came_ || !relay_.is_loopback()) {
         alone_running_ = local_alone_ = false;

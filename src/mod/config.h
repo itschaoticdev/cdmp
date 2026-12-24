@@ -27,6 +27,8 @@ struct Config {
     // instead of being Steam friends. A host with an empty room makes one.
     bool net_transport_relay = false;
     std::string relay_server;  // host:port of cdmp_relay; empty = kDefaultRelay
+    // [relay] fallback=0: stay on a relay on this PC even when it never answers (default: go to kDefaultRelay).
+    bool relay_fallback = true;
     std::string relay_room;    // XXXX-XXXX-XXXX-XXXX
     // [relay] public=1: a host lists its room (code, name, players) on the
     // CDMP server's public room list (mod/room_announce.h). Off by default:

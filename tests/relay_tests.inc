@@ -283,6 +283,59 @@ void test_relay_transport_loopback() {
         CHECK(!lone.local_relay_silent());
         lone.poll(5000 + net::RelayTransport::kLocalSilentMs);
         CHECK(lone.local_relay_silent());
+        CHECK(!lone.fell_back());  // no fallback given: stays
+    }
+    {
+        // 0.5.155: the same with a fallback: host and guest both end up on the relay that answers, and meet.
+        net::UdpSocket dead;
+        CHECK(dead.open(0, true));
+        const auto dead_ep = net::Endpoint::loopback(dead.local_port());
+        net::RelayTransport::Options o;
+        o.fallback = relay_ep;
+        const std::string code2 = net::generate_room_code();
+        net::RelayTransport h, g;
+        CHECK(h.open(dead_ep, code2, true, o) && g.open(dead_ep, code2, false, o));
+        std::vector<uint8_t> b(proto::kMaxPacketSize);
+        net::PeerAddr who;
+        const uint32_t t0 = 100000;
+        h.poll(t0);
+        g.poll(t0);
+        h.poll(t0 + net::RelayTransport::kLocalSilentMs - 1);
+        CHECK(!h.fell_back() && !h.ready());
+        uint32_t t = t0 + net::RelayTransport::kLocalSilentMs;
+        for (int step = 0; step < 50 && !(h.peer_present() && g.peer_present()); ++step, t += 600) {
+            h.poll(t);
+            g.poll(t);
+            for (int i = 0; i < 64; ++i) {
+                net::Endpoint f;
+                auto n = relay_sock.recv_from(f, rbuf, 1);
+                if (!n) break;
+                core.on_datagram(f, {rbuf.data(), *n}, 1, out);
+            }
+            for (const auto& x : out) relay_sock.send_to(x.to, x.bytes);
+            out.clear();
+            h.recv(who, b, 1);
+            g.recv(who, b, 1);
+        }
+        CHECK(h.fell_back() && g.fell_back() && h.ready() && g.ready() && h.peer_present() && g.peer_present());
+        CHECK(!h.local_relay_silent());
+        // A relay here that answered once is kept, even when it goes quiet for longer than that.
+        net::RelayTransport kept;
+        o.fallback = dead_ep;
+        CHECK(kept.open(relay_ep, net::generate_room_code(), true, o));
+        uint32_t k = 1000;
+        for (int step = 0; step < 50 && !kept.ready(); ++step) {
+            kept.poll(k += 600);
+            net::Endpoint f;
+            while (auto n = relay_sock.recv_from(f, rbuf, 1)) core.on_datagram(f, {rbuf.data(), *n}, 1, out);
+            for (const auto& x : out) relay_sock.send_to(x.to, x.bytes);
+            out.clear();
+            kept.recv(who, b, 1);
+        }
+        CHECK(kept.ready());
+        kept.poll(k += 2 * net::RelayTransport::kLocalSilentMs);
+        kept.poll(k += 600);
+        CHECK(!kept.ready() && !kept.fell_back() && kept.local_relay_silent());
     }
     net::PeerAddr from;
     uint32_t now = 1;

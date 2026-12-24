@@ -14,6 +14,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,8 @@ public:
         // Frame version to speak: 0 = version 2 with a fall-back to 1 if the
         // relay never answers it; 1 or 2 = only that one (tests).
         uint8_t version = 0;
+        // 0.5.155: the relay to use instead when ours is on this PC and has never answered (kLocalSilentMs).
+        std::optional<Endpoint> fallback;
     };
     struct SlotEvent {
         uint8_t slot = 0;
@@ -78,6 +81,8 @@ public:
     // running there): the relay is this PC and nothing answers, so nobody can ever join.
     static constexpr uint32_t kLocalSilentMs = 15000;
     bool local_relay_silent() const { return !joined_ && relay_.is_loopback() && silent_ms() >= kLocalSilentMs; }
+    // 0.5.155: we gave up on the relay on this PC and use Options::fallback now (for the rest of the session).
+    bool fell_back() const { return fell_back_; }
     // 0.5.149 (scorpion04 12-24: then started a relay on their own PC): it answers, but a friend on the normal
     // relay never sees this room. True while we host there and nobody has come for this long; never again
     // once somebody came, as their setup works then.
@@ -90,6 +95,7 @@ private:
     void set_mask(uint8_t mask);
     void note_status(relay::Status st);
     void send_join();
+    void fall_back();
 
     UdpSocket sock_;
     Endpoint relay_;
@@ -117,6 +123,7 @@ private:
     uint32_t now_ms_ = 0;
     uint32_t first_poll_ms_ = 0;
     bool polled_ = false;
+    bool fell_back_ = false;
     uint32_t alone_from_ms_ = 0;  // local_relay_alone
     bool alone_running_ = false, someone_came_ = false, local_alone_ = false;
     std::vector<uint8_t> scratch_;
