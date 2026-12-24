@@ -66,6 +66,7 @@
 #include "common/room_code.h"
 #include "common/room_list.h"
 #include "common/save_backup.h"
+#include "common/single_game.h"
 #include "common/traffic_stats.h"
 #include "common/update_manifest.h"
 #include "common/udp.h"
@@ -1490,6 +1491,7 @@ void test_enemy_zone_machine() {
 #include "frame_event_tests.inc"
 #include "plugin_tests.inc"
 #include "update_tests.inc"
+#include "single_game_tests.inc"
 #include "phase1_robust_tests.inc"
 #include "overlay_guard_tests.inc"
 #include "edge_arrow_tests.inc"
@@ -1536,6 +1538,7 @@ int main() {
     test_party_refused();
     test_friend2_rules();
     test_party_promotion();
+    test_single_game();
     test_session_game_data();
     test_clock_mapper();
     test_equip_state();

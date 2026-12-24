@@ -195,10 +195,12 @@ struct Seen {
     uint32_t s390 = 0, s394 = 0;
     uint8_t s340 = 0, ts3dc = 0, login = 0;
     uint16_t state = 0;
+    uint8_t steps[0x48] = {};  // actor +0x90..+0xD7: the game's own marks for each step of its login
 };
 
 bool read_seen(uintptr_t a, Seen& f) {
     __try {
+        std::memcpy(f.steps, reinterpret_cast<const void*>(a + 0x90), sizeof f.steps);
         f.state = *reinterpret_cast<const uint16_t*>(a + 0x5E);
         f.login = *reinterpret_cast<const uint8_t*>(a + 0xCF);
         const auto comps = *reinterpret_cast<const uintptr_t*>(a + 0x68);
@@ -235,6 +237,17 @@ std::optional<proto::Vec3> report(uint32_t copy) {
                                   (p->z - me->z) * (p->z - me->z))
                       : NAN,
               f.state, f.login, f.s390, f.s394, f.s340, f.ts3dc, game::transform_sync_diag(copy));
+    // 0.5.149: a copy the game made but never took into its world (12-24: 10 Reed Devil minions, 0.5.148). One line
+    // for each, and a few of copies that came, to compare with.
+    static int came_logged = 0;
+    if (!f.login || came_logged < 5) {
+        if (f.login) ++came_logged;
+        std::string hex;
+        for (size_t i = 0; i < sizeof f.steps; ++i) {
+            hex += std::format("{}{:02X}", i && i % 8 == 0 ? " " : "", f.steps[i]);
+        }
+        log::info("Enemy relay: copy 0x{:08X} login steps ({}) +90: {}", copy, f.login ? "came" : "not in yet", hex);
+    }
     log::info("Enemy relay: copy 0x{:08X} {}", copy, sniffer_enemy_delivery(copy));
     // Its position buffer, and once in a while the other player's copy's (which
     // moves right) beside it to tell the layout is read right on this build.

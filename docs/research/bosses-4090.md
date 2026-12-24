@@ -37,7 +37,7 @@ the 4090 parser (`troc_layout.py`), its meaning comes from captures of an older 
 - 12-23, 0.5.142/0.5.143: the cutscene message is real (many `cutscene ... starts` / `ends`, igorg + AncchieTa see each
   other's). No log shows two players at one boss yet (`Boss link: ON`): that part stays unproven.
 
-## Boss copies that never appeared (fixed in 0.5.148)
+## Boss copies that never appeared (NOT fixed: 0.5.148 only got past the first obstacle)
 
 Every copy of Ludvig and Myurdin, most black bears and some guards never came on the guest's screen: 219 of 219 whose
 load carries the "restart my saved action" flag (`[[CC+0x40]+0x30]` = 1), always with the game error "loginCharacter"
@@ -46,6 +46,11 @@ actor. With 0 it returns "no error" at once (`0x9D0EF3`). So the mod sets it to 
 function's start. Five such copies also ended the hiding of the guest's own enemies for the whole session; now it
 pauses 3 minutes and is tried again, twice. **Read from the game's code, not yet seen in the game**: look for
 `does not restart its saved action` followed by `has its action` for the same copy, and no `loginCharacter` error.
+
+**12-24, first real try (0.5.148): it does not work.** 10 of 10 copies (Reed Devil minions, flag cleared) got past
+the restart with no `loginCharacter` error, but stayed at `state +5E 0x10 login +CF 0`, were never updated and were
+removed after 10 s. Four black bears without the flag (12-23, 0.5.142) stopped at the same place, so something after
+the restart holds them too. Not known what. 0.5.149 logs `login steps ... +90:` for such copies and for five that came.
 
 ## Known limits
 

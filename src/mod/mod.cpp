@@ -17,6 +17,7 @@
 #include "common/party.h"
 #include "common/relay_transport.h"
 #include "common/room_code.h"
+#include "common/single_game.h"
 #include "common/traffic_stats.h"
 #include "common/transport.h"
 #include "common/udp.h"
@@ -1714,8 +1715,30 @@ DWORD WINAPI worker(LPVOID) {
         // marker as an unclean exit. The second game on this PC stays offline and says so.
         bool second_game = false;
         if (in_game) {
-            static HANDLE s_instance = CreateMutexW(nullptr, FALSE, L"Local\\CDMP-CrimsonDesert-Game");
-            second_game = s_instance && GetLastError() == ERROR_ALREADY_EXISTS;
+            static HANDLE s_instance = nullptr;
+            const auto take = [] {
+                HANDLE h = CreateMutexW(nullptr, FALSE, L"Local\\CDMP-CrimsonDesert-Game");
+                if (h && GetLastError() == ERROR_ALREADY_EXISTS) {
+                    CloseHandle(h);
+                    return false;
+                }
+                s_instance = h;  // kept until this game's process ends
+                return true;
+            };
+            bool told = false;
+            const auto turn = single_game::wait_for_turn(take, [&](uint32_t ms) {
+                if (!told) {
+                    told = true;
+                    log::info("Start-up: the last Crimson Desert is still closing; waiting for it (up to {} s)",
+                              single_game::kWaitMs / 1000);
+                }
+                Sleep(ms);
+            });
+            second_game = !turn.ours;
+            if (turn.ours && turn.waited_ms) {
+                log::info("Start-up: the last Crimson Desert is gone after {:.1f} s; going on as usual",
+                          turn.waited_ms / 1000.0);
+            }
             if (second_game) {
                 log::warn("Start-up: Crimson Desert is already running on this PC with the mod; this second copy "
                           "stays offline (close one of them)");
