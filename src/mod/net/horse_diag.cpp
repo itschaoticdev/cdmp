@@ -83,6 +83,29 @@ constexpr Site kActionBit = {0x86645B, {0x49, 0x8B, 0x06, 0x48, 0x8B, 0x48, 0x10
 constexpr uintptr_t kActionBitEnd = 0x866468;
 constexpr uint8_t kActionBitEndHead[8] = {0x48, 0x8B, 0xCF, 0x48, 0x8B, 0x5C, 0x24, 0x68};
 
+// 0.5.152: 0xBFCB00 (called twice from 0x9CEC00, ahead of the layer 0 block; its result is ignored) blends one layer:
+// rcx = X, [X+0x88] = the CC, dl = the layer. It hands what that layer plays (+0x18) to 0xBFC8E0, which reads its +4
+// at 0xBFC914 unchecked. LA Luka 12-09 (3850, exe+0xBDC6F4 reading 0x4) crashed there on an enemy copy with an empty
+// layer; until 0.5.151 that was taken for a riding action. For our copies with nothing playing there, it is skipped.
+constexpr Site kLayerBlend = {0xBFCB00, {0x48, 0x8B, 0xC4, 0x44, 0x88, 0x48, 0x20, 0x44, 0x88, 0x40, 0x18, 0x55,
+                                         0x53, 0x56, 0x57, 0x41}, "layer blend"};
+SafetyHookMid g_blend_hook;
+
+// 0.5.152: 0xC1CB10 (void, called once, from 0xC1C0B0) compares the selected layer's action before and after new ones
+// are applied: rcx = the old one, [r15+0x10] = the new one, both read at +0x118 unchecked. Isai Gignac 12-24 13:58:53
+// (0.5.151, report 0130): Fault exe+0xC1CC0F reading 0x118 on enemy copy 0xB01F001B, which had an action on layer 1
+// only (its standing one had been left out as "riding") and then got its first on layer 0. With either missing there
+// is nothing to compare: on to 0xC1CF77, the function's own ending, as its other early outs do.
+constexpr Site kActionCompare = {0xC1CC0F, {0xF6, 0x81, 0x18, 0x01, 0x00, 0x00, 0x01, 0x75, 0x0E, 0x48, 0x8B, 0x46,
+                                            0x10, 0x80, 0x78, 0x09}, "old action compare"};
+constexpr uintptr_t kActionCompareEnd = 0xC1CF77;
+constexpr uint8_t kActionCompareEndHead[16] = {0x48, 0x8B, 0x9C, 0x24, 0xB0, 0x00, 0x00, 0x00,
+                                               0x48, 0x83, 0xC4, 0x70, 0x41, 0x5F, 0x41, 0x5E};
+SafetyHookMid g_compare_hook;
+uintptr_t g_compare_end = 0;
+std::atomic<uint64_t> g_skipped_compare{0};
+std::atomic<uint64_t> g_skipped_blend{0};
+
 // 0.5.151: "are you still waiting for your scene?" (component comps+0xB0, vtable 0x5BAA818 slot 17): the game's actor
 // pass 0xA2AAC0 asks it on its own thread, with the actor list held, until the answer is no; only then the actor comes
 // into the world (+0xCF). For an enemy a scene brought in it is byte +0x3E0, cleared by 0x9729C70 when that scene
@@ -441,6 +464,38 @@ void on_layer_block(safetyhook::Context& ctx) {
     ctx.rip = g_block_end;
 }
 
+void on_layer_blend(safetyhook::Context& ctx) {
+    bool empty = false;
+    uint32_t key = 0;
+    const uint8_t index = static_cast<uint8_t>(ctx.rdx);
+    __try {
+        const auto cc = *reinterpret_cast<const uintptr_t*>(ctx.rcx + 0x88);
+        if (!cc || index > 1 || !read_key(cc, key) || !is_copy(key)) return;
+        const auto layer = *reinterpret_cast<const uintptr_t*>(cc + 0x88 + 8 * index);
+        empty = !layer || !*reinterpret_cast<const uintptr_t*>(layer + 0x18);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+    if (!empty) return;
+    const uint64_t n = g_skipped_blend.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 5) log::info("HorseDiag: copy 0x{:08X} plays nothing on layer {}: its blend is skipped (#{})", key, index, n);
+    ctx.rip = reinterpret_cast<uintptr_t>(g_ret);
+}
+
+// At kActionCompare. Only a missing action is caught, which could do nothing but crash.
+void on_action_compare(safetyhook::Context& ctx) {
+    bool missing = !ctx.rcx;
+    __try {
+        missing = missing || !*reinterpret_cast<const uintptr_t*>(ctx.r15 + 0x10);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+    if (!missing) return;
+    const uint64_t n = g_skipped_compare.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 5) log::info("HorseDiag: an action changes from or to none: the compare is skipped (#{})", n);
+    ctx.rip = g_compare_end;
+}
+
 // At kSelLayerRead: rbx = X, [X] = the CC. Our copy whose selected layer has no current action skips the rest.
 void on_sel_layer_read(safetyhook::Context& ctx) {
     bool empty = false;
@@ -584,15 +639,19 @@ bool horse_diag_install(bool contain) {
                                                     g_applied_end, g_applied_hook, on_applied);
     const bool bit = g_contain && hook_with_end(kActionBit, kActionBitEnd, kActionBitEndHead, sizeof kActionBitEndHead,
                                                 g_bit_end, g_bit_hook, on_action_bit);
+    const bool blend = g_contain && hook(kLayerBlend, g_blend_hook, on_layer_blend);
+    const bool compare = g_contain && hook_with_end(kActionCompare, kActionCompareEnd, kActionCompareEndHead,
+                                                    sizeof kActionCompareEndHead, g_compare_end, g_compare_hook,
+                                                    on_action_compare);
     const bool scene = g_contain && hook(kSceneWait, g_scene_hook, on_scene_wait);
     // Diagnostic only (0.5.132): each one alone may fail without effect on the rest.
     const bool ack_diag = hook(kAckKey, g_ack_key_hook, on_ack_key) && hook(kAckActor, g_ack_actor_hook, on_ack_actor) &&
                           hook(kLoadVerdict, g_load_verdict_hook, on_load_verdict) &&
                           hook(kLoadCheck, g_load_check_hook, on_load_check);
     log::info("HorseDiag: installed (containment {}, layer 0 block guard {}, selected layer guard {}, flag read guard {}, "
-              "after-apply guard {}, new action guard {}, scene wait {}, action diag {})",
+              "after-apply guard {}, new action guard {}, layer blend guard {}, action compare guard {}, scene wait {}, action diag {})",
               g_contain ? "on" : "off", block ? "on" : "off", sel ? "on" : "off", flag ? "on" : "off",
-              applied ? "on" : "off", bit ? "on" : "off", scene ? "on" : "off", ack_diag ? "on" : "off");
+              applied ? "on" : "off", bit ? "on" : "off", blend ? "on" : "off", compare ? "on" : "off", scene ? "on" : "off", ack_diag ? "on" : "off");
     return true;
 }
 

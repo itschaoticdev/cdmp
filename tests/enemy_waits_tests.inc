@@ -46,6 +46,11 @@ void test_enemy_waits() {
         CHECK(!el::find_waits({}).scene_at);
         CHECK(!el::find_waits(std::vector<uint8_t>(80, 0)).tie_at);
     }
+    {   // 0.5.152: standing still (wait_default) is not riding, on any layer; the vehicle's lower action is.
+        CHECK(!el::enemy_action_rides(0, 0x26107D3Cu, 0) && !el::enemy_action_rides(0x26107D3Cu, 0x0182884Eu, 0));
+        CHECK(!el::enemy_action_rides(0, 0x40094A9Cu, 0x26107D3Cu));  // a bandit loaded sitting (18:46:34.738)
+        CHECK(el::enemy_action_rides(0, 0x26107D3Cu, 0x25DC7FB9u));
+    }
     {   // Real loads, when given (CDMP_LOADS_DIR, not in the repository): the record is in every one.
         char dir[260] = {};
         if (GetEnvironmentVariableA("CDMP_LOADS_DIR", dir, sizeof dir)) {

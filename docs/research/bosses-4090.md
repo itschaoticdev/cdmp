@@ -66,6 +66,15 @@ The load of the Reed Devil minions was not saved, so for them it is the likely c
 **Look for** `no longer waits for its scene` or `was waiting for its scene: it comes in now`, then `has its action` for
 the same copy. If one still never comes: `login steps` (now with the scene and the tie) and `load dump (never came)`.
 
+**Idle enemies never loaded (0.5.57 to 0.5.151).** `0x26107D3C` was on the list of riding actions. It is `wait_default`,
+standing still, so a copy whose last action was that (or came from it) "rides" and waited for good, while the guest's
+own enemy was hidden: empty camps. 12-24, 0.5.150: 16 copies sent, 0 loaded. The host's log said `sent as wait_default`
+for two that the guest then took for riders. 0.5.152: for enemies only `0x25DC7FB9` counts, and the host leaves out
+actions that hang on a mount. The crash behind the old rule (3850 exe+0xBDC6F4) read an empty layer, not a mount: same
+code at `0xBFC914` on 4090, now guarded in `0xBFCB00` (`its blend is skipped`). The player's own list is unchanged.
+It also crashed the guest (report 0130, 0.5.151, exe+0xC1CC0F): with its standing action left out, a bandit's copy had
+an action on the lower layer only. Guarded too (`the compare is skipped`).
+
 ## Known limits
 
 - The two bosses move on their own: the partner may seem to strike at the air.

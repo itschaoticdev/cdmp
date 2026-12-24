@@ -137,6 +137,16 @@ uint64_t spawn_identity(std::span<const uint8_t> load);
 // missing mount (exe+0xBDC6F4), so before they were refused for good (64 refused on 12-12, 4 players).
 // `rides[i]`: action i of the copy's kept list (oldest first) rides. Wait = its newest one rides: it waits,
 // with no action, for its next one on foot. Load = load it; `keep` says which (older riding ones go).
+//
+// 0.5.152: what "rides" means for an ENEMY's action. Until then 0x26107D3C counted too (0.5.57, a guess after one
+// crash), but that is wait_default, plain standing still, on either layer and as the action before: every enemy that
+// stood idle was taken for a rider and never loaded, while the guest's own was hidden (12-24: 16 sent, 0 loaded).
+// The crash itself read an empty action layer (exe+0xBDC6F4 on 3850), guarded in horse_diag.cpp now. A real rider's
+// action hangs on its mount: the sender knows it (action_on_mount in enemy_relay.cpp) and sends none of those.
+inline constexpr uint32_t kRideLower = 0x25DC7FB9;  // lower layer, mounted on a vehicle
+inline bool enemy_action_rides(uint32_t prev, uint32_t next, uint32_t lower) {
+    return prev == kRideLower || next == kRideLower || lower == kRideLower;
+}
 enum class RideFilter { Load, Wait };
 inline RideFilter ride_filter(const std::vector<bool>& rides, std::vector<bool>& keep) {
     keep.assign(rides.size(), true);

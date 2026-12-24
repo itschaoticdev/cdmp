@@ -652,6 +652,16 @@ constexpr uint32_t kScheduleOnlyActions[] = {
 bool is_schedule_only(uint32_t action) {
     return std::binary_search(std::begin(kScheduleOnlyActions), std::end(kScheduleOnlyActions), action);
 }
+// A StartActionReq (at least kActionLowerNew + 4 bytes): a riding one, by its actions alone (enemy_load.h).
+bool action_rides(const uint8_t* a) {
+    return enemy_load::enemy_action_rides(u32_at(a + 0x04), u32_at(a + 0x08), u32_at(a + off::kActionLowerNew));
+}
+// Caller holds g_mutex. On the sender, before its keys are mapped: the action hangs on a mount (type 5).
+bool action_on_mount_locked(const Bytes& a) {
+    if (a.size() < off::kActionParent + 4) return false;
+    const auto parent = g_known.find(u32_at(a.data() + off::kActionParent));
+    return parent != g_known.end() && parent->second == 5;
+}
 constexpr uint32_t kActionStandUp = 0x5BD8B2C2;  // leaving a schedule pose (common chart)
 
 // Caller holds g_mutex. On a copy's main-layer StartActionReq (+4 the action
@@ -749,6 +759,10 @@ bool send_enemy(uint32_t key, const char* why, uint32_t epoch = 0) {
         Bytes kept;
         for (size_t at = 0; at + kStartActionReqSize <= action.size(); at += kStartActionReqSize) {
             Bytes one(action.begin() + at, action.begin() + at + kStartActionReqSize);
+            if (action_on_mount_locked(one)) {  // it rode then: neither this one nor those before it
+                kept.clear();
+                continue;
+            }
             calm_pose_locked(one, key);
             if (map_message_locked(kOpStartActionReq, one, copy)) kept.insert(kept.end(), one.begin(), one.end());
         }
@@ -1406,8 +1420,9 @@ void enemy_observe_c2s(const uint8_t* packet, size_t size) {
         ev.insert(ev.end(), packet + 5, packet + size);
         Bytes body(ev.begin() + 2, ev.end());
         translate(body, key, sent->second);
+        const bool mounted = action && action_on_mount_locked(body);
         if (action) calm_pose_locked(body, key);
-        if (map_message_locked(op, body, sent->second)) {
+        if (!mounted && map_message_locked(op, body, sent->second)) {
             std::copy(body.begin(), body.end(), ev.begin() + 2);
             if (g_out_events.size() < 512) g_out_events.push_back({proto::EventKind::EnemyAct, std::move(ev)});
         }
@@ -1942,13 +1957,12 @@ bool check_spawn(uint32_t copy, const Bytes& spawn, Bytes& load, Bytes& action, 
         why = std::format("{} bytes of actions", action.size());
         return false;
     }
-    // 12-09: a riding action needs the mount, which a copy never has (the game reads it: exe+0xBDC6F4).
+    // A riding action needs the mount, which a copy never has.
     // 0.5.96: newest one riding -> it waits for one on foot; older riding ones are left out.
     std::vector<bool> rides, keep;
     for (size_t at = 0; at < action.size(); at += kStartActionReqSize) {
         const uint8_t* a = action.data() + at;
-        rides.push_back(puppet_is_ride_action(u32_at(a + 0x04)) || puppet_is_ride_action(u32_at(a + 0x08)) ||
-                        puppet_is_ride_action(u32_at(a + off::kActionLowerNew)));
+        rides.push_back(action_rides(a));
     }
     if (enemy_load::ride_filter(rides, keep) == enemy_load::RideFilter::Wait) {
         why = "it is riding (its actions need the mount)";
@@ -2176,9 +2190,7 @@ void enemy_on_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t de
             // A waiting copy that came with no action: this one goes behind its
             // load, as if sent with it (check_spawn vets it); then it may load.
             // 0.5.96: a waiting rider's riding actions don't load it (it waits for one on foot).
-            if (req.size() >= off::kActionLowerNew + 4 &&
-                (puppet_is_ride_action(u32_at(req.data() + 0x04)) || puppet_is_ride_action(u32_at(req.data() + 0x08)) ||
-                 puppet_is_ride_action(u32_at(req.data() + off::kActionLowerNew)))) {
+            if (req.size() >= off::kActionLowerNew + 4 && action_rides(req.data())) {
                 return;
             }
             for (WaitingCopy& w : g_waiting) {
@@ -2193,11 +2205,8 @@ void enemy_on_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t de
             return;
         }
         if (!g_copies.count(u32_at(req.data())) || !untranslate(req)) return;
-        // 12-09 (LA Luka + Alice): a mounted NPC's riding action (lower 0x26107D3C) on its copy, which has no
-        // horse here: the game read the missing mount (exe+0xBDC6F4 reading 0x4). Its copy keeps its last action.
-        if (op == kOpStartActionReq && req.size() >= off::kActionLowerNew + 4 &&
-            (puppet_is_ride_action(u32_at(req.data() + 0x04)) || puppet_is_ride_action(u32_at(req.data() + 0x08)) ||
-             puppet_is_ride_action(u32_at(req.data() + off::kActionLowerNew)))) {
+        // A mounted NPC's riding action on its copy, which has no mount here: its copy keeps its last action.
+        if (op == kOpStartActionReq && req.size() >= off::kActionLowerNew + 4 && action_rides(req.data())) {
             if (log_turn(g_ride_dropped_logged))
                 log::info("Enemy relay: riding action of copy 0x{:08X} left out (no mount copy here)", u32_at(req.data()));
             return;
