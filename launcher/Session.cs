@@ -33,6 +33,28 @@ internal static class RoomCode
         return sb.Length == 16 ? sb.ToString() : null;
     }
 
+    /// <summary>The code inside a longer text (a pasted invite), else null.</summary>
+    public static string? Find(string? text) =>
+        System.Text.RegularExpressions.Regex.Matches(text ?? "", @"(?<![0-9A-Za-z-])[0-9A-Za-z]{4}(?:-[0-9A-Za-z]{4}){3}(?![0-9A-Za-z-])")
+            .Select(m => Normalize(m.Value)).FirstOrDefault(c => c != null);
+
+    /// <summary>What "Copy invite" puts on the clipboard: everything a friend without CDMP needs, ready to paste.</summary>
+    public static string Invite(string code, string site, Settings s)
+    {
+        var lines = new List<string>
+        {
+            L.T("Play Crimson Desert co-op with me!"),
+            L.F("1. Get the CDMP launcher: {0}", site),
+            L.F("2. Pick \"Join a friend\" and paste this code: {0}", Format(code)),
+        };
+        var ticks = new List<string>();
+        if (s.ShareQuests) ticks.Add(L.T("Share quests and boss fights with my friend (beta)"));
+        if (s.SteamRoute) ticks.Add(L.T("Use Steam's network when it is faster (beta)"));
+        if (ticks.Count > 0) lines.Add(L.F("3. Tick: {0}", string.Join(" + ", ticks.Select(t => $"\"{t}\""))));
+        lines.Add(L.F("{0}. Press Start. We need the same game version.", ticks.Count > 0 ? 4 : 3));
+        return string.Join(Environment.NewLine, lines);
+    }
+
     public static string Format(string code) =>
         string.Join("-", Enumerable.Range(0, code.Length / 4).Select(i => code.Substring(i * 4, 4)));
 }
@@ -132,7 +154,7 @@ internal static class Ini
 
     private static bool LauncherOwned(string section, string key) => (section.ToLowerInvariant(), key.ToLowerInvariant()) switch
     {
-        ("general", "player_name") or ("net", "transport") or ("net", "role") or ("relay", "server") or ("relay", "room")
+        ("general", "player_name") or ("net", "transport") or ("net", "role") or ("net", "steam_route") or ("relay", "server") or ("relay", "room")
             or ("relay", "public") or ("relay", "public_name") or ("report", "live_log") or ("update", "auto") => true,
         _ => false,
     };
@@ -201,6 +223,8 @@ internal sealed class Settings
     public bool ShareQuests { get; set; }
     /// <summary>Launcher 0.7.5: [relay] players=3 (mod 0.5.147+). Off by default: test.</summary>
     public bool ThreePlayers { get; set; }
+    /// <summary>Launcher 0.7.6: [net] steam_route (mod 0.5.153+). Off by default: both see each other's Steam account.</summary>
+    public bool SteamRoute { get; set; }
 
     private static string PathOf() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CDMP", "launcher.json");

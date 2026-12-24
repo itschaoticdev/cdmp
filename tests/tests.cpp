@@ -63,6 +63,7 @@
 #include "common/refuse_list.h"
 #include "common/reliable.h"
 #include "common/relay.h"
+#include "common/dual_path.h"
 #include "common/relay_transport.h"
 #include "common/friend2_rules.h"
 #include "common/party.h"
@@ -1517,6 +1518,7 @@ void test_enemy_zone_machine() {
 #include "capture_tests.inc"
 #include "mod_list_tests.inc"
 #include "quest_share_tests.inc"
+#include "dual_path_tests.inc"
 #include "boss_share_tests.inc"
 #include "frame_event_tests.inc"
 #include "plugin_tests.inc"
@@ -1630,6 +1632,9 @@ int main(int argc, char** argv) {
     test_boss_share_bank();
     test_boss_share_catch_up();
     test_boss_share_echo();
+    test_dual_path_picks_the_faster();
+    test_dual_path_falls_back();
+    test_dual_path_only_the_room_introduces();
     test_quest_share_wire();
     test_quest_share_inbox();
     test_quest_share_outbox();

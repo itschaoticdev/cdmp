@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CrimsonDesertMultiplayer VERSION 0.5.152 LANGUAGES CXX)
+project(CrimsonDesertMultiplayer VERSION 0.5.153 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build with MSVC for x64 (the game is 64-bit Windows only). Use scripts/build.ps1.")
@@ -62,6 +62,7 @@ add_library(cdmp_common STATIC
     src/common/room_code.cpp
     src/common/relay.cpp
     src/common/relay_transport.cpp
+    src/common/dual_path.cpp
     src/common/party.cpp
     src/common/refuse_list.cpp
     src/common/room_list.cpp

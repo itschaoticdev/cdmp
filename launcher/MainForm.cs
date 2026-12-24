@@ -3,6 +3,23 @@ using System.Diagnostics;
 
 namespace Cdmp.Launcher;
 
+/// <summary>The box for a friend's code: a whole invite pasted into it leaves just the code.</summary>
+internal sealed class CodeBox : TextBox
+{
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x0302)  // WM_PASTE: a one-line box would keep only the invite's first line
+        {
+            try
+            {
+                if (RoomCode.Find(Clipboard.GetText()) is { } code) { Text = RoomCode.Format(code); SelectionStart = Text.Length; return; }
+            }
+            catch (System.Runtime.InteropServices.ExternalException) { }  // another program holds the clipboard
+        }
+        base.WndProc(ref m);
+    }
+}
+
 public sealed class MainForm : Form
 {
     public const string SiteUrl = "https://cdmp.breakneckhosting.com";
@@ -66,9 +83,10 @@ public sealed class MainForm : Form
     private readonly RadioButton _hostMode = new() { Text = "Host a game", AutoSize = true };
     private readonly RadioButton _joinMode = new() { Text = "Join a friend", AutoSize = true };
     private readonly Label _hostCode = new() { AutoSize = true, Font = Theme.Code, ForeColor = Theme.Ink };
-    private readonly Button _copy = new() { Text = "Copy", Width = 80, Height = 28 };
+    private readonly Button _copy = new() { Text = "Copy code", Width = 100, Height = 28 };
+    private readonly Button _invite = new() { Text = "Copy invite", Width = 110, Height = 28 };
     private readonly Button _newCode = new() { Text = "New code", Width = 90, Height = 28 };
-    private readonly TextBox _joinCode = new() { Width = 300, Font = new Font("Consolas", 14f), CharacterCasing = CharacterCasing.Upper };
+    private readonly CodeBox _joinCode = new() { Width = 300, Font = new Font("Consolas", 14f), CharacterCasing = CharacterCasing.Upper };
     private readonly Label _hint = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(490, 0) };
     private readonly Button _play = new() { Text = "Start Crimson Desert", Tag = "primary", Height = 40, Dock = DockStyle.Fill };
     private readonly Button _sendLogs = new() { Text = "Send logs", Width = 110, Height = 28 };
@@ -79,6 +97,12 @@ public sealed class MainForm : Form
     // Shared campaign progress ([coop] shared_quests): on the main window because both players must tick it.
     private readonly CheckBox _shareQuests = new() { AutoSize = true, Margin = new Padding(3, 14, 3, 0) };
     private readonly Label _shareQuestsNote = new()
+    {
+        AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(450, 0), Margin = new Padding(22, 0, 3, 0),
+    };
+    // The other road to the friend ([net] steam_route): next to the quests box because both players must tick it too.
+    private readonly CheckBox _steamRoute = new() { AutoSize = true, Margin = new Padding(3, 8, 3, 0) };
+    private readonly Label _steamRouteNote = new()
     {
         AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(450, 0), Margin = new Padding(22, 0, 3, 0),
     };
@@ -98,6 +122,7 @@ public sealed class MainForm : Form
     private readonly Label _ping = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, Text = "Relay ping: measuring..." };
     private readonly Label _status = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(470, 0) };
     private readonly FlowLayoutPanel _hostPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 2) };
+    private readonly FlowLayoutPanel _hostButtons = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 4) };
     private readonly FlowLayoutPanel _joinPanel = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 2) };
     // Public rooms: a host may list its room; a guest picks one from the "Servers" list.
     private readonly CheckBox _public = new() { Text = "List my game publicly (anyone can join)", AutoSize = true };
@@ -150,11 +175,13 @@ public sealed class MainForm : Form
         root.Controls.Add(_secPlay);
         root.Controls.Add(Row(_hostMode, _joinMode));
 
-        _hostPanel.Controls.AddRange([_hostCode, _copy, _newCode]);
+        _hostPanel.Controls.AddRange([_hostCode]);
+        _hostButtons.Controls.AddRange([_invite, _copy, _newCode]);
         _hostCode.Margin = new Padding(3, 0, 6, 0);
-        _copy.Margin = _newCode.Margin = new Padding(6, 4, 0, 0);
+        _invite.Margin = _copy.Margin = _newCode.Margin = new Padding(3, 0, 6, 0);
         _joinPanel.Controls.Add(_joinCode);
         root.Controls.Add(_hostPanel);
+        root.Controls.Add(_hostButtons);
         _publicPanel.Controls.AddRange([_public, _publicName]);
         _public.Margin = new Padding(3, 6, 8, 0);
         root.Controls.Add(_publicPanel);
@@ -174,6 +201,8 @@ public sealed class MainForm : Form
 
         root.Controls.Add(_shareQuests);
         root.Controls.Add(_shareQuestsNote);
+        root.Controls.Add(_steamRoute);
+        root.Controls.Add(_steamRouteNote);
 
         var playHolder = new Panel { Height = 40, Dock = DockStyle.Top, Margin = new Padding(3, 16, 3, 6) };
         playHolder.Controls.Add(_play);
@@ -226,6 +255,7 @@ public sealed class MainForm : Form
         _hostMode.Checked = _s.Host;
         _liveLog.Checked = _s.LiveLog;
         _shareQuests.Checked = _s.ShareQuests;
+        _steamRoute.Checked = _s.SteamRoute;
         _public.Checked = _s.PublicRoom;
         _publicName.Text = _s.PublicName;
         _autoUpdate.Checked = _s.AutoUpdate;
@@ -244,7 +274,7 @@ public sealed class MainForm : Form
             f.ShowDialog(this);
         };
         // Buttons grow with their text (Spanish and Korean labels are longer); never narrower than designed.
-        foreach (var b in new[] { _browse, _install, _vanilla, _copy, _newCode, _sendLogs, _diagnose, _backups, _discord, _refreshServers, _joinServer, _coopSettings, _mods })
+        foreach (var b in new[] { _browse, _install, _vanilla, _invite, _copy, _newCode, _sendLogs, _diagnose, _backups, _discord, _refreshServers, _joinServer, _coopSettings, _mods })
         {
             b.MinimumSize = b.Size;
             b.AutoSize = true;
@@ -252,10 +282,12 @@ public sealed class MainForm : Form
         }
         _hostMode.CheckedChanged += (_, _) => ShowMode();
         _copy.Click += (_, _) => { Clipboard.SetText(RoomCode.Format(_s.HostCode!)); Status("Code copied. Send it to your friend."); };
+        _invite.Click += (_, _) => { Clipboard.SetText(RoomCode.Invite(_s.HostCode!, SiteUrl, _s)); Status(L.T("Invite copied. Paste it to your friend, then press Start.")); };
         _newCode.Click += (_, _) => { _s.HostCode = RoomCode.New(); ShowMode(); _s.Save(); };
         _joinCode.TextChanged += (_, _) => ShowMode();
         _play.Click += (_, _) => Play();
         _shareQuests.CheckedChanged += (_, _) => { _s.ShareQuests = _shareQuests.Checked; _s.Save(); };
+        _steamRoute.CheckedChanged += (_, _) => { _s.SteamRoute = _steamRoute.Checked; _s.Save(); };
         _public.CheckedChanged += (_, _) => { _s.PublicRoom = _public.Checked; _s.Save(); ShowMode(); };
         _refreshServers.Click += async (_, _) => await RefreshServersAsync();
         _joinServer.Click += (_, _) => JoinSelectedServer();
@@ -342,7 +374,7 @@ public sealed class MainForm : Form
     {
         bool host = _hostMode.Checked;
         _s.Host = host;
-        _hostPanel.Visible = host;
+        _hostPanel.Visible = _hostButtons.Visible = host;
         _publicPanel.Visible = host;
         _publicName.Enabled = _public.Checked;
         _joinPanel.Visible = !host;
@@ -352,12 +384,12 @@ public sealed class MainForm : Form
         {
             _hint.Text = _public.Checked
                 ? "Your game will be in the public list while you host: anyone can join with this code. A ban list ([net] ban_list in cdmp.ini) keeps people out."
-                : L.T("Send this code to your friend, then press Start. Anyone with the code can join, so only share it with them.");
+                : L.T("Press Copy invite and paste it to your friend, then press Start. Anyone with the code can join, so only share it with them.");
         }
         else
         {
             var code = RoomCode.Normalize(_joinCode.Text);
-            _hint.Text = _joinCode.Text.Trim().Length == 0 ? L.T("Paste the code your friend sent you.")
+            _hint.Text = _joinCode.Text.Trim().Length == 0 ? L.T("Paste the code or the whole invite your friend sent you.")
                        : code == null ? L.T("That doesn't look like a code yet (16 letters and numbers).")
                        : L.T("Code OK. Your friend has to start their game first.");
         }
@@ -436,7 +468,8 @@ public sealed class MainForm : Form
         _browse.Text = L.T("Change...");
         _hostMode.Text = L.T("Host a game");
         _joinMode.Text = L.T("Join a friend");
-        _copy.Text = L.T("Copy");
+        _copy.Text = L.T("Copy code");
+        _invite.Text = L.T("Copy invite");
         _newCode.Text = L.T("New code");
         _play.Text = L.T("Start Crimson Desert");
         _sendLogs.Text = L.T("Send logs");
@@ -448,6 +481,8 @@ public sealed class MainForm : Form
         _joinServer.Text = L.T("Join selected");
         _shareQuests.Text = L.T("Share quests and boss fights with my friend (beta)");
         _shareQuestsNote.Text = L.T("Finish a quest step you are both on and it finishes for both. Fight the same boss and damage from both of you counts. You both need to tick this. Your save is backed up first.");
+        _steamRoute.Text = L.T("Use Steam's network when it is faster (beta)");
+        _steamRouteNote.Text = L.T("Can lower your ping, most of all outside North America. You both need to tick this, and you can see each other's Steam account. For 2 players.");
         _liveLog.Text = L.T("Share my log live with the CDMP developer while playing");
         _liveLogNote.Text = L.T("Helps fix bugs. Includes your player name; room codes are removed. After a crash, the last log is sent once too.");
         _autoUpdate.Text = L.T("Update automatically (launcher and mod)");

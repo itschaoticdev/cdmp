@@ -1421,6 +1421,7 @@ void CoopLink::update_quests(bool linked, uint32_t now_ms) {
     if (quest_link_take_answer(a)) {
         const bool settled = quests_in_.answer(a.key, a.outcome, now_ms);
         if (a.faulted) {
+            quest_faulted_ = true;
             render::hud_notice(render::NoticeSlot::Chat, "Shared quests hit an error and are off now. Your save backup "
                                "is in save_cdmp_backups", true, 20000, true);
         } else if (a.outcome == quest_share::Outcome::Finished) {
@@ -1433,6 +1434,12 @@ void CoopLink::update_quests(bool linked, uint32_t now_ms) {
                                                                      : "the quest server did not answer",
                       a.code);
         }
+    }
+    if (quest_ask_ && local_in_world_) {
+        quest_ask_ = false;
+        quest_asked_ = true;
+        render::hud_notice(render::NoticeSlot::Chat, partner_ + " shares quests and boss fights. To join in, tick \"Share quests "
+                           "and boss fights\" in the CDMP launcher and start the game again", false, 20000, true);
     }
     // Nothing goes in or out before this session's save backup is complete.
     if (!linked || !quest_link_shared() || !save_backup_done()) return;
@@ -1449,8 +1456,8 @@ void CoopLink::update_quests(bool linked, uint32_t now_ms) {
         } else if (now_ms - quest_wait_ms_ >= 60000) {
             quest_told_ = true;
             log::info("Shared quests: nothing from '{}' after 60 s: they do not have it on", partner_);
-            render::hud_notice(render::NoticeSlot::Chat, partner_ + " has not turned on quest sharing, so quest steps are "
-                               "not shared", true, 12000, true);
+            render::hud_notice(render::NoticeSlot::Chat, partner_ + " has not turned on quest sharing. Ask them to tick "
+                               "\"Share quests and boss fights\" in the CDMP launcher", true, 15000, true);
         }
     }
     while (quest_partner_) {
@@ -1589,6 +1596,7 @@ void CoopLink::on_quest(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
         if (!quest_partner_) {
             log::info("Shared quests: '{}' shares quest steps; {}", partner_,
                       quest_link_shared() ? "so do we" : "we do not ([coop] shared_quests)");
+            if (!quest_link_shared() && !quest_asked_ && !quest_faulted_) quest_ask_ = true;
         }
         if (!quest_partner_ && quest_told_) quest_told_ = false;  // later than we waited: now it is on after all
         quest_partner_ = true;

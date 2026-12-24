@@ -14,7 +14,8 @@ page disagree, the code is wrong or this page is out of date. Please tell us.
   The game traffic is encrypted with a key made from the room code; the relay does not have the
   room code.
 - **Steam transport (optional):** traffic goes through Steam networking to the other player,
-  who then knows your Steam ID.
+  who then knows your Steam ID. The launcher's "Use Steam's network when it is faster" (off by default)
+  uses it beside the relay, only when both players ticked it.
 - **The other player** sees your player name (`player_name` in `cdmp.ini`) and your character. Since 0.5.114 your game also tells theirs which other mods it runs (file names of the other `.asi` mods and of mod DLLs next to the game exe, with their sizes and a hash of each file), so the two lists can be compared; this goes only to the other player, not to us. Plugins (other mods using the CDMP plugin API) can send their own data to the other player's copy of the same plugin.
 
 ## 2. Public room list (off by default)

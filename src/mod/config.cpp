@@ -206,6 +206,7 @@ Config load_config(const std::wstring& ini_path) {
     c.net_role_host = read_string(ini_path, L"net", L"role", "guest") == L"host";
     c.net_debug_no_timeout = read_uint(ini_path, L"net", L"debug_no_timeout", 0) != 0;
     c.steam_peer_id = _wcstoui64(read_string(ini_path, L"steam", L"peer_steamid", "").c_str(), nullptr, 10);
+    c.steam_route = read_uint(ini_path, L"net", L"steam_route", 0) != 0;
     c.steam_channel = static_cast<int>(read_uint(ini_path, L"steam", L"channel", 67));
     c.overlay_enabled = read_uint(ini_path, L"overlay", L"enabled", 1) != 0;
     c.overlay_self_marker = read_uint(ini_path, L"overlay", L"self_marker", 1) != 0;

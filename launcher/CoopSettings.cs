@@ -138,6 +138,7 @@ internal sealed class CoopSettingsForm : Form
         ini = Ini.Set(ini, "coop", "enemy_hp_scale", s.EnemyHpScale);
         ini = Ini.Set(ini, "coop", "shared_quests", s.ShareQuests ? "1" : "0");
         ini = Ini.Set(ini, "relay", "players", s.ThreePlayers ? "3" : "2");
+        ini = Ini.Set(ini, "net", "steam_route", s.SteamRoute && !s.ThreePlayers ? "1" : "0");
         return ini;
     }
 

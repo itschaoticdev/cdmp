@@ -49,6 +49,9 @@ struct Config {
     // playing); host = accept only this friend (0 = any friend playing).
     uint64_t steam_peer_id = 0;
     int steam_channel = 67;
+    // [net] steam_route=1 (with transport=relay): also time Steam's network to the same player and use whichever
+    // is faster (common/dual_path.h). Both players need it; off by default (they see each other's Steam account).
+    bool steam_route = false;
 
     bool overlay_enabled = true;  // kill switch for the DX12 hook
     bool overlay_self_marker = true;  // dev aid while validating the projection

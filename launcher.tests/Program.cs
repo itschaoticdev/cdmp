@@ -439,6 +439,23 @@ Check(new Settings().AutoUpdate, "auto-update defaults on");
     var merged = Ini.Merge(built, null, "[coop]" + Environment.NewLine + "enemy_hp_scale=1" + Environment.NewLine + "");
     Check(Ini.Get(merged, "coop", "enemy_hp_scale") == "1", "co-op settings: cdmp.user.ini still overrides");
     // Room of three (0.7.5): off until ticked.
+    Check(!new Settings().SteamRoute && Ini.Get(built, "net", "steam_route") == "0", "steam route: off by default");
+    Check(Ini.Get(CoopSettingsForm.Apply(built, new Settings { SteamRoute = true }), "net", "steam_route") == "1", "steam route: written when ticked");
+    Check(Ini.Get(CoopSettingsForm.Apply(built, new Settings { SteamRoute = true, ThreePlayers = true }), "net", "steam_route") == "0", "steam route: not with three players");
+    {
+        const string c = "01ABCDEFGHJKMNPQ";
+        var plain = RoomCode.Invite(c, MainForm.SiteUrl, new Settings());
+        var ticked = RoomCode.Invite(c, MainForm.SiteUrl, new Settings { ShareQuests = true, SteamRoute = true });
+        Check(plain.Contains(MainForm.SiteUrl) && plain.Contains(RoomCode.Format(c)) && !plain.Contains("Tick") && plain.Contains("3. Press Start"), "invite: site and code");
+        Check(ticked.Contains("3. Tick: \"Share quests") && ticked.Contains("Steam's network") && ticked.Contains("4. Press Start"), "invite: says what to tick");
+        foreach (var lang in new[] { "en", "es", "ko" })
+        {
+            L.Use(lang);
+            Check(RoomCode.Find(RoomCode.Invite(c, MainForm.SiteUrl, new Settings { ShareQuests = true })) == c, $"invite: the code is found in the pasted text ({lang})");
+        }
+        L.Use("en");
+        Check(RoomCode.Find(null) == null && RoomCode.Find("no code in here-at-all") == null && RoomCode.Find("01AB-CDEF-GHJK-MNPQ-RSTV") == null, "invite: no code, none found");
+    }
     Check(!new Settings().ThreePlayers && Ini.Get(built, "relay", "players") == "2", "three players: off by default");
     st.ThreePlayers = true;
     Check(Ini.Get(CoopSettingsForm.Apply(built, st), "relay", "players") == "3", "three players: written when ticked");

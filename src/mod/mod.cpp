@@ -15,6 +15,7 @@
 #include <random>
 #include "common/friend2_rules.h"
 #include "common/party.h"
+#include "common/dual_path.h"
 #include "common/relay_transport.h"
 #include "common/room_code.h"
 #include "common/single_game.h"
@@ -440,6 +441,45 @@ private:
     std::string status_;
 };
 
+// Which road the game takes to the other player, and what to do about a long one. Each is said once per game.
+constexpr double kHighPingMs = 200.0;
+constexpr uint32_t kHighPingForMs = 30000;
+constexpr const char* kSteamTick = "\"Use Steam's network when it is faster\" in the CDMP launcher";
+
+void route_notices(const ClientSession& session, net::DualPath* dual, bool connected, bool just_connected, uint32_t now) {
+    static bool told_route = false, told_ping = false;
+    static uint32_t since = 0, high_since = 0;
+    if (just_connected) since = now | 1u;
+    if (dual) {
+        if (const auto c = dual->take_change()) {
+            log::info("Network: now over {} (Steam {} ms, relay {} ms){}", c->steam ? "Steam" : "the relay", c->steam_ms,
+                      c->relay_ms, c->lost ? ": Steam went quiet" : "");
+            if (c->steam && !told_route) {
+                told_route = true;
+                render::hud_notice(render::NoticeSlot::Chat,
+                                   c->relay_ms > 0 ? std::format("Playing over Steam: ping {} ms (it was {} ms)", c->steam_ms, c->relay_ms)
+                                                   : std::format("Playing over Steam: ping {} ms", c->steam_ms),
+                                   false, 8000, true);
+            }
+        }
+    }
+    const double rtt = session.stats().rtt_ms;
+    if (!connected || told_ping || rtt < kHighPingMs) {
+        high_since = 0;
+        return;
+    }
+    if (!high_since) high_since = now | 1u;
+    if (now - high_since < kHighPingForMs || now - since < kHighPingForMs) return;
+    if (dual && dual->introduced()) return;  // both have it on: this is the best there is
+    told_ping = true;
+    log::info("Network: high ping ({:.0f} ms) for {} s; {}", rtt, kHighPingForMs / 1000,
+              dual ? "the other player has not turned the Steam route on" : "the Steam route is off here");
+    render::hud_notice(render::NoticeSlot::Chat,
+                       dual ? std::format("High ping ({:.0f} ms). Ask {} to tick {} too", rtt, session.peer_name(), kSteamTick)
+                            : std::format("High ping ({:.0f} ms). It may help if you both tick {}", rtt, kSteamTick),
+                       true, 15000, true);
+}
+
 void run_network(const Config& cfg, LocalSource& local) {
     if (!net::startup()) {
         log::error("Winsock startup failed");
@@ -451,6 +491,7 @@ void run_network(const Config& cfg, LocalSource& local) {
     std::unique_ptr<net::Transport> transport;
     net::SteamTransport* steam = nullptr;
     net::RelayTransport* relay = nullptr;
+    net::DualPath* dual = nullptr;  // the relay and Steam side by side ([net] steam_route)
     std::optional<net::PeerAddr> peer;
     if (cfg.net_transport_steam) {
         if (!local.in_game()) {
@@ -503,7 +544,21 @@ void run_network(const Config& cfg, LocalSource& local) {
             return;
         }
         relay = rt.get();
-        transport = std::move(rt);
+        if (cfg.steam_route && !cfg.relay_three && local.in_game()) {
+            auto st = std::make_unique<net::SteamTransport>(cfg.steam_channel, false, 0, /*quiet=*/true);
+            auto* link = st.get();
+            auto dp = std::make_unique<net::DualPath>(
+                std::move(rt),
+                net::DualPath::Steam{std::move(st), [link] { return link->own_id(); },
+                                     [link](uint64_t id) { link->set_peer(id); }},
+                [] { return now_ms(); });
+            dual = dp.get();
+            transport = std::move(dp);
+            log::info("Network: Steam route on: used when it is faster than the relay and the other player has it on too");
+        } else {
+            if (cfg.steam_route) log::info("Network: Steam route off: it is for two players only");
+            transport = std::move(rt);
+        }
         if (host && cfg.relay_public) {
             room_announce::Settings ra;
             ra.code = code;
@@ -758,6 +813,7 @@ void run_network(const Config& cfg, LocalSource& local) {
                     }
                     peer.reset();
                     if (steam) steam->set_peer(0);
+                    if (dual) dual->forget_peer();
                 }
             } else if (host && peer && now_ms() - last_busy_reply >= 1000) {
                 // Someone else says Hello while we have our player: tell them, so
@@ -887,11 +943,13 @@ void run_network(const Config& cfg, LocalSource& local) {
             log::info("Network: {} left; waiting for a player", peer->str());
             peer.reset();
             if (steam) steam->set_peer(0);
+            if (dual) dual->forget_peer();
         } else if (host && !was_connected && !connected && peer && now - peer_since > 5000) {
             log::info("Network: {} did not complete the handshake; waiting for a player", peer->str());
             peer.reset();
             if (steam) steam->set_peer(0);
         }
+        if (relay && !room) route_notices(session, dual, connected, connected && !was_connected, now);
         was_connected = connected;
         if (coop || second) {
             std::optional<proto::Vec3> pos;

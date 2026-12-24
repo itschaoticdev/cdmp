@@ -132,6 +132,8 @@ private:
     std::string quest_name_;      // whose steps quests_in_ / quests_out_ hold...
     uint32_t quest_lost_ms_ = 0;  // ...since when they are gone (0 = here)
     bool quest_told_ = false;     // the player was told whether sharing works with this partner
+    bool quest_ask_ = false;      // they share and we have it off: say how to join in, once per game
+    bool quest_asked_ = false, quest_faulted_ = false;
     bool mods_sent_ = false;
     bool mods_noticed_ = false;
     std::deque<uint32_t> zone_msgs_in_;  // when the other side's EnemyZone messages came lately

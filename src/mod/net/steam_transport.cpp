@@ -192,8 +192,8 @@ struct SteamTransport::Api {
     void* frn = nullptr;
 };
 
-SteamTransport::SteamTransport(int channel, bool host, uint64_t accept_from)
-    : api_(std::make_unique<Api>()), channel_(channel), host_(host), accept_from_(accept_from) {
+SteamTransport::SteamTransport(int channel, bool host, uint64_t accept_from, bool quiet)
+    : api_(std::make_unique<Api>()), channel_(channel), host_(host), accept_from_(accept_from), quiet_(quiet) {
     started_ms_ = now_ms();
     if (!resolve()) disabled_ = true;
 }
@@ -291,6 +291,10 @@ void SteamTransport::become_ready() {
                                                       : "could not be turned off");
     if (!call_void(a.init_relay, a.utl)) return fail("InitRelayNetworkAccess");
     ready_ = true;
+    if (quiet_) {
+        log::info("Steam: ready, channel {}", channel_);
+        return;
+    }
     log::info("Steam: ready as '{}' (SteamID64 {}), channel {}, {}", name ? name : "?", own_id_,
               channel_, host_ ? "host" : "guest");
     const auto playing = friends_playing();
@@ -365,7 +369,7 @@ void SteamTransport::poll(uint32_t now_ms) {
         if (state != last_session_state_) {
             static const char* kNames[] = {"none", "connecting", "finding route", "connected",
                                            "closed by peer", "problem detected locally"};
-            log::info("Steam: session with {} is {}", peer_,
+            log::info("Steam: session with {} is {}", quiet_ ? "the other player" : std::to_string(peer_),
                       state >= 0 && state <= 5 ? kNames[state] : std::to_string(state).c_str());
             last_session_state_ = state;
         }

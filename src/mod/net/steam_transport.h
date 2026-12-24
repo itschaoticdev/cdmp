@@ -28,7 +28,8 @@ class SteamTransport final : public Transport {
 public:
     // accept_from: 0 = accept any immediate friend playing the game (host),
     // otherwise only that SteamID64.
-    SteamTransport(int channel, bool host, uint64_t accept_from);
+    // quiet: used beside the relay (common/dual_path.h): no list of friends and no SteamID64 in the log.
+    SteamTransport(int channel, bool host, uint64_t accept_from, bool quiet = false);
     ~SteamTransport() override;
 
     bool send(const PeerAddr& to, std::span<const uint8_t> data) override;
@@ -54,6 +55,7 @@ private:
     int channel_;
     bool host_;
     uint64_t accept_from_;
+    bool quiet_ = false;
     bool disabled_ = false;
     bool ready_ = false;
     uint64_t own_id_ = 0;

@@ -45,7 +45,18 @@ internal static class L
         ["Turn on"] = ("Encender", "켜기"),
         ["Host a game"] = ("Crear partida", "게임 호스트"),
         ["Join a friend"] = ("Unirse a un amigo", "친구에게 참가"),
-        ["Copy"] = ("Copiar", "복사"),
+        ["Copy code"] = ("Copiar código", "코드 복사"),
+        ["Copy invite"] = ("Copiar invitación", "초대 복사"),
+        ["Invite copied. Paste it to your friend, then press Start."] = ("Invitación copiada. Pégasela a tu amigo y pulsa Iniciar.", "초대가 복사되었습니다. 친구에게 붙여넣어 보낸 뒤 시작을 누르세요."),
+        ["Play Crimson Desert co-op with me!"] = ("¡Juega a Crimson Desert en cooperativo conmigo!", "나와 함께 Crimson Desert 협동 플레이해요!"),
+        ["1. Get the CDMP launcher: {0}"] = ("1. Descarga el launcher de CDMP: {0}", "1. CDMP 런처 받기: {0}"),
+        ["2. Pick \"Join a friend\" and paste this code: {0}"] = ("2. Elige \"Unirse a un amigo\" y pega este código: {0}", "2. \"친구에게 참가\"를 고르고 이 코드를 붙여넣기: {0}"),
+        ["3. Tick: {0}"] = ("3. Marca: {0}", "3. 체크하기: {0}"),
+        ["{0}. Press Start. We need the same game version."] = ("{0}. Pulsa Iniciar. Necesitamos la misma versión del juego.", "{0}. 시작을 누르세요. 게임 버전이 같아야 합니다."),
+        ["Use Steam's network when it is faster (beta)"] = ("Usar la red de Steam cuando sea más rápida (beta)", "더 빠르면 Steam 네트워크 사용 (베타)"),
+        ["Can lower your ping, most of all outside North America. You both need to tick this, and you can see each other's Steam account. For 2 players."] =
+            ("Puede bajar el ping, sobre todo fuera de Norteamérica. Los dos tenéis que marcarlo y cada uno puede ver la cuenta de Steam del otro. Para 2 jugadores.",
+             "핑이 낮아질 수 있습니다 (특히 북미 밖에서). 두 사람 모두 체크해야 하며 서로의 Steam 계정을 볼 수 있습니다. 2인 전용."),
         ["New code"] = ("Nuevo código", "새 코드"),
         ["Start Crimson Desert"] = ("Iniciar Crimson Desert", "Crimson Desert 시작"),
         ["Send logs"] = ("Enviar registros", "로그 보내기"),
@@ -85,10 +96,10 @@ internal static class L
         ["Update automatically (launcher and mod)"] = ("Actualizar automáticamente (lanzador y mod)", "자동 업데이트 (런처와 모드)"),
         ["List my game publicly (anyone can join)"] = ("Partida pública (cualquiera puede unirse)", "공개 게임으로 표시 (누구나 참가)"),
         ["Name in the list"] = ("Nombre en la lista", "목록에 표시할 이름"),
-        ["Send this code to your friend, then press Start. Anyone with the code can join, so only share it with them."] =
-            ("Envía este código a tu amigo y pulsa Iniciar. Cualquiera con el código puede unirse: compártelo solo con él.",
-             "이 코드를 친구에게 보낸 뒤 시작을 누르세요. 코드가 있으면 누구나 참가할 수 있으니 친구에게만 알려 주세요."),
-        ["Paste the code your friend sent you."] = ("Pega el código que te envió tu amigo.", "친구가 보낸 코드를 붙여 넣으세요."),
+        ["Press Copy invite and paste it to your friend, then press Start. Anyone with the code can join, so only share it with them."] =
+            ("Pulsa Copiar invitación, pégasela a tu amigo y pulsa Iniciar. Cualquiera con el código puede unirse: compártelo solo con él.",
+             "초대 복사를 눌러 친구에게 보낸 뒤 시작을 누르세요. 코드가 있으면 누구나 참가할 수 있으니 친구에게만 알려 주세요."),
+        ["Paste the code or the whole invite your friend sent you."] = ("Pega el código que te envió tu amigo.", "친구가 보낸 코드를 붙여 넣으세요."),
         ["That doesn't look like a code yet (16 letters and numbers)."] =
             ("Eso aún no parece un código (16 letras y números).", "아직 올바른 코드가 아닙니다 (영문자와 숫자 16자)."),
         ["Code OK. Your friend has to start their game first."] =
