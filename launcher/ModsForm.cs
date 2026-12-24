@@ -86,6 +86,41 @@ internal static class ModList
         }
     }
 
+    // Same list as src/common/mod_list.h is_loader_dll: they only load mods (we install winmm.dll ourselves).
+    private static readonly string[] LoaderDlls =
+    [
+        "dinput8.dll", "version.dll", "winmm.dll", "winhttp.dll", "dsound.dll", "xinput1_3.dll", "xinput1_4.dll",
+        "xinput9_1_0.dll", "wininet.dll",
+    ];
+
+    /// <summary>Why a mod of the other player's is not running here.</summary>
+    internal enum Gap { Missing, TurnedOff, OtherVersion }
+
+    /// <summary>
+    /// The .asi mods the other player ran last time that are missing here, turned off here, or another version.
+    /// One put in place since then is left out. We never copy the files over: they belong to their authors.
+    /// </summary>
+    internal static List<(string Name, Gap Why)> ToMatch(Comparison c, IReadOnlyCollection<Entry> here)
+    {
+        var list = new List<(string, Gap)>();
+        foreach (var n in c.OnlyTheirs.Where(IsAsi))
+        {
+            var mine = here.FirstOrDefault(e => e.Name.Equals(n, StringComparison.OrdinalIgnoreCase));
+            if (mine == null) list.Add((n, Gap.Missing));
+            else if (!mine.On) list.Add((mine.Name, Gap.TurnedOff));
+        }
+        list.AddRange(c.Differ.Where(IsAsi).Select(n => (n, Gap.OtherVersion)));
+        return list;
+        static bool IsAsi(string n) => n.EndsWith(".asi", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>A web search for the mod's page on Nexus Mods only, so a copy-cat download site never shows up.</summary>
+    internal static string FindUrl(string asi)
+    {
+        var words = Regex.Replace(Path.GetFileNameWithoutExtension(asi), @"[^\p{L}\p{N}.]+", " ").Trim();
+        return "https://www.google.com/search?q=" + Uri.EscapeDataString($"site:nexusmods.com crimson desert {words}");
+    }
+
     internal sealed record Comparison(string Partner, bool Same, int TheirCount, string[] OnlyOurs, string[] OnlyTheirs, string[] Differ);
 
     private static readonly Regex Compared = new(
@@ -99,7 +134,10 @@ internal static class ModList
         foreach (Match m in Compared.Matches(logText)) last = m;
         if (last == null) return null;
         static string[] Split(Group g) =>
-            g.Success ? g.Value.Split(", ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : [];
+            g.Success
+                ? g.Value.Split(", ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Where(n => !LoaderDlls.Contains(n)).ToArray()
+                : [];
         if (last.Groups["n"].Success)
             return new Comparison(last.Groups["p"].Value, true, int.Parse(last.Groups["n"].Value), [], [], []);
         return new Comparison(last.Groups["p"].Value, false, -1, Split(last.Groups["o"]), Split(last.Groups["t"]), Split(last.Groups["d"]));
@@ -128,6 +166,7 @@ internal static class ModList
     {
         var who = string.IsNullOrWhiteSpace(c.Partner) ? L.T("the other player") : c.Partner;
         if (c.Same) return L.F("Last co-op: {0} had the same {1} other mod(s) as you.", who, c.TheirCount);
+        if (c.OnlyOurs.Length + c.OnlyTheirs.Length + c.Differ.Length == 0) return L.F("Last co-op: {0} had the same mods as you.", who);
         var parts = new List<string>();
         if (c.OnlyOurs.Length > 0) parts.Add(L.F("only you have: {0}", string.Join(", ", c.OnlyOurs)));
         if (c.OnlyTheirs.Length > 0) parts.Add(L.F("only they have: {0}", string.Join(", ", c.OnlyTheirs)));
@@ -142,6 +181,11 @@ internal sealed class ModsForm : Form
     private readonly CheckedListBox _list = new() { Width = 460, Height = 220, CheckOnClick = true, BorderStyle = BorderStyle.FixedSingle };
     private readonly Label _proxies = new() { AutoSize = true, MaximumSize = new Size(460, 0), Margin = new Padding(3, 6, 3, 3) };
     private readonly Label _compare = new() { AutoSize = true, MaximumSize = new Size(460, 0), Margin = new Padding(3, 6, 3, 3) };
+    private readonly FlowLayoutPanel _match = new()
+    {
+        AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, MaximumSize = new Size(460, 170),
+        AutoScroll = true, Margin = new Padding(0, 4, 0, 0),
+    };
     private readonly Label _status = new() { AutoSize = true, MaximumSize = new Size(460, 0), Margin = new Padding(3, 4, 3, 4) };
     private readonly Button _openFolder = new() { Width = 140, Height = 30 };
     private readonly Button _close = new() { Width = 110, Height = 30, Tag = "primary" };
@@ -177,6 +221,7 @@ internal sealed class ModsForm : Form
         root.Controls.Add(_status);
         root.Controls.Add(_proxies);
         root.Controls.Add(_compare);
+        root.Controls.Add(_match);
         var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, Margin = new Padding(0, 10, 0, 0) };
         _openFolder.Margin = new Padding(3, 3, 10, 3);
         buttons.Controls.AddRange([_openFolder, _close]);
@@ -216,6 +261,42 @@ internal sealed class ModsForm : Form
         _compare.Text = c == null
             ? L.T("After your next co-op session this shows which mods you and the other player have different.")
             : ModList.Describe(c);
+        FillMatch(c == null ? [] : ModList.ToMatch(c, mods));
+    }
+
+    /// <summary>One row per mod to get, update or turn on, with a link that looks it up on Nexus Mods.</summary>
+    private void FillMatch(List<(string Name, ModList.Gap Why)> rows)
+    {
+        while (_match.Controls.Count > 0) _match.Controls[0].Dispose();
+        _match.Visible = rows.Count > 0;
+        foreach (var (name, why) in rows)
+        {
+            if (why == ModList.Gap.TurnedOff)
+            {
+                _match.Controls.Add(new Label
+                {
+                    Text = L.F("{0}: you have it, tick it above", name),
+                    AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, Margin = new Padding(3, 2, 3, 2),
+                });
+                continue;
+            }
+            var find = L.T("find it");
+            var text = (why == ModList.Gap.Missing ? L.F("{0}: you don't have it", name) : L.F("{0}: other version", name)) + "  ";
+            var link = new LinkLabel
+            {
+                Text = text + find, AutoSize = true, ForeColor = Theme.Muted, LinkColor = Theme.Ink, ActiveLinkColor = Theme.Ink,
+                Font = Theme.Small, Margin = new Padding(3, 2, 3, 2), LinkArea = new LinkArea(text.Length, find.Length),
+            };
+            link.LinkClicked += (_, _) =>
+            {
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(ModList.FindUrl(name)) { UseShellExecute = true });
+                }
+                catch (System.ComponentModel.Win32Exception) { }
+            };
+            _match.Controls.Add(link);
+        }
     }
 
     private void OnItemCheck(object? sender, ItemCheckEventArgs e)
@@ -235,6 +316,11 @@ internal sealed class ModsForm : Form
             e.NewValue = e.CurrentValue;
             _status.Text = L.F("{0}: {1}", name, L.T(err));
             return;
+        }
+        if (ModList.LastComparisonIn(_bin) is { } c)
+        {
+            var now = ModList.Asi(_bin);
+            FillMatch(ModList.ToMatch(c, now));
         }
         _status.Text = on ? L.F("{0} is on from the next Start.", name) : L.F("{0} is off from the next Start.", name);
     }

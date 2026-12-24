@@ -1731,9 +1731,9 @@ void CoopLink::on_mods(const std::vector<uint8_t>& bytes) {
     }
     const auto d = mod_list::diff(ours, *theirs);
     log::info("Mods: compared with '{}': {}", partner_, mod_list::log_line(d, theirs->size()));
-    if (!d.empty() && !mods_noticed_) {
+    if (std::string text = mod_list::notice(d, partner_); !text.empty() && !mods_noticed_) {
         mods_noticed_ = true;
-        render::hud_notice(render::NoticeSlot::Mods, mod_list::notice(d, partner_), false);
+        render::hud_notice(render::NoticeSlot::Mods, std::move(text), false);
     }
 }
 

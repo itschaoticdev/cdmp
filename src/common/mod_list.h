@@ -148,8 +148,18 @@ inline std::string names(const std::vector<std::string>& v, size_t max_names) {
     return out;
 }
 
-// One line for the screen ("" when the two run the same mods).
-inline std::string notice(const Diff& d, const std::string& partner, size_t max_names = 3) {
+// 0.5.146: DLLs that only load .asi mods. Each player has whichever name suits (our launcher itself installs
+// winmm.dll), so they are no difference between two games. Overlay DLLs (dxgi, d3d, ReShade) still count.
+inline bool is_loader_dll(const std::string& lower) {
+    static constexpr std::string_view kLoaders[] = {"dinput8.dll",     "version.dll",     "winmm.dll",
+                                                    "winhttp.dll",     "dsound.dll",      "xinput1_3.dll",
+                                                    "xinput1_4.dll",   "xinput9_1_0.dll", "wininet.dll"};
+    return std::find(std::begin(kLoaders), std::end(kLoaders), lower) != std::end(kLoaders);
+}
+
+// One line for the screen ("" when the two run the same mods, mod loaders aside).
+inline std::string notice(Diff d, const std::string& partner, size_t max_names = 3) {
+    for (auto* v : {&d.only_ours, &d.only_theirs, &d.differ}) std::erase_if(*v, is_loader_dll);
     if (d.empty()) return {};
     const std::string who = partner.empty() ? std::string("the other player") : partner;
     std::string out = "Mods differ from " + who + ":";

@@ -755,6 +755,20 @@ Check(MainForm.SaveBackupFolder().EndsWith(@"\Pearl Abyss\CD\save_cdmp_backups")
         var d = ModList.Describe(c!);
         Check(d.Contains("Bob K") && d.Contains("only you have: Zoom.asi, dxgi.dll") && !d.Contains("only they have") && d.Contains("other version: AutoLoot.asi"), "mods: describe");
         Check(ModList.Describe(c0!).Contains("same 1 other mod"), "mods: describe same");
+        // Launcher 0.7.4: what to get to match the other player; mod loaders are no difference.
+        File.WriteAllText(Path.Combine(mb, "cdmp.log"),
+            "[i] Mods: compared with 'Bob K': only ours: [] only theirs: [dxgi.dll, new_mod 1.3.asi, offhere.asi, sincethen.asi, winmm.dll] other version: [autoloot.asi, version.dll]\n");
+        File.WriteAllText(Path.Combine(mb, "SinceThen.asi"), "x"); File.WriteAllText(Path.Combine(mb, "OffHere.asi"), "x");
+        Check(ModList.SetOn(mb, "OffHere.asi", false) == null, "mods: set up an off mod");
+        var c2 = ModList.LastComparisonIn(mb)!;
+        Check(!ModList.Describe(c2).Contains("winmm") && !ModList.Describe(c2).Contains("version.dll") && ModList.Describe(c2).Contains("dxgi.dll"), "mods: loaders are no difference");
+        var gaps = ModList.ToMatch(c2, ModList.Asi(mb));
+        Check(gaps.SequenceEqual(new[] { ("new_mod 1.3.asi", ModList.Gap.Missing), ("OffHere.asi", ModList.Gap.TurnedOff), ("autoloot.asi", ModList.Gap.OtherVersion) }), "mods: what to match");
+        Check(ModList.FindUrl("new_mod 1.3.asi") == "https://www.google.com/search?q=site%3Anexusmods.com%20crimson%20desert%20new%20mod%201.3", "mods: find link");
+        Check(ModList.FindUrl("a&b#\"c.asi").EndsWith("desert%20a%20b%20c"), "mods: find link takes no odd characters");
+        File.WriteAllText(Path.Combine(mb, "cdmp.log"), "[i] Mods: compared with 'Al': only ours: [] only theirs: [winmm.dll] other version: []\n");
+        var c3 = ModList.LastComparisonIn(mb)!;
+        Check(ModList.Describe(c3) == "Last co-op: Al had the same mods as you." && ModList.ToMatch(c3, []).Count == 0, "mods: only a loader differs");
     }
     finally { try { Directory.Delete(mb, true); } catch (IOException) { } }
 }

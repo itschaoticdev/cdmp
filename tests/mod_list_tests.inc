@@ -46,6 +46,10 @@ void test_mod_list_diff() {
     CHECK(n.find("other version: fov.asi") != std::string::npos);
     CHECK(diff(ours, ours).empty() && notice(diff(ours, ours), "x").empty());
     CHECK(log_line(diff(ours, ours), 3).find("same 3") != std::string::npos);
+    // 0.5.146: only a mod loader differs: nothing to say on screen, still in the log.
+    const Diff loader = diff({{"version.dll", 1, 1}}, {{"winmm.dll", 1, 1}, {"version.dll", 2, 2}});
+    CHECK(!loader.empty() && notice(loader, "x").empty() && log_line(loader, 2).find("winmm.dll") != std::string::npos);
+    CHECK(notice(diff({}, {{"dxgi.dll", 1, 1}, {"winmm.dll", 1, 1}}), "x").find("they have dxgi.dll (you don't)") != std::string::npos);
     // Long lists are capped on screen, complete in the log.
     std::vector<Entry> lots;
     for (int i = 0; i < 6; ++i) lots.push_back({"m" + std::to_string(i) + ".asi", 1, 1});
