@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CrimsonDesertMultiplayer VERSION 0.5.153 LANGUAGES CXX)
+project(CrimsonDesertMultiplayer VERSION 0.5.154 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build with MSVC for x64 (the game is 64-bit Windows only). Use scripts/build.ps1.")
@@ -202,6 +202,11 @@ add_executable(cdmp_quest_sim tools/quest_sim/main.cpp src/mod/log.cpp src/mod/g
 target_include_directories(cdmp_quest_sim PRIVATE src)
 target_link_libraries(cdmp_quest_sim PRIVATE cdmp_common safetyhook::safetyhook)
 target_link_options(cdmp_quest_sim PRIVATE /BASE:0x200000000 /DYNAMICBASE:NO)
+# The horse copy's actions against the real game code (needs the 4090 exe): tools/horse_sim/main.cpp. Exit 0 = OK.
+add_executable(cdmp_horse_sim tools/horse_sim/main.cpp src/mod/log.cpp src/mod/game/safe_memory.cpp)
+target_include_directories(cdmp_horse_sim PRIVATE src)
+target_link_libraries(cdmp_horse_sim PRIVATE cdmp_common safetyhook::safetyhook)
+target_link_options(cdmp_horse_sim PRIVATE /BASE:0x200000000 /DYNAMICBASE:NO)
 
 add_executable(cdmp_host tools/host/main.cpp)
 cdmp_strict(cdmp_host)

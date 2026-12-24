@@ -56,10 +56,14 @@ constexpr uint32_t kPuppetBody = 0xB010F001;
 constexpr uint32_t kPuppetHorse = 0xB010F002;
 constexpr uint32_t kPuppetHorseParty = 0xB010F003;
 // Slots of a user's child container that hold its mounts (2 = horse, 3 = other mounts).
-// Slot 0 is the player. 2976 captures had the horse in 2-3; on 3840 the
-// host's horse came in slot 1 (karna 11-29, "not a plain mount load (slot 1)").
-// The record must still be a type-5 mount of the copy user (spawn_horse).
-constexpr uint8_t kFirstMountSlot = 1, kLastMountSlot = 7;
+// 2976 captures had the horse in 2-3; on 3840 the host's horse came in slot 1
+// (karna 11-29, "not a plain mount load (slot 1)").
+// 0.5.154: a slot is only where the game had room when the actor loaded (exe+0xA23050 -> the factory 0x57B710
+// takes any slot of the user's container, and the character's own load goes the same way), so it says nothing
+// about WHO somebody plays. The character was taken for "not Kliff" and refused in every slot but 0: another
+// character (BlackBull 12-12, zezer 12-24), but also Kliff after a second load with other actors around.
+// Now both may be in any slot, only not in the same one.
+constexpr uint8_t kSlots = 100;  // the container's size (caballo-coop.md 8.4)
 
 // The character number in the player's load packets (user +0x17/+0x43, body
 // +0x1839/+0x1865). The client keeps ONE equipment-list cache keyed by it and
@@ -104,9 +108,6 @@ std::optional<std::vector<RecordHead>> record_chain(const Bytes& v) {
     if (at != v.size()) return std::nullopt;
     return out;
 }
-
-// 0.5.90: set while our "playing another character" notice is up (cleared by a load that goes in).
-std::atomic<bool> g_other_char_notice{false};
 
 bool head_is(const RecordHead& h, uint8_t type, uint32_t key, uint32_t owner, uint8_t index) {
     return h.type == type && h.key == key && h.owner == owner && h.index == index;
@@ -1906,8 +1907,9 @@ bool spawn_horse(const proto::SpawnInfo& info, uint64_t now) {
     // 3 (two-PC test, 6 Oct); the game bounds the slot itself (100 slots,
     // caballo-coop.md §8.4).
     const auto chain = record_chain(horse);
-    const bool mount_slot = chain && chain->size() == 2 && (*chain)[1].index >= kFirstMountSlot &&
-                            (*chain)[1].index <= kLastMountSlot;
+    const auto rider = record_chain(info.user);
+    const uint8_t rider_slot = rider && rider->size() == 2 ? (*rider)[1].index : 0;
+    const bool mount_slot = chain && chain->size() == 2 && (*chain)[1].index < kSlots && (*chain)[1].index != rider_slot;
     if (!chain || chain->size() != 2 || (*chain)[0].type != 0 || (*chain)[0].key != kPuppetUser || !mount_slot ||
         !head_is((*chain)[1], 5, kPuppetHorse, kPuppetUser, (*chain)[1].index) || names_our_player(horse)) {
         log::warn("Puppet: the other player's horse is not a plain mount load{}; not loaded",
@@ -2106,7 +2108,9 @@ bool make_load(const proto::SpawnInfo& info, Bytes& user, Bytes& body, float pos
         const char* why = nullptr;
         if (!u || !b || u->size() != 2 || b->size() != 1) why = "record count";
         else if ((*u)[0].type != 0 || (*u)[0].key != kPuppetUser) why = "user record head";
-        else if (!head_is((*u)[1], 1, kPuppetPlayer, kPuppetUser, 0)) why = "player record head";
+        else if ((*u)[1].index >= kSlots || !head_is((*u)[1], 1, kPuppetPlayer, kPuppetUser, (*u)[1].index)) {
+            why = "player record head";
+        }
         else if (!head_is((*b)[0], 7, kPuppetBody, 0, 0xFF)) why = "body record head";
         else if (names_our_player(user) || names_our_player(body)) why = "names our own player";
         if (why) {
@@ -2118,29 +2122,18 @@ bool make_load(const proto::SpawnInfo& info, Bytes& user, Bytes& body, float pos
                                          h.index);
                 }
             }
-            // BlackBull 12-12 21:48 (0.5.85): the partner's second load came as player 0xA0100006 with
-            // player record index 5 instead of 0 - another playable character, not Kliff. Never loaded
-            // again for the rest of the session and nobody was told why. What index 5 needs in our
-            // load is not measured, so say so instead of guessing.
-            const bool other_char = u && u->size() == 2 && (*u)[1].type == 1 && (*u)[1].key == kPuppetPlayer &&
-                                    (*u)[1].owner == kPuppetUser && (*u)[1].index != 0;
             log::warn("Puppet: the other player's character is not a plain player load (records {}/{}, {}:{}); "
-                      "not loaded{}",
-                      u ? static_cast<int>(u->size()) : -1, b ? static_cast<int>(b->size()) : -1, why, heads,
-                      other_char ? std::format(" - they play another character (sender player 0x{:08X}, "
-                                               "index {}); only Kliff can be shown so far",
-                                               info.player_key, (*u)[1].index)
-                                 : std::string());
-            if (other_char && !t_friend2 && !g_other_char_notice.exchange(true)) {
-                render::hud_notice(render::NoticeSlot::Character,
-                                   "the other player is playing another character - CDMP can only show Kliff so "
-                                   "far; their marker still shows where they are",
-                                   true);
-            }
+                      "not loaded",
+                      u ? static_cast<int>(u->size()) : -1, b ? static_cast<int>(b->size()) : -1, why, heads);
             return false;
         }
     }
-    if (!t_friend2 && g_other_char_notice.exchange(false)) render::hud_notice(render::NoticeSlot::Character, "", false);
+    // 0.5.154: said once per character, so a log shows whether one in another slot than 0 comes in.
+    if (const uint8_t slot = user.size() > 0x16 ? user[0x16] : 0; slot != 0) {
+        log::info("Puppet: the other player's character is in slot {} of theirs (player 0x{:08X}: another character, or "
+                  "loaded again); it is loaded like any other",
+                  slot, info.player_key);
+    }
     return true;
 }
 

@@ -8,6 +8,7 @@
 
 #include <safetyhook.hpp>
 
+#include "common/horse_gate.h"
 #include "mod/game/hook_head.h"
 #include "mod/game/offsets.h"
 #include "mod/game/safe_memory.h"
@@ -383,6 +384,13 @@ constexpr Site kLoadVerdict = {0xA28E5A, {0x48, 0x8D, 0x05, 0x27, 0x9E, 0x13, 0x
 constexpr Site kAckActor = {0xD12DE6, {0x48, 0x8B, 0x16, 0x48, 0x85, 0xD2, 0x74, 0x65, 0x48, 0x8B, 0x82, 0x88, 0x00,
                                        0x00, 0x00, 0x44}, "StartActionAck actor"};
 SafetyHookMid g_ack_key_hook, g_load_check_hook, g_load_verdict_hook, g_ack_actor_hook;
+// 0.5.154: where the action is taken or dropped (common/horse_gate.h).
+constexpr Site kStart = {0x9CFE20, {0x48, 0x89, 0x5C, 0x24, 0x10, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x48, 0x89, 0x4C, 0x24, 0x08, 0x55}, "start action"};
+constexpr Site kStartDone = {0x9D014B, {0x49, 0x8B, 0xC7, 0x48, 0x8B, 0x9C, 0x24, 0xB8, 0x00, 0x00, 0x00, 0x48, 0x83, 0xC4, 0x70, 0x41}, "start action result"};
+// The game's "no" of this function, set when it starts: the action is not in the lists / its cost is too high.
+constexpr uintptr_t kErrNotInList = 0x703391C, kErrCost = 0x7034A58;
+SafetyHookMid g_start_hook, g_start_done_hook;
+std::atomic<uint64_t> g_start_taken{0}, g_start_refused{0}, g_net_opened{0};
 std::atomic<uint64_t> g_ack_seen{0}, g_ack_load_refused{0}, g_ack_load_passed{0}, g_ack_actor{0}, g_ack_no_actor{0};
 thread_local uint32_t t_load_key = 0;
 
@@ -432,6 +440,14 @@ void on_load_verdict(safetyhook::Context& ctx) {
     }
 }
 
+bool open_copy_network(uintptr_t actor) {
+    __try {
+        return horse_gate::open_network(*reinterpret_cast<const uintptr_t*>(*reinterpret_cast<const uintptr_t*>(actor + 0x68) + 0x40));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 void on_ack_actor(safetyhook::Context& ctx) {
     if (ack_key(ctx) != kCopyHorse) return;
     uintptr_t actor = 0;
@@ -442,10 +458,72 @@ void on_ack_actor(safetyhook::Context& ctx) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     const uint64_t n = (actor ? g_ack_actor : g_ack_no_actor).fetch_add(1, std::memory_order_relaxed) + 1;
+    if (g_contain && actor && open_copy_network(actor)) {
+        const uint64_t m = g_net_opened.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (m <= 5 || m % 200 == 0) log::info("HorseDiag: the copy was not driven by the network; it is now (#{})", m);
+    }
     if (n <= 3) {
         log::info("HorseDiag: StartActionAck for the copy: actor {} (type {}; #{}){}", actor ? "found" : "NOT found",
                   type, n, actor && (type == 1 || (type >= 3 && type <= 9)) ? "" : ": the action is not applied");
     }
+}
+
+bool open_gate(uintptr_t cc, uintptr_t records, uint64_t& stamp, horse_gate::Result& out) {
+    __try {
+        out = horse_gate::open(cc, records, stamp);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// rcx = the CC, r8 = the two layer records, r9 = the stamp.
+void on_start(safetyhook::Context& ctx) {
+    uint32_t key = 0;
+    if (!read_key(ctx.rcx, key) || key != kCopyHorse) return;
+    horse_gate::Result r;
+    uint64_t stamp = ctx.r9;
+    if (!open_gate(ctx.rcx, ctx.r8, stamp, r)) return;
+    ctx.r9 = stamp;
+    static std::atomic<int> lines{0};
+    static std::atomic<bool> was_changed{false};
+    const bool turn = was_changed.exchange(r.changed(), std::memory_order_relaxed) != r.changed();
+    if (const int n = lines.load(std::memory_order_relaxed); n < 5 || (turn && n < 40)) {
+        ++lines;
+        log::info("HorseDiag: action for the copy: upper 0x{:08X} lower 0x{:08X}{} | stamp {} (last taken {}){} | actions its "
+                  "horse has: upper {} + {}, lower {} + {}",
+                  r.asked[0], r.asked[1],
+                  r.asked[0] != r.given[0] || r.asked[1] != r.given[1]
+                      ? std::format(" - not all its horse has: 0x{:08X} / 0x{:08X} instead", r.given[0], r.given[1])
+                      : std::string(),
+                  r.stamp, r.last, r.old_stamp ? " - too old for the game, raised" : "", r.lists[0][0], r.lists[0][1],
+                  r.lists[1][0], r.lists[1][1]);
+    }
+}
+
+// [rbp+0x40] = the CC (the function's own home for rcx), r15 = where its answer went.
+void on_start_done(safetyhook::Context& ctx) {
+    uint32_t key = 0, answer = 0;
+    __try {
+        if (!read_key(*reinterpret_cast<const uintptr_t*>(ctx.rbp + 0x40), key) || key != kCopyHorse) return;
+        answer = *reinterpret_cast<const uint32_t*>(ctx.r15);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+    const uint64_t n = (answer ? g_start_refused : g_start_taken).fetch_add(1, std::memory_order_relaxed) + 1;
+    static std::atomic<uint32_t> last{1};
+    static std::atomic<int> lines{0};
+    if (last.exchange(answer, std::memory_order_relaxed) == answer || lines.fetch_add(1, std::memory_order_relaxed) >= 40) return;
+    const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    uint32_t missing = 0, cost = 0;
+    game::safe_read(base + kErrNotInList, &missing, sizeof missing);
+    game::safe_read(base + kErrCost, &cost, sizeof cost);
+    log::info("HorseDiag: the game's answer to the copy's action: {} (0x{:08X}; #{})",
+              !answer            ? "taken"
+              : answer == missing ? "REFUSED, not one of its horse's actions"
+              : answer == cost    ? "REFUSED, it costs more than the copy has"
+                                  : "REFUSED",
+              answer, n);
 }
 
 // At kLayerBlock: rsi = the CC. Our copy whose layer 0 has no current or no playing action skips the block.
@@ -648,10 +726,12 @@ bool horse_diag_install(bool contain) {
     const bool ack_diag = hook(kAckKey, g_ack_key_hook, on_ack_key) && hook(kAckActor, g_ack_actor_hook, on_ack_actor) &&
                           hook(kLoadVerdict, g_load_verdict_hook, on_load_verdict) &&
                           hook(kLoadCheck, g_load_check_hook, on_load_check);
+    // 0.5.154. The answer first: without it a changed action would leave no trace.
+    const bool gate = g_contain && hook(kStartDone, g_start_done_hook, on_start_done) && hook(kStart, g_start_hook, on_start);
     log::info("HorseDiag: installed (containment {}, layer 0 block guard {}, selected layer guard {}, flag read guard {}, "
-              "after-apply guard {}, new action guard {}, layer blend guard {}, action compare guard {}, scene wait {}, action diag {})",
+              "after-apply guard {}, new action guard {}, layer blend guard {}, action compare guard {}, scene wait {}, action diag {}, horse action gate {})",
               g_contain ? "on" : "off", block ? "on" : "off", sel ? "on" : "off", flag ? "on" : "off",
-              applied ? "on" : "off", bit ? "on" : "off", blend ? "on" : "off", compare ? "on" : "off", scene ? "on" : "off", ack_diag ? "on" : "off");
+              applied ? "on" : "off", bit ? "on" : "off", blend ? "on" : "off", compare ? "on" : "off", scene ? "on" : "off", ack_diag ? "on" : "off", gate ? "on" : "off");
     return true;
 }
 
@@ -712,10 +792,11 @@ void horse_diag_tick() {
         log::info("HorseDiag: copy's update skipped {} times (post-update {}, layer 0 block {}, selected layer {}, flag read {}, "
                   "after apply {}, new action flag {}) "
                   "while it has no action | its actions: {} reached the handler, loading check {} passed / {} refused, "
-                  "actor {} found / {} not, {} queued",
+                  "actor {} found / {} not, {} queued, {} taken / {} refused",
                   a, b, c, d, e, f, g, g_ack_seen.load(std::memory_order_relaxed), g_ack_load_passed.load(std::memory_order_relaxed),
                   g_ack_load_refused.load(std::memory_order_relaxed), g_ack_actor.load(std::memory_order_relaxed),
-                  g_ack_no_actor.load(std::memory_order_relaxed), g_copy_queued.load(std::memory_order_relaxed));
+                  g_ack_no_actor.load(std::memory_order_relaxed), g_copy_queued.load(std::memory_order_relaxed),
+                  g_start_taken.load(std::memory_order_relaxed), g_start_refused.load(std::memory_order_relaxed));
         logged = a;
         logged_post = b;
         logged_block = c;

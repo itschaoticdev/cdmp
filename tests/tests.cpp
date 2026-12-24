@@ -35,6 +35,7 @@
 #include "common/move_parent.h"
 #include "common/placed_gate.h"
 #include "common/horse_action_fill.h"
+#include "common/world_mount.h"
 #include "common/jump_confirm.h"
 #include "common/edge_arrow.h"
 #include "common/copy_retry.h"
@@ -1532,6 +1533,7 @@ void test_enemy_zone_machine() {
 #include "key_context_tests.inc"
 #include "placed_gate_tests.inc"
 #include "horse_action_fill_tests.inc"
+#include "world_mount_tests.inc"
 
 }  // namespace
 
@@ -1617,6 +1619,7 @@ int main(int argc, char** argv) {
     test_ride_math();
     test_placed_gate();
     test_horse_action_fill();
+    test_world_mount();
     test_enemy_ride_filter();
     test_overlay_fault_suspect();
     test_overlay_off_version_retry();

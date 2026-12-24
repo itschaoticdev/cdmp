@@ -12,11 +12,14 @@
 #include <map>
 #include <set>
 #include <mutex>
+#include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include <safetyhook.hpp>
 
 #include "common/twin_copy.h"
+#include "common/world_mount.h"
 #include "common/character_no.h"
 #include "common/equip_state.h"
 #include "common/load_transform.h"
@@ -89,6 +92,16 @@ uint32_t g_user_key = 0, g_player_key = 0, g_body_key = 0;
 // ActorLoadDataAck of kind 5, loaded once per session.
 Bytes g_horse;
 uint32_t g_horse_key = 0;
+// 0.5.154: the loads of every mount we may get on - our own ones, and those of the world - by key (g_mutex).
+// The one we ride is the one the other player gets (common/world_mount.h).
+struct Mount {
+    Bytes load;
+    bool ours = false;
+};
+std::unordered_map<uint32_t, Mount> g_mounts;
+std::vector<uint32_t> g_mount_order;  // oldest first
+constexpr size_t kMaxMounts = 48;
+std::atomic<uint32_t> g_ridden_unknown{0};  // the last parent we have no load of
 std::atomic<uint32_t> g_generation{0};
 uint32_t g_spawn_counter = 0;
 EventSink g_sink;
@@ -179,6 +192,17 @@ std::atomic<uint32_t> g_controlled_key{0};
 std::atomic<uint32_t> g_fallback_key{0};
 uint64_t g_controlled_checked_ms = 0;  // capture_tick only
 int g_user_loads_logged = 0;           // g_mutex
+
+void keep_mount(uint32_t key, const Bytes& load, bool ours) {  // g_mutex held
+    std::erase(g_mount_order, key);
+    g_mount_order.push_back(key);
+    g_mounts[key] = {load, ours};
+    if (g_ridden_unknown.load() == key) g_ridden_unknown = 0;
+    if (g_mount_order.size() > kMaxMounts) {
+        g_mounts.erase(g_mount_order.front());
+        g_mount_order.erase(g_mount_order.begin());
+    }
+}
 
 uint32_t own_key_locked() { return g_player_key ? g_player_key : g_fallback_key.load(); }
 uint32_t g_own_horse = 0;           // copy of g_horse_key for the writer thread
@@ -583,7 +607,7 @@ void capture_synth(uint64_t now) {
 // The unridden horse: Moves built from its transform in memory every 50 ms
 // while it moves (it follows the player, comes when called...).
 void capture_horse_synth(uint64_t now) {
-    if (!g_own_horse || g_horse_last_move.empty() || now < g_ridden_until_ms ||
+    if (!g_own_horse || g_horse_last_move.empty() || u32_at(g_horse_last_move, 0) != g_own_horse || now < g_ridden_until_ms ||
         now - g_horse_last_synth_ms < kSynthIntervalMs) {
         return;
     }
@@ -842,8 +866,14 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
     }
 
     std::lock_guard lock(g_mutex);
+    if (keys::is_class(key, keys::kClassWorld) && !is_enemy_copy_key(key) && key != kPuppetHorse &&
+        world_mount::is_world_mount(payload.data(), payload.size())) {
+        keep_mount(key, payload, false);
+        return;
+    }
     if (keys::is_class(key, keys::kClassUser) && payload[0x0D] == off::kLoadKindMount) {
         g_horse_key = u32_at(payload, 0x0E);
+        keep_mount(g_horse_key, payload, true);
         if (std::find(g_own_horses.begin(), g_own_horses.end(), g_horse_key) == g_own_horses.end() &&
             g_own_horses.size() < 16) {
             g_own_horses.push_back(g_horse_key);
@@ -944,6 +974,37 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
     }
 }
 
+// Writer thread, for each message of ours that names what we are on. A mount other than the one the other player
+// has: it becomes the horse, and the next look of the co-op loop (capture_horse_present) sends it.
+void ride_mount(uint32_t parent) {
+    if (!keys::is_class(parent, keys::kClassWorld) || parent == g_own_horse || parent == g_ridden_unknown) return;
+    std::lock_guard lock(g_mutex);
+    const auto it = g_mounts.find(parent);
+    if (it == g_mounts.end() || !g_user_key) {
+        g_ridden_unknown = parent;
+        static int told = 0;
+        if (told++ < 20) {
+            log::info("Capture: we are on 0x{:08X}, which is not a mount we saw load; the other player sees no horse", parent);
+        }
+        return;
+    }
+    const uint8_t slot = world_mount::free_slot(g_user.size() > 0x16 ? g_user[0x16] : 0);
+    std::optional<Bytes> load = it->second.ours ? std::optional<Bytes>(it->second.load)
+                                                : world_mount::as_owned(it->second.load, g_user_key, slot);
+    if (!load) return;
+    g_horse = std::move(*load);
+    g_horse_key = parent;
+    g_own_horse = parent;
+    g_horse_last_move.clear();  // another horse's
+    if (std::find(g_own_horses.begin(), g_own_horses.end(), parent) == g_own_horses.end()) {
+        if (g_own_horses.size() >= 16) g_own_horses.erase(g_own_horses.begin());
+        g_own_horses.push_back(parent);
+    }
+    g_own_horses_w = g_own_horses;
+    log::info("Capture: we ride 0x{:08X} now ({}, {} bytes): it is the horse the other player gets", parent,
+              it->second.ours ? "another horse of ours" : "a mount of the world", g_horse.size());
+}
+
 Fish capture_fish() { return {g_fish_caught.load(), g_fish_points.load()}; }
 Kills capture_kills() { return {g_kills_ours.load(), g_kills_theirs_here.load()}; }
 OwnLife capture_own_life() { return {g_own_deaths.load(), g_own_revives.load(), g_own_self_revives.load()}; }
@@ -1019,6 +1080,7 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
     uint64_t ts = 0;
     std::memcpy(&ts, payload.data() + ts_off, 8);
     note_clock(ts, kind == proto::EventKind::Move);
+    if (kind == proto::EventKind::Move) ride_mount(u32_at(payload, off::kMoveParent));
     {
         auto horse_field = [&](size_t at) {
             if (at + 4 > payload.size()) return;
