@@ -19,6 +19,7 @@
 
 #include <safetyhook.hpp>
 
+#include "common/twin_copy.h"
 #include "common/character_no.h"
 #include "common/equip_state.h"
 #include "common/horse_action_fill.h"
@@ -145,7 +146,7 @@ bool set_character_no(Bytes& user, Bytes& body) {
 bool is_actor_key(uint32_t v) { return keys::is_actor_key(v); }
 bool is_puppet_key(uint32_t v) {
     return v == kPuppetUser || v == kPuppetPlayer || v == kPuppetBody || v == kPuppetHorse ||
-           v == kPuppetHorseParty;
+           v == kPuppetHorseParty || twin_copy::is_twin_key(v);
 }
 // True if a key of some other actor (of the sender's world) is left anywhere.
 bool has_foreign_key(const Bytes& v) {
@@ -309,7 +310,33 @@ uint64_t g_restamped_logged = 0;  // puppet_tick only
 constexpr size_t kMaxQueued = 8192;
 std::atomic<uint64_t> g_queue_full_drops{0};
 
+// The two-friends test (common/twin_copy.h): off in normal play.
+std::atomic<bool> g_twin{false};
+SRWLOCK g_twin_lock = SRWLOCK_INIT;
+float g_twin_dx = 0.0f;                       // under g_twin_lock, like the next one
+float g_twin_ref[3] = {NAN, NAN, NAN};        // where the first copy was last told to be
+constexpr twin_copy::Layout kTwinLayout = {off::kOpMoveActorAck, off::kOpStartActionAck, off::kOpRotateActorAck,
+                                           off::kOpUpdateWallUpDataAck, off::kOpRemoveActorAck,
+                                           off::kOpOtherEquipItemAck, off::kOpActorLoadDataAck,
+                                           {off::kOpRemoteCatchResultAck, 2464 /* its release */}};
+
+void enqueue_one(Bytes packet, uint64_t due_ms, bool movement, uint8_t tag);
+
 void enqueue_at(Bytes packet, uint64_t due_ms, bool movement, uint8_t tag = 0) {
+    std::optional<Bytes> second;
+    if (g_twin.load(std::memory_order_relaxed) && !tag) {
+        AcquireSRWLockExclusive(&g_twin_lock);
+        second = twin_copy::packet(packet, kTwinLayout, g_twin_dx, g_twin_ref);
+        if (second && packet[0] == (off::kOpMoveActorAck & 0xFF) && packet[1] == (off::kOpMoveActorAck >> 8)) {
+            std::memcpy(g_twin_ref, packet.data() + 5 + 0x04, sizeof g_twin_ref);
+        }
+        ReleaseSRWLockExclusive(&g_twin_lock);
+    }
+    enqueue_one(std::move(packet), due_ms, movement, tag);
+    if (second) enqueue_one(std::move(*second), due_ms, movement, tag);
+}
+
+void enqueue_one(Bytes packet, uint64_t due_ms, bool movement, uint8_t tag) {
     if (packet.size() > 5 + 0x7FC1) return;  // more than the game's own packets can hold
     AcquireSRWLockExclusive(&g_queue_lock);
     if (g_queue.size() >= kMaxQueued) {
@@ -1806,7 +1833,7 @@ std::atomic<uint64_t> g_ride_forced{0};
 
 uint8_t force_for_puppet(uint8_t ok, void* method, std::atomic<uint64_t>& forced) {
     if (ok) return ok;
-    if (owner_of_method(method) == kPuppetUser) {
+    if (const uint32_t o = owner_of_method(method); o == kPuppetUser || o == twin_copy::kUser2) {
         forced.fetch_add(1, std::memory_order_relaxed);
         return 1;
     }
@@ -1828,7 +1855,7 @@ uint8_t point_climb_enter(void* method, uint8_t same_method) {
     const uint8_t ok = g_climb_enter_hook.unsafe_call<uint8_t>(method, same_method);
     if (ok) return ok;
     const uint32_t owner = owner_of_method(method);
-    if (owner == kPuppetUser) {
+    if (owner == kPuppetUser || owner == twin_copy::kUser2) {
         g_climb_forced.fetch_add(1, std::memory_order_relaxed);
         return 1;
     }
@@ -2123,6 +2150,23 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
     const uint64_t now = steady_ms();
     enqueue_at(make_packet(off::kOpActorLoadDataAck, user), now, /*movement=*/false);
     enqueue_at(make_packet(off::kOpActorLoadDataAck, body), now, /*movement=*/false);
+    if (g_twin.load(std::memory_order_relaxed)) {
+        AcquireSRWLockExclusive(&g_twin_lock);
+        const float dx = g_twin_dx;
+        std::memcpy(g_twin_ref, pos, sizeof g_twin_ref);
+        ReleaseSRWLockExclusive(&g_twin_lock);
+        int numbers = 0;
+        Bytes user2 = twin_copy::load(user, pos, dx, &numbers);
+        Bytes body2 = twin_copy::load(body, pos, dx);
+        if (numbers < 2) {
+            log::warn("Two-friends test: the second copy's character number did not go in ({} places); not loaded", numbers);
+        } else {
+            log::info("Two-friends test: second copy queued {:.1f} m beside the first ({} + {} bytes)", dx, user2.size(),
+                      body2.size());
+            enqueue_one(make_packet(off::kOpActorLoadDataAck, user2), now, /*movement=*/false, 0);
+            enqueue_one(make_packet(off::kOpActorLoadDataAck, body2), now, /*movement=*/false, 0);
+        }
+    }
     bool reuse = false;
     {
         std::lock_guard lock(g_mutex);
@@ -3772,6 +3816,39 @@ void watch_stuck() {
 // [[actor+0x68]+0x38], serial at +0x18, slot list [+0x90] (data +8, count
 // +0x10, 0xD0-byte entries with the u16 slot at +0xC8; ropa-al-desmontar.md
 // section 5.4). Read only, every read guarded.
+std::optional<GearRead> puppet_read_gear(uint32_t key) {
+    const auto actor = game::find_actor(key);
+    const auto comps = actor ? game::read_ptr(*actor + off::kActor_ComponentTable) : std::nullopt;
+    const auto comp = comps ? game::read_ptr(*comps + 0x38) : std::nullopt;
+    const auto serial = comp ? game::read<uint32_t>(*comp + 0x18) : std::nullopt;
+    const auto list = comp ? game::read_ptr(*comp + 0x90) : std::nullopt;
+    const auto data = list ? game::read_ptr(*list + 8) : std::nullopt;
+    const auto count = list ? game::read<uint32_t>(*list + 0x10) : std::nullopt;
+    if (!serial || !data || !count || *count > 64) return std::nullopt;
+    GearRead g;
+    g.serial = *serial;
+    for (uint32_t i = 0; i < *count; ++i) {
+        const auto slot = game::read<uint16_t>(*data + i * 0xD0 + 0xC8);
+        if (!slot) return std::nullopt;
+        g.slots.push_back(*slot);
+    }
+    std::sort(g.slots.begin(), g.slots.end());
+    return g;
+}
+
+void puppet_set_twin(bool on, float dx) {
+    AcquireSRWLockExclusive(&g_twin_lock);
+    g_twin_dx = dx;
+    ReleaseSRWLockExclusive(&g_twin_lock);
+    g_twin = on;
+}
+
+void puppet_twin_unequip(uint16_t slot, uint32_t serial) {
+    enqueue_one(make_packet(off::kOpOtherUnequipItemAck,
+                            unequip_payload(twin_copy::kPlayer2, slot, next_equip_serial(serial + 1))),
+                steady_ms(), /*movement=*/false, 0);
+}
+
 void log_copy_gear() {
     const auto actor = game::find_actor(kPuppetPlayer);
     if (!actor) return;

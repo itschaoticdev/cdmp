@@ -46,6 +46,7 @@
 #include "mod/net/learnt_store.h"
 #include "mod/net/native_suppress.h"
 #include "mod/net/piece4_test.h"
+#include "mod/net/two_friends_test.h"
 #include "mod/net/player_hits.h"
 #include "mod/net/puppet_minimap.h"
 #include "mod/net/remote_puppet.h"
@@ -920,6 +921,7 @@ struct LateInit {
     bool enemies_target_copy;
     bool enemy_relay;
     bool piece4_test;
+    bool two_friends;
     bool guest_hits, guest_hit_stagger, player_hit_react, player_hit_lethal;
     bool attack_probe;
     int copy_attack_slots;
@@ -1419,7 +1421,9 @@ DWORD WINAPI late_init(LPVOID param) {
             nullptr, 0, [](LPVOID) -> DWORD { combat_test_loop(); return 0; }, nullptr, 0, nullptr));
     }
     // Templates and injection both live in the sniffer's hooks.
-    if ((init->coop || init->clone_hotkeys) && !sniffer_ok) {
+    if (init->two_friends) {
+        net::two_friends_test_loop(g_stop, sniffer_ok, init->minimap_icon);
+    } else if ((init->coop || init->clone_hotkeys) && !sniffer_ok) {
         log::warn("Co-op and the mirror need the sniffer ([sniffer] enabled=1); not active");
     } else if (init->coop) {
         // Combat values learnt in earlier sessions, and kept from now on
@@ -1546,7 +1550,21 @@ DWORD WINAPI worker(LPVOID) {
 
     try {
         const bool in_game = log_process_info();
-        const Config cfg = load_config(dir + L"cdmp.ini");
+        Config cfg = load_config(dir + L"cdmp.ini");
+        // The two-friends test (docs/PLAN-3-PLAYERS.md, stage 0): asked for with an empty file, for one start of
+        // the game only (the file goes at once, so a crash never brings the test back by itself).
+        bool two_friends = false;
+        if (const std::wstring ask = dir + L"cdmp_test_two_friends.txt"; in_game && file_exists(ask)) {
+            if (DeleteFileW(ask.c_str())) {
+                two_friends = true;
+                cfg.coop_enabled = cfg.net_enabled = cfg.dev_clone_hotkeys = false;
+                cfg.sniffer_enabled = cfg.overlay_enabled = true;
+                log::info("Two-friends test: ON for this start of the game; co-op is off meanwhile");
+            } else {
+                log::warn("Two-friends test: cdmp_test_two_friends.txt cannot be deleted (error {}); not started",
+                          GetLastError());
+            }
+        }
         // 12-10 (LA Luka): two Crimson Desert processes started within a second of each other, both with the
         // mod and the same cdmp.ini: both joined the same room as the same player, and each saw the other's
         // marker as an unclean exit. The second game on this PC stays offline and says so.
@@ -1699,6 +1717,7 @@ DWORD WINAPI worker(LPVOID) {
                                                       cfg.coop_enemies_target_copy,
                                                       in_game && cfg.dev_enemy_relay,
                                                       in_game && cfg.dev_piece4_test,
+                                                      in_game && two_friends,
                                                       cfg.coop_guest_hits, cfg.coop_guest_hit_stagger,
                                                       cfg.coop_player_hit_react, cfg.coop_player_hit_lethal,
                                                       in_game && cfg.dev_attack_probe, cfg.coop_copy_attack_slots,

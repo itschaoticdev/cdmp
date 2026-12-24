@@ -34,6 +34,8 @@
 #include "common/jump_confirm.h"
 #include "common/edge_arrow.h"
 #include "common/copy_retry.h"
+#include "common/twin_copy.h"
+#include "common/keys.h"
 #include "common/key_context.h"
 #include "common/clock.h"
 #include "common/quick_chat.h"
@@ -1488,6 +1490,7 @@ void test_enemy_zone_machine() {
 #include "overlay_guard_tests.inc"
 #include "edge_arrow_tests.inc"
 #include "copy_retry_tests.inc"
+#include "twin_copy_tests.inc"
 #include "key_context_tests.inc"
 #include "placed_gate_tests.inc"
 #include "horse_action_fill_tests.inc"
@@ -1542,6 +1545,7 @@ int main() {
     test_jump_confirm();
     test_edge_arrow();
     test_copy_retry();
+    test_twin_copy();
     test_key_context();
     {   // 0.5.92: deadline_reached
         CHECK(cdmp::deadline_reached(5, 0));                    // never set: no wait

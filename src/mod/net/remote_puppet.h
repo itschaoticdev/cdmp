@@ -143,4 +143,16 @@ void puppet_note_own_horse_action(const std::vector<uint8_t>& req);
 // Apply the sender's equipment changes ([coop] equip=1; experimental).
 void puppet_set_equip_enabled(bool on);
 
+// The two-friends test (common/twin_copy.h, two_friends_test.h): a second copy beside the first, sent everything
+// the first one gets. Set before the first copy loads.
+void puppet_set_twin(bool on, float dx);
+// What an actor wears, from the game's memory: slots in use, sorted.
+struct GearRead {
+    uint32_t serial = 0;
+    std::vector<uint16_t> slots;
+};
+std::optional<GearRead> puppet_read_gear(uint32_t key);
+// Takes one item off the second copy only.
+void puppet_twin_unequip(uint16_t slot, uint32_t serial);
+
 }  // namespace cdmp::net

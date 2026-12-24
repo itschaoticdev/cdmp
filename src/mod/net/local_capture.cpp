@@ -16,6 +16,7 @@
 
 #include <safetyhook.hpp>
 
+#include "common/twin_copy.h"
 #include "common/character_no.h"
 #include "common/equip_state.h"
 #include "common/load_transform.h"
@@ -835,7 +836,7 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
     }
     const uint32_t key = u32_at(payload, 3);
     // The sniffer also sees the packets we inject; never learn from those.
-    if (key == kPuppetUser || key == kPuppetBody || u32_at(payload, 0x0E) == kPuppetPlayer ||
+    if (key == kPuppetUser || key == kPuppetBody || twin_copy::is_twin_key(key) || u32_at(payload, 0x0E) == kPuppetPlayer ||
         u32_at(payload, 0x0E) == kPuppetHorse) {
         return;
     }
