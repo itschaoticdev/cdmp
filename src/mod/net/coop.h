@@ -112,6 +112,9 @@ private:
     bool send_boss(const boss_share::Message& m, uint32_t now_ms);
     void reset_boss();
     boss_share::Bank boss_bank_;
+    boss_share::CatchUp boss_catch_up_;
+    uint32_t boss_ours_ = 0;   // the boss we fought at the last tick
+    bool boss_late_ = false;   // the partner was at it before us
     bool boss_hello_sent_ = false, boss_partner_ = false;
     uint32_t boss_told_partner_ = 0;   // the variant of our fight they know of
     uint32_t boss_theirs_ = 0;         // the variant of their fight

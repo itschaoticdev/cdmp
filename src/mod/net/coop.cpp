@@ -1459,6 +1459,9 @@ void CoopLink::update_quests(bool linked, uint32_t now_ms) {
 
 void CoopLink::reset_boss() {
     boss_bank_.clear();
+    boss_catch_up_.clear();
+    boss_ours_ = 0;
+    boss_late_ = false;
     boss_hello_sent_ = boss_partner_ = cutscene_told_partner_ = false;
     boss_told_partner_ = boss_theirs_ = boss_linked_ = cutscene_notice_ms_ = 0;
     enemy_hold_variant(0);
@@ -1477,6 +1480,7 @@ void CoopLink::update_boss(bool linked, uint32_t now_ms) {
         if (boss_linked_) {
             boss_linked_ = 0;
             boss_bank_.clear();
+            boss_catch_up_.end();
             enemy_hold_variant(0);
         }
         return;
@@ -1490,6 +1494,10 @@ void CoopLink::update_boss(bool linked, uint32_t now_ms) {
     const auto fight = boss_link_fight();
     const uint32_t ours = fight ? fight->variant : 0;
     if (ours != boss_told_partner_ && send_boss({boss_share::Type::Fight, ours}, now_ms)) boss_told_partner_ = ours;
+    if (ours != boss_ours_) {
+        boss_ours_ = ours;
+        boss_late_ = ours && ours == boss_theirs_;
+    }
     const uint32_t both = ours && ours == boss_theirs_ ? ours : 0;
     if (both != boss_linked_) {
         log::info("Boss link: {} (ours: type {}, '{}': type {})", both ? "ON, we fight the same boss" : "off", ours,
@@ -1497,8 +1505,13 @@ void CoopLink::update_boss(bool linked, uint32_t now_ms) {
         if (both) {
             render::hud_notice(render::NoticeSlot::Chat, "Boss fight with " + partner_ + ": damage from both of you counts",
                                false, 8000, true);
+            boss_catch_up_.begin(fight->key, boss_late_);
+            const uint32_t left = static_cast<uint32_t>(
+                std::clamp<int64_t>(fight->hp * 1000000 / fight->hp_max, 1, 1000000));
+            send_boss({boss_share::Type::Health, both, left}, now_ms);
         } else {
             boss_bank_.clear();
+            boss_catch_up_.end();
         }
         boss_linked_ = both;
         enemy_hold_variant(both);
@@ -1509,6 +1522,9 @@ void CoopLink::update_boss(bool linked, uint32_t now_ms) {
     }
     // Theirs waits while our boss cannot take it by the rules: our cutscene, a loading screen, our game paused.
     if (cutscene || sniffer_world_loading() || puppet_local_paused()) return;
+    if (!boss_bank_.waiting()) {
+        if (const uint32_t ppm = boss_catch_up_.step(both, fight->hp, fight->hp_max)) boss_bank_.add(both, ppm);
+    }
     if (const int32_t hp = boss_bank_.take(both, fight->hp, fight->hp_max, now_ms)) {
         const bool ok = boss_link_apply(fight->key, hp);
         log::info("Boss link: '{}' took {} hp off our boss 0x{:08X} ({:.0f} of {:.0f} hp before){}", partner_, hp,
@@ -1527,6 +1543,10 @@ void CoopLink::on_boss(const boss_share::Message& m, uint32_t now_ms) {
         case boss_share::Type::Fight: boss_theirs_ = m.a; break;
         case boss_share::Type::Damage:
             if (m.a == boss_linked_) boss_bank_.add(m.a, m.b);
+            break;
+        case boss_share::Type::Health:
+            log::info("Boss link: the boss of '{}' (type {}) has {:.1f} % left", partner_, m.a, m.b / 10000.0);
+            boss_catch_up_.theirs(m.a, m.b);
             break;
         case boss_share::Type::Cutscene:
             log::info("Boss link: '{}' {} a cutscene", partner_, m.a ? "is in" : "is out of");

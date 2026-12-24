@@ -92,7 +92,7 @@ bool g_contain = false;
 std::atomic<uint32_t> g_watch_real{0};
 std::atomic<int> g_lines{0};
 constexpr int kMaxLines = 400;
-std::atomic<uint64_t> g_skipped{0}, g_skipped_post{0};
+std::atomic<uint64_t> g_skipped{0}, g_skipped_post{0}, g_restores_off{0};
 uint64_t g_t0 = 0;
 
 uint64_t now_ms() {
@@ -264,6 +264,24 @@ void on_cc_post(safetyhook::Context& ctx) {
     }
 }
 
+// 0.5.148: an enemy whose load says "restart my saved action" (flag [[CC+0x40]+0x30] = 1: every Ludvig and Myurdin,
+// most black bears, some guards) never appeared as a copy. With the flag set, 0x9D0E80 restarts the action
+// (0x9D0170), which fails for a copy with error 0x349EFD61; the caller (0x6297C0, loginCharacter) then drops the
+// actor. In 1100 sessions: 219 of 219 copies with the flag never came, nearly all of the 619 without it did, and
+// one enemy sent several times always gave the same result. With 0 the function returns "no error" at once
+// (0x9D0EF3), as for every copy that works; its actions follow the load as StartActionAcks anyway.
+// Enemy copies only: the horse copy never had it, and the game's own actors need theirs.
+bool clear_restore_flag(uintptr_t cc) {
+    __try {
+        const auto st = *reinterpret_cast<const uintptr_t*>(cc + 0x40);
+        if (!st || *reinterpret_cast<const uint8_t*>(st + 0x30) != 1) return false;
+        *reinterpret_cast<uint8_t*>(st + 0x30) = 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 void on_restore(safetyhook::Context& ctx) {
     uint32_t key = 0;
     if (!read_key(ctx.rcx, key) || !watched(key)) return;
@@ -280,6 +298,13 @@ void on_restore(safetyhook::Context& ctx) {
                   "{:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} | +0xF8 0x{:X}",
                   raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7], raw[8], raw[9], raw[10],
                   raw[11], raw[12], raw[13], raw[14], raw[15], f8);
+    }
+    if (g_contain && is_enemy_copy_key(key) && s.restore == 1 && clear_restore_flag(ctx.rcx)) {
+        const uint64_t n = g_restores_off.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 20) {
+            log::info("HorseDiag: enemy copy 0x{:08X} does not restart its saved action, which would fail and drop "
+                      "it (#{})", key, n);
+        }
     }
 }
 

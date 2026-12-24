@@ -3,7 +3,7 @@
 void test_boss_share_wire() {
     using namespace cdmp::boss_share;
     for (const Message m : {Message{Type::Hello}, Message{Type::Fight, 60010}, Message{Type::Fight, 0},
-                            Message{Type::Damage, 60010, 1234}, Message{Type::Cutscene, 1}, Message{Type::Cutscene, 0}}) {
+                            Message{Type::Damage, 60010, 1234}, Message{Type::Health, 60010, 1000000}, Message{Type::Cutscene, 1}, Message{Type::Cutscene, 0}}) {
         auto v = encode(m);
         const auto back = decode(v);
         CHECK(back && back->type == m.type && back->a == m.a && back->b == m.b);
@@ -14,6 +14,8 @@ void test_boss_share_wire() {
         CHECK(!decode(v));
     }
     CHECK(!decode(encode({Type::Damage, 0, 5})) && !decode(encode({Type::Damage, 5, 0})));
+    CHECK(!decode(encode({Type::Health, 0, 5})) && !decode(encode({Type::Health, 5, 0})) &&
+          !decode(encode({Type::Health, 5, 1000001})));
     CHECK(!decode(encode({Type::Cutscene, 2})) && !decode({}));
     CHECK(!is_boss_message(cdmp::quest_share::encode({})));
     CHECK(!is_boss_message(cdmp::quest_share::encode({cdmp::quest_share::Type::StepDone, 7})));
@@ -65,6 +67,48 @@ void test_boss_share_bank() {
     b.add(1, kMaxBlowPpm);
     CHECK(b.take(1, max, max, 0xFFFFFFF0u) == 100 && b.take(1, max, max, 0x10) == 0);
     CHECK(b.take(1, max, max, 0xFFFFFFF0u + kStepMs) == 100);
+}
+
+void test_boss_share_catch_up() {
+    using namespace cdmp::boss_share;
+    const int64_t max = 5000 * 1000;
+    auto run = [&](CatchUp& c, Bank& b, int64_t hp, uint32_t& t) {
+        for (int i = 0; i < 400; ++i, t += kStepMs) {
+            if (!b.waiting()) {
+                if (const uint32_t ppm = c.step(1, hp, max)) b.add(1, ppm);
+            }
+            const int64_t took = int64_t{b.take(1, hp, max, t)} * 1000;
+            CHECK(took <= max / 50);  // never more than 2 % at once
+            hp -= took;
+        }
+        return hp;
+    };
+    uint32_t t = 1000;
+    CatchUp c;
+    Bank b;
+    c.theirs(1, 400000);  // theirs has 40 %
+    c.begin(7, true);
+    CHECK(run(c, b, max, t) == max * 4 / 10);
+    c.theirs(1, 100000), c.begin(7, true);  // the same boss a second time: left alone
+    CHECK(run(c, b, max, t) == max);
+    c.theirs(1, 400000), c.begin(8, false);  // we were there first
+    CHECK(run(c, b, max, t) == max);
+    c.theirs(1, 980000), c.begin(9, true);  // about the same
+    CHECK(run(c, b, max, t) == max);
+    c.theirs(1, 900000), c.begin(10, true);  // ours is lower already
+    CHECK(run(c, b, max / 2, t) == max / 2);
+    c.theirs(2, 400000), c.begin(11, true);  // another boss
+    CHECK(run(c, b, max, t) == max);
+    c.theirs(1, 400000), c.end();  // the link went off
+    CHECK(run(c, b, max, t) == max);
+    c.theirs(1, 1), c.begin(12, true);  // theirs is all but dead: ours keeps its last 1 %
+    const int64_t left = run(c, b, max, t);
+    CHECK(left >= max / 100 && left <= max / 50);
+    CatchUp late;  // their message after our link went on
+    late.begin(7, true);
+    CHECK(late.step(1, max, max) == 0);
+    late.theirs(1, 990000 - CatchUp::kMinGapPpm);
+    CHECK(late.step(1, max, max) == kMaxStepPpm);
 }
 
 void test_boss_share_echo() {

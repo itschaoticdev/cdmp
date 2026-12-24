@@ -22,17 +22,19 @@ enum class Type : uint8_t {
     Fight = 4,     // u32 variant (characterinfo key) of the boss the sender is fighting, 0 = none
     Damage = 5,    // u32 variant | u32 parts per million of its max HP the sender's blows took off
     Cutscene = 6,  // u32 1 = the sender's cutscene started, 0 = it ended
+    Health = 7,    // u32 variant | u32 parts per million its boss has left, once as the link goes on (0.5.148;
+                   // older ones ignore it with a line in the log)
 };
 struct Message {
     Type type = Type::Hello;
     uint32_t a = 0, b = 0;
 };
 
-inline size_t body_size(Type t) { return t == Type::Hello ? 0 : t == Type::Damage ? 8 : 4; }
+inline size_t body_size(Type t) { return t == Type::Hello ? 0 : t == Type::Damage || t == Type::Health ? 8 : 4; }
 // Is it one of ours (else quest_share.h decodes it)?
 inline bool is_boss_message(std::span<const uint8_t> b) {
     return b.size() >= 2 && b[0] == kFormat && b[1] >= static_cast<uint8_t>(Type::Hello) &&
-           b[1] <= static_cast<uint8_t>(Type::Cutscene);
+           b[1] <= static_cast<uint8_t>(Type::Health);
 }
 inline std::vector<uint8_t> encode(const Message& m) {
     std::vector<uint8_t> v(2 + body_size(m.type));
@@ -51,6 +53,7 @@ inline std::optional<Message> decode(std::span<const uint8_t> b) {
     if (b.size() >= 10) std::memcpy(&m.b, b.data() + 6, 4);
     if (m.type == Type::Cutscene && m.a > 1) return std::nullopt;
     if (m.type == Type::Damage && (m.a == 0 || m.b == 0)) return std::nullopt;
+    if (m.type == Type::Health && (m.a == 0 || m.b == 0 || m.b > 1000000)) return std::nullopt;
     return m;
 }
 
@@ -102,6 +105,40 @@ public:
 private:
     uint32_t variant_ = 0, ppm_ = 0, step_ms_ = 0;
     bool stepped_ = false;
+};
+
+// Joining a fight late: our boss comes down to what the partner's had left, through the Bank, so by the same small
+// steps, never into the last 1 %, and waiting during our cutscenes. Only for the one who came second (the first
+// one's boss may be in an earlier phase), and once for each boss actor.
+class CatchUp {
+public:
+    static constexpr uint32_t kMinGapPpm = 30000;  // less than 3 % apart: leave it
+    void theirs(uint32_t variant, uint32_t left_ppm) { variant_ = variant, left_ = left_ppm; }
+    void begin(uint32_t key, bool late) {
+        active_ = late && key != done_key_;
+        measured_ = false;
+        owed_ = 0;
+        if (active_) done_key_ = key;
+    }
+    // What to put in the Bank now; call it only while the Bank is empty.
+    uint32_t step(uint32_t variant, int64_t hp, int64_t max) {
+        if (!active_ || !variant || variant != variant_ || hp <= 0 || max <= 0) return 0;
+        if (!measured_) {
+            measured_ = true;
+            const int64_t ours = std::min<int64_t>(hp * 1000000 / max, 1000000);
+            owed_ = ours > int64_t{left_} + kMinGapPpm ? static_cast<uint32_t>(ours - left_) : 0;
+        }
+        const uint32_t now = std::min(owed_, kMaxStepPpm);
+        owed_ -= now;
+        if (!owed_) active_ = false;
+        return now;
+    }
+    void end() { active_ = false, variant_ = 0, left_ = 0, owed_ = 0; }
+    void clear() { end(), done_key_ = 0; }
+
+private:
+    uint32_t variant_ = 0, left_ = 0, done_key_ = 0, owed_ = 0;
+    bool active_ = false, measured_ = false;
 };
 
 // The blows of the partner we put in must never come back to them as ours. The game makes no damage receipt for

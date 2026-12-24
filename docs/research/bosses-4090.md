@@ -34,12 +34,26 @@ the 4090 parser (`troc_layout.py`), its meaning comes from captures of an older 
 
 - Seven hosts sent copies of real bosses (Ludvig, awakened Ludvig, Myurdin, the Forgotten General, Kliff's Clone): bosses load as record type 3.
 - DARKL, 0.5.135, game 4090: our blows on `Boss_ReedDevil_DualSword` (55504) gave damage receipts, which the link needs.
-- No log shows a cutscene message or two players at one boss: those parts stay unproven.
+- 12-23, 0.5.142/0.5.143: the cutscene message is real (many `cutscene ... starts` / `ends`, igorg + AncchieTa see each
+  other's). No log shows two players at one boss yet (`Boss link: ON`): that part stays unproven.
+
+## Boss copies that never appeared (fixed in 0.5.148)
+
+Every copy of Ludvig and Myurdin, most black bears and some guards never came on the guest's screen: 219 of 219 whose
+load carries the "restart my saved action" flag (`[[CC+0x40]+0x30]` = 1), always with the game error "loginCharacter"
+code 0x349EFD61. `0x9D0E80` restarts that action (`0x9D0170`), the restart fails for a copy, and `0x6297C0` drops the
+actor. With 0 it returns "no error" at once (`0x9D0EF3`). So the mod sets it to 0 on enemy copies, in the hook at the
+function's start. Five such copies also ended the hiding of the guest's own enemies for the whole session; now it
+pauses 3 minutes and is tried again, twice. **Read from the game's code, not yet seen in the game**: look for
+`does not restart its saved action` followed by `has its action` for the same copy, and no `loginCharacter` error.
 
 ## Known limits
 
 - The two bosses move on their own: the partner may seem to strike at the air.
-- Joining a fight late: the HP already lost is not made up.
+- Joining a fight late (0.5.148): the second player's boss comes down to what the first one's had left, 2 % every 0.2 s,
+  once per boss, both on 0.5.148.
+- A boss near the host shows on the guest's screen once it fights, not before: hiding the guest's own boss for it could
+  break the guest's quest.
 - Record type 4 (named characters) is linked but never copied; vehicles (5: dragons, tanks) are neither.
 - The variant list is from build 2976: bosses added since are treated as ordinary enemies.
 

@@ -203,7 +203,9 @@ bool removed_since(uint32_t key, uint64_t from) {
 SuppressSettings g_set;
 EnemyZoneMachine g_zone;
 bool g_lab_on = false, g_lab_key_was = false;
-std::atomic<bool> g_broken{false};  // the breaker tripped: no hiding for the rest of the session
+std::atomic<bool> g_broken{false};  // the breaker tripped: no hiding for the rest of the session (or until g_retry_ms)
+uint64_t g_retry_ms = 0;            // copies were missing: hiding is tried again then (0 = not)
+int g_retries = 0;                  // both: suppress_tick only
 bool g_echo_told = false;
 
 enemy_load::ZoneRules rules_locked() { return {g_caution.load(), g_learnt}; }
@@ -1091,12 +1093,21 @@ std::optional<proto::EnemyZoneMsg> suppress_tick(const ZoneInput& in) {
     if (const uint32_t came = g_copies_came.load(), missing = g_copies_missing.load();
         !g_broken && !g_dry && g_zone.on() && too_many_copies_missing(came, missing)) {
         g_broken = true;
-        log::warn("Suppress: {} of the host's {} enemies did not appear here: hiding is off for this session and "
-                  "your own enemies are given back", missing, came + missing);
+        const bool again = g_retries < kCopiesMissingRetries;
+        if (again) ++g_retries, g_retry_ms = now + kCopiesMissingPauseMs;
+        log::warn("Suppress: {} of the host's {} enemies did not appear here: hiding is off {} and "
+                  "your own enemies are given back", missing, came + missing,
+                  again ? "for 3 minutes" : "for this session");
         if (auto msg = apply(g_zone.stop(EnemyZoneMachine::Why::Stopped, true, now))) out = msg;
     }
-    if (g_breaker_tripped.exchange(false) && !g_broken) {
+    if (g_broken && g_retry_ms && now >= g_retry_ms) {
+        g_retry_ms = 0;
+        g_broken = false;
+        log::info("Suppress: hiding is tried again ({} of {})", g_retries, kCopiesMissingRetries);
+    }
+    if (g_breaker_tripped.exchange(false) && (!g_broken || g_retry_ms)) {
         g_broken = true;
+        g_retry_ms = 0;  // this one is for good
         log::warn("Suppress: BREAKER: the same enemies keep coming back (or more than 60 loads a minute were "
                   "dropped): hiding is off for this session and your enemies are given back");
         if (auto msg = apply(g_zone.stop(EnemyZoneMachine::Why::Stopped, true, now))) out = msg;

@@ -40,6 +40,11 @@ constexpr bool too_many_copies_missing(uint32_t came, uint32_t missing) {
     return missing >= kMinCopiesMissing && uint64_t{missing} * 3 >= came;
 }
 
+// Then hiding pauses and is tried again (0.5.148; before, one bad camp or loading screen ended it for the whole
+// session and both players saw different enemies from there on), at most this often.
+inline constexpr uint64_t kCopiesMissingPauseMs = 180000;
+inline constexpr int kCopiesMissingRetries = 2;
+
 class EnemyZoneMachine {
 public:
     static constexpr uint64_t kOnAfterMs = 2000;    // within on_m that long

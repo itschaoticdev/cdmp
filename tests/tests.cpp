@@ -1589,6 +1589,7 @@ int main() {
     test_frame_event();
     test_boss_share_wire();
     test_boss_share_bank();
+    test_boss_share_catch_up();
     test_boss_share_echo();
     test_quest_share_wire();
     test_quest_share_inbox();
