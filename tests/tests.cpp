@@ -1,6 +1,7 @@
 ﻿// Unit tests for the protocol and the client session state machine.
 // No framework: each CHECK prints the failing line and the run exits non-zero.
 
+#include <random>
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -60,6 +61,7 @@
 #include "common/reliable.h"
 #include "common/relay.h"
 #include "common/relay_transport.h"
+#include "common/party.h"
 #include "common/room_code.h"
 #include "common/room_list.h"
 #include "common/save_backup.h"
@@ -1465,6 +1467,7 @@ void test_enemy_zone_machine() {
 
 #include "relay_tests.inc"
 #include "relay_rooms_tests.inc"
+#include "party_tests.inc"
 #include "session_refuse_tests.inc"
 #include "room_list_tests.inc"
 #include "layout_tests.inc"
@@ -1524,6 +1527,12 @@ int main() {
     test_relay_waiting_guests();
     test_relay_alone_advice();
     test_relay_transport_rooms();
+    test_party_frames();
+    test_party_room_of_three();
+    test_party_join_time();
+    test_party_versions();
+    test_party_flood();
+    test_party_refused();
     test_session_game_data();
     test_clock_mapper();
     test_equip_state();
