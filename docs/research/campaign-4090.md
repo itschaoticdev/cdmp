@@ -22,12 +22,20 @@ it is in progress there. Their call cannot be used on 4090: the advance routine 
 | model we follow: the timed-step handler, and finish-by-key (timed steps only) | 0x30A9960, 0x2D46F10 |
 
 Steps in progress: hash at quest manager +0x140 (u32 buckets, u32 count, +0x10 buckets of 0x100 bytes, +0x18 nodes);
-node +4 key, +8 record (0xD8 bytes). Record +0x28 key, +0xCD != 0 = a kind the game ends through 0x2D57650: refused.
+node +4 key, +8 record (0xD8 bytes). Record +0x28 key, +0x7C count so far, +0xCD state.
+
+**State (+0xCD), corrected 2026-12-24.** 0 complete, 1 running, 2 not begun, 3 locked. 0x1BB6450 `(record, u8* op, u16
+index, u32 n, pos*, time)` changes it: op 0 begin (2 -> 1), 1 complete (-> 0; not from 3, nor from 2 if info +0x12), 2 set
+the count, 3 add to it (complete at info +0x2C), 4 start over. Its callers then call finish (0x2D577C0) if the state is 0,
+else 0x2D57650, which stores the record and tells the client. We had read "not 0" as "another kind of step" and refused
+it, so 0.5.138-0.5.149 refused every step that was in progress (logs: 2 of 2 answers for one, code 0xFFFFFFFF), and the
+simulator had the same mistake (its steps began at 0). Since 0.5.150 the copy of the record is completed as op 1 does it;
+`cdmp_quest_sim` compares that with the real 0x1BB6450 for every state.
 
 ## What it does not do
 
 No shared bosses, cutscenes or places; no step is started or skipped; a step the other player does not have in progress
-within 60 s is dropped. Players at different points of the story get nothing from each other.
+within about ten minutes is dropped (0.5.150; 60 s before). Players at different points of the story get nothing from each other.
 
 ## Test, in this order (back up saves first)
 
@@ -44,10 +52,12 @@ count) is done in that player's own game (0x2D58530). Keys with steps of their o
 
 ## Audit 2026-12-23: known limits
 
-- Go-to steps reached within 10 s after a loading screen (fast travel) are not shared; the log says so. If test 1 shows
-  that loading a save finishes no steps, the 10 s can go.
-- A partner more than 60 s behind misses the step and has to do it themselves.
-- Not known until tested: finishing a step while the other player is in a dialogue or cutscene of that same step.
+- Loading a save does finish steps (igorg 12-24: eight at once); those, and any in the 10 s after it, are not shared. The
+  story's own loading screens and fast travel are told apart by our character being in the world as they begin
+  (0.5.150; before, their steps were lost too: 8 of 17 in the logs were real).
+- A partner more than about ten minutes behind misses the step and has to do it themselves.
+- Not during our own cutscene or boss fight, nor in the 10 s after it. A dialogue is not noticed: not known until tested.
+- A lost connection keeps both queues for 10 minutes if the same player (by name) is back.
 - An error inside the game's routine is caught and switches the feature off. In the simulation the game's own cleanup
   released its lock; the world handle we asked for stays held until the game closes: restart, and use the backup if the
   save is wrong. Only the newest 5 backups are kept.

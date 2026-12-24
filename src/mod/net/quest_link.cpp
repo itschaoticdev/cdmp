@@ -90,6 +90,16 @@ bool is_single_step(uint32_t key) {
     return index && key_of_index(at<uint16_t>(index)) == key;
 }
 
+// Mission info +0x12: a step that has to be begun before it can be completed. Call under __try.
+bool must_begin_first(uint32_t key) {
+    using InfoFn = const uint8_t*(__fastcall*)(uintptr_t table, uint32_t index);
+    const uintptr_t table = at<uintptr_t>(g_base + off::kMissionTable);
+    const uintptr_t index = find_in_map(table + off::kMissionTable_ByKey, key);
+    const uint8_t* info =
+        index ? reinterpret_cast<InfoFn>(g_base + off::kMissionInfoOf)(table, at<uint16_t>(index)) : nullptr;
+    return !info || info[off::kMissionInfo_BeginFirst] != 0;
+}
+
 // The game's step record as far as the finish routine reads it (scalars only: a plain copy is enough).
 struct Finish {
     uintptr_t user = 0;
@@ -130,11 +140,18 @@ void finish_step(Finish* f) {
                 if (!found) {
                     f->outcome = Outcome::NotUnderWay;
                 } else if (at<uint32_t>(reinterpret_cast<uintptr_t>(f->record) + 0x28) != f->key ||
-                           f->record[0xCD] != 0 || !is_single_step(f->key)) {
-                    f->outcome = Outcome::Refused;  // not the record we think, a kind the game ends another way, or
-                                                    // a whole quest
+                           f->record[off::kStepRecord_State] > quest_share::kStepLocked || !is_single_step(f->key)) {
+                    f->outcome = Outcome::Refused;  // not the record we think, or a whole quest
                     f->code = 0xFFFFFFFF;
+                } else if (const uint8_t state = f->record[off::kStepRecord_State];
+                           !quest_share::can_complete(state, must_begin_first(f->key))) {
+                    f->outcome = Outcome::NotUnderWay;  // locked or not begun: later, perhaps
+                    f->code = state;
                 } else {
+                    // What the game's own "complete" operation does to the record before it calls the finish
+                    // routine (exe+0x1BB6450, operation 1). Until 0.5.150 only a record already in this state was
+                    // accepted, which one in progress never is: every shared step was refused.
+                    f->record[off::kStepRecord_State] = quest_share::kStepComplete;
                     uint32_t result = 0xFFFFFFFF;
                     reinterpret_cast<FinishFn>(g_base + off::kQuestFinishStep)(manager, &result, f->user, f->record, 0);
                     f->code = result;

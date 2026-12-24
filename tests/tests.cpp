@@ -1631,6 +1631,7 @@ int main(int argc, char** argv) {
     test_quest_share_wire();
     test_quest_share_inbox();
     test_quest_share_outbox();
+    test_quest_share_state();
     test_mod_list_wire();
     test_mod_list_diff();
     test_plugin_channels();

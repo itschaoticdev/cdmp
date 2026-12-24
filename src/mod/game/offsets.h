@@ -599,6 +599,8 @@ inline constexpr uint32_t kMissionInfo_Children = 0x38;    // u32: how many step
 inline constexpr uint32_t kMissionTable_ByKey = 0x58;      // hash key -> node (+4 key, +8 u16 index), same layout as below
 inline constexpr uint32_t kQuestManager_UnderWay = 0x140;  // hash of steps in progress, by key
 inline constexpr uint32_t kStepRecordSize = 0xD8;          // +0x28 key
+inline constexpr uint32_t kStepRecord_State = 0xCD;        // u8, quest_share.h StepState
+inline constexpr uint32_t kMissionInfo_BeginFirst = 0x12;  // u8
 inline constexpr uint16_t kOpMissionTriggerInOutReq = 3042;
 
 }  // namespace cdmp::game::build_4090

@@ -210,7 +210,8 @@ void build_world() {
     replace(0x6FA9E0, fn(&quest_info));
     for (uintptr_t r : {0x1D5F320, 0x1D5D110, 0x2D4FEC0, 0x2D53560, 0x1D60B20, 0x1D601B0, 0x1D60A90}) replace(r, fn(&nothing));
 }
-void start_step(uint32_t key, uint8_t kind = 0) {
+// As in the game: a step in progress is in state 1 (never 0, which means complete).
+void start_step(uint32_t key, uint8_t kind = 1) {
     const uintptr_t r = g_under_way.add(key, 0xD8);
     put(r + 0x28, key);
     put(r + 0xCD, kind);
@@ -292,14 +293,44 @@ int main(int argc, char** argv) {
         EXPECT(g_quest_done == 1 && balanced());
     }
 
-    // 6. Refused, untouched: a whole quest, and a step of the kind the game ends another way.
+    // 6. Refused, untouched: a whole quest. Waits: a step that is locked, or has to be begun first.
     const size_t states = g_states.size();
     g_done.clear();
     start_step(100);
     EXPECT(ask(100).outcome == Outcome::Refused);
     g_under_way.erase(102);
-    start_step(102, 1);
+    start_step(102, 3);
+    a = ask(102);
+    EXPECT(a.outcome == Outcome::NotUnderWay && a.code == 3 && g_states.size() == states && balanced());
+    g_under_way.erase(102);
+    start_step(102, 9);
     EXPECT(ask(102).outcome == Outcome::Refused && g_states.size() == states && balanced());
+    g_under_way.erase(102);
+    start_step(102, 2);
+    const uintptr_t info102 = *reinterpret_cast<uintptr_t*>(*reinterpret_cast<uintptr_t*>(g_table + 0x18) + 3 * 0x30 + 0x20);
+    put<uint8_t>(info102 + off::kMissionInfo_BeginFirst, 1);
+    a = ask(102);
+    EXPECT(a.outcome == Outcome::NotUnderWay && a.code == 2 && g_states.size() == states && balanced());
+    // Our rule and result against the game's own "complete" operation, for every state.
+    for (int begin_first = 0; begin_first < 2; ++begin_first) {
+        put<uint8_t>(info102 + off::kMissionInfo_BeginFirst, static_cast<uint8_t>(begin_first));
+        for (uint8_t state = 1; state <= 3; ++state) {
+            using ApplyFn = bool(__fastcall*)(void* record, const uint8_t* op, uint16_t index, uint32_t n, const float* pos, uint64_t now);
+            alignas(16) uint8_t r[0x100] = {}, was[0x100];
+            r[0xCD] = state, r[0xCE] = 1;
+            put<uint32_t>(reinterpret_cast<uintptr_t>(r) + 0x7C, 5);
+            std::memcpy(was, r, sizeof r);
+            const uint8_t complete = 1;
+            const float pos[3] = {};
+            reinterpret_cast<ApplyFn>(B + 0x1BB6450)(r, &complete, 3, 0, pos, 0);
+            EXPECT((r[0xCD] == 0) == quest_share::can_complete(state, begin_first != 0));
+            if (r[0xCD] == 0) {
+                was[0xCD] = 0;  // all we change is all the game changes
+                EXPECT(std::memcmp(r, was, sizeof r) == 0);
+            }
+        }
+    }
+    put<uint8_t>(info102 + off::kMissionInfo_BeginFirst, 0);
 
     // 7. The game says it is already done: its refusal comes back.
     start_step(101);

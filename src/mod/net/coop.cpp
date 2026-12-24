@@ -163,9 +163,10 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
         if (mods_noticed_) render::hud_notice(render::NoticeSlot::Mods, "", false);
         if (quest_told_) render::hud_notice(render::NoticeSlot::Chat, "", false);
         mods_sent_ = mods_noticed_ = false;
+        // The quest steps under way stay for a while: the same player is often back in seconds.
         quest_hello_sent_ = quest_partner_ = quest_told_ = false;
-        quests_in_.clear();
-        quests_out_.clear();
+        quests_out_.link_lost();
+        quest_lost_ms_ = now_ms;
         reset_boss();
     }
     if (!was_connected_ && connected) {
@@ -186,10 +187,16 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
         }
         ordered_out_ = 0;  // the new partner's channel starts from scratch
         mods_sent_ = mods_noticed_ = false;  // a new partner gets our mod list and we compare theirs
-        // Nor do the old partner's quest steps, or their word that they share, count for the new one.
+        // Nor do another partner's quest steps count for the new one, or anybody's word that they share.
         quest_hello_sent_ = quest_partner_ = quest_told_ = false;
-        quests_in_.clear();
-        quests_out_.clear();
+        if (session_.peer_name() == quest_name_ && (!quest_lost_ms_ || now_ms - quest_lost_ms_ < kQuestKeepMs)) {
+            quests_out_.link_lost();
+        } else {
+            quests_in_.clear();
+            quests_out_.clear();
+        }
+        quest_name_ = session_.peer_name();
+        quest_lost_ms_ = 0;
         reset_boss();
         partner_ = session_.peer_name();
         // Our own copy through cdmp_peer stands where we stand and keeps
@@ -1401,11 +1408,14 @@ bool CoopLink::accepts(proto::EventKind kind) const {
 }
 
 void CoopLink::update_quests(bool linked, uint32_t now_ms) {
-    quests_out_.note_loading(sniffer_world_loading(), now_ms);
+    quests_out_.note_loading(sniffer_world_loading(), local_in_world_, now_ms);
+    const bool back_soon = quest_lost_ms_ && now_ms - quest_lost_ms_ < kQuestKeepMs;
     for (const uint32_t key : quest_link_take_finished()) {
         const bool settled = quests_out_.settled();
-        log::info("Shared quests: our step {:08X} finished{}", key, settled ? "" : " (at a loading screen: not shared)");
-        if (linked && quest_link_shared()) quests_out_.add(key, now_ms);
+        log::info("Shared quests: our step {:08X} finished{}", key, settled ? "" : " (while a save loads: not shared)");
+        if (!settled) continue;
+        if ((linked || back_soon) && quest_link_shared()) quests_out_.add(key, now_ms);
+        quests_in_.finished_here(key, now_ms);
     }
     QuestAnswer a;
     if (quest_link_take_answer(a)) {
@@ -1426,6 +1436,7 @@ void CoopLink::update_quests(bool linked, uint32_t now_ms) {
     }
     // Nothing goes in or out before this session's save backup is complete.
     if (!linked || !quest_link_shared() || !save_backup_done()) return;
+    if (!session_.reliable_pending()) quests_out_.confirmed();
     if (!quest_hello_sent_ && session_.send_reliable(proto::RelKind::Quest, quest_share::encode({}), now_ms)) {
         quest_hello_sent_ = true;
         quest_wait_ms_ = now_ms;
@@ -1450,10 +1461,17 @@ void CoopLink::update_quests(bool linked, uint32_t now_ms) {
         }
         quests_out_.sent();
     }
-    if (!local_in_world_ || !quests_out_.settled() || !quest_link_idle()) return;
+    if (!local_in_world_ || quests_out_.loading() || !quests_out_.settled() || !quest_link_idle()) return;
     // Not in the middle of our own cutscene or boss fight: the stage under way ends its step itself. What still
     // is in progress afterwards is finished then.
-    if (boss_link_cutscene() || boss_link_fight()) return;
+    if (boss_link_cutscene() || boss_link_fight()) {
+        quest_busy_ms_ = now_ms ? now_ms : 1;
+        return;
+    }
+    // The game ends the step (and moves the player on) a few seconds after the cutscene, not with it (2.1 s in the
+    // logs): not in between, or its own ending finds the step already done.
+    if (quest_busy_ms_ && now_ms - quest_busy_ms_ < kQuestAfterStageMs) return;
+    quest_busy_ms_ = 0;
     if (const auto key = quests_in_.next(now_ms)) quest_link_ask(*key);
 }
 
@@ -1575,7 +1593,7 @@ void CoopLink::on_quest(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
         if (!quest_partner_ && quest_told_) quest_told_ = false;  // later than we waited: now it is on after all
         quest_partner_ = true;
     } else if (quest_link_shared() && !quests_in_.add(m->key, now_ms)) {
-        log::info("Shared quests: '{}' finished step {:08X}: already waiting, or too many", partner_, m->key);
+        log::info("Shared quests: '{}' finished step {:08X}: just finished here, already waiting, or too many", partner_, m->key);
     }
 }
 

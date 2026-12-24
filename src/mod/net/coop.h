@@ -126,6 +126,11 @@ private:
     bool quest_hello_sent_ = false;
     bool quest_partner_ = false;
     uint32_t quest_wait_ms_ = 0;  // when we told the partner that we share
+    static constexpr uint32_t kQuestKeepMs = 600000;
+    static constexpr uint32_t kQuestAfterStageMs = 10000;
+    uint32_t quest_busy_ms_ = 0;  // our cutscene or boss fight was still on (0 = long ago)
+    std::string quest_name_;      // whose steps quests_in_ / quests_out_ hold...
+    uint32_t quest_lost_ms_ = 0;  // ...since when they are gone (0 = here)
     bool quest_told_ = false;     // the player was told whether sharing works with this partner
     bool mods_sent_ = false;
     bool mods_noticed_ = false;
