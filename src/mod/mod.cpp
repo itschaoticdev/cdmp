@@ -36,6 +36,7 @@
 #include "mod/game/player_reader.h"
 #include "mod/game/safe_memory.h"
 #include "mod/log.h"
+#include "mod/other_games.h"
 #include "mod/net/menu_pause.h"
 #include "mod/net/quest_link.h"
 #include "mod/net/voice_chat.h"
@@ -1731,6 +1732,10 @@ DWORD WINAPI worker(LPVOID) {
         bool second_game = false;
         if (in_game) {
             static HANDLE s_instance = nullptr;
+            // Kept as well: tells whether the mod is already in this very process (two loaders).
+            static HANDLE s_here = CreateMutexW(
+                nullptr, FALSE, std::format(L"Local\\CDMP-CrimsonDesert-Game-{}", GetCurrentProcessId()).c_str());
+            const bool twice_here = s_here && GetLastError() == ERROR_ALREADY_EXISTS;
             const auto take = [] {
                 HANDLE h = CreateMutexW(nullptr, FALSE, L"Local\\CDMP-CrimsonDesert-Game");
                 if (h && GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -1750,6 +1755,21 @@ DWORD WINAPI worker(LPVOID) {
                 Sleep(ms);
             });
             second_game = !turn.ours;
+            if (second_game) {
+                // A game frozen while closing holds the place for good; it is no second player. The mod twice in
+                // this one game is no reason to go on, though.
+                const auto others = other_games();
+                for (const auto& o : others) {
+                    log::info("Start-up: other game process {}: running {} s, window {}", o.pid,
+                              o.age_s ? std::to_string(*o.age_s) : "?", o.window ? "yes" : "no");
+                }
+                if (others.empty()) log::info("Start-up: no other game process found");
+                if (!twice_here && !single_game::really_running(others)) {
+                    second_game = false;
+                    s_instance = CreateMutexW(nullptr, FALSE, L"Local\\CDMP-CrimsonDesert-Game");
+                    log::warn("Start-up: the last Crimson Desert froze while closing (no window); going on as usual");
+                }
+            }
             if (turn.ours && turn.waited_ms) {
                 log::info("Start-up: the last Crimson Desert is gone after {:.1f} s; going on as usual",
                           turn.waited_ms / 1000.0);
@@ -1762,7 +1782,9 @@ DWORD WINAPI worker(LPVOID) {
                     [](LPVOID) -> DWORD {
                         MessageBoxW(nullptr,
                                     L"Crimson Desert is already running on this PC.\n\nThis second copy of the game "
-                                    L"stays offline so the two do not get in each other's way. Close one of them.",
+                                    L"stays offline so the two do not get in each other's way.\n\nClose both, and start the game "
+                                    L"again. If you only see one, open Task Manager and end the other "
+                                    L"CrimsonDesert.exe there.",
                                     L"Crimson Desert Multiplayer", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
                         return 0;
                     },

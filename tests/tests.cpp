@@ -15,6 +15,9 @@
 #include <limits>
 #include <vector>
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "common/overlay_guard.h"
 #include "common/byte_ring.h"
 #include "common/character_no.h"
@@ -70,6 +73,11 @@
 #include "common/traffic_stats.h"
 #include "common/update_manifest.h"
 #include "common/udp.h"
+
+#include "mod/other_games.h"  // brings windows.h: last
+#undef near
+#undef far
+#undef small
 
 using namespace cdmp;
 
@@ -1503,7 +1511,11 @@ void test_enemy_zone_machine() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1 && std::string_view(argv[1]) == "--sleep") {  // single_game_tests.inc
+        Sleep(20000);
+        return 0;
+    }
     test_pattern();
     test_character_no();
     test_copy_place();

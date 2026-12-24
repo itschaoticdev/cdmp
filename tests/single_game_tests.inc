@@ -1,11 +1,5 @@
 // One game at a time on a PC (common/single_game.h), with the real Windows mutex the mod uses.
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-
 static void test_single_game() {
     namespace sg = single_game;
     const std::wstring name = L"Local\\CDMP-test-single-game-" + std::to_wstring(GetCurrentProcessId());
@@ -40,4 +34,40 @@ static void test_single_game() {
     CloseHandle(first);
     CHECK(take());
     CloseHandle(ours);
+
+    // Still taken after the wait: is it really another game?
+    using G = sg::OtherGame;
+    const auto real = [](std::vector<G> v) { return sg::really_running(v); };
+    CHECK(!real({}));                      // no such process: something else kept the name
+    CHECK(!real({{1, 21600, false}}));     // froze while closing, hours ago
+    CHECK(real({{1, 21600, true}}));       // a game with its window
+    CHECK(real({{1, 1, false}}));          // just started (LA Luka: two within a second)
+    CHECK(real({{1, sg::kWindowByS - 1, false}}) && !real({{1, sg::kWindowByS, false}}));
+    CHECK(real({{1, std::nullopt, false}}));  // may not ask: assume it runs
+    CHECK(real({{1, 21600, false}, {2, 21600, true}}));
+
+    // The real process list: a second copy of this exe, without a window, and gone when it ends.
+    wchar_t self[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::wstring cmd = L"\"" + std::wstring(self) + L"\" --sleep";
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    CHECK(CreateProcessW(self, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi));
+    if (pi.hProcess) {
+        const auto find = [&]() -> std::optional<G> {
+            for (const auto& g : other_games()) {
+                if (g.pid == pi.dwProcessId) return g;
+            }
+            return std::nullopt;
+        };
+        const auto g = find();
+        CHECK(g && g->age_s && *g->age_s < 30 && !g->window);
+        TerminateProcess(pi.hProcess, 0);
+        WaitForSingleObject(pi.hProcess, 5000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        CHECK(!find());
+    }
+    for (const auto& g : other_games()) CHECK(g.pid != GetCurrentProcessId());
 }

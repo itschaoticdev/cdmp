@@ -6,6 +6,8 @@
 // hour offline, while the host waited alone in the room).
 
 #include <cstdint>
+#include <optional>
+#include <span>
 
 namespace cdmp::single_game {
 
@@ -28,6 +30,24 @@ Turn wait_for_turn(Take&& take, Pause&& pause, uint32_t wait_ms = kWaitMs, uint3
         t.waited_ms += step_ms;
     }
     return t;
+}
+
+// Another CrimsonDesert.exe on this PC, once the wait is over and the place is still taken.
+struct OtherGame {
+    uint32_t pid = 0;
+    std::optional<uint32_t> age_s;  // how long it has been running; unknown = we may not ask
+    bool window = false;            // it has a visible window
+};
+
+inline constexpr uint32_t kWindowByS = 120;  // a game that really runs shows its window long before this
+
+// A game that froze while closing keeps its process, without a window, for hours (12-24, hmg5: offline again six
+// hours later). That one is not a second player. Anything that may be a real game still counts.
+inline bool really_running(std::span<const OtherGame> others) {
+    for (const auto& o : others) {
+        if (o.window || !o.age_s || *o.age_s < kWindowByS) return true;
+    }
+    return false;
 }
 
 }  // namespace cdmp::single_game
