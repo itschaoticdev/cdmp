@@ -72,6 +72,12 @@ public:
     // Kicked or banned by the host: no more Joins until retry_again().
     bool stopped() const { return stopped_; }
     void retry_again();
+    // How long the relay has said nothing (refusals count as answers); from the first poll if it never did.
+    uint32_t silent_ms() const { return polled_ ? now_ms_ - (last_heard_ms_ ? last_heard_ms_ : first_poll_ms_) : 0; }
+    // 0.5.145 (scorpion04, Hachiben 12-21..23: dozens of sessions as host with server=127.0.0.1 and no relay
+    // running there): the relay is this PC and nothing answers, so nobody can ever join.
+    static constexpr uint32_t kLocalSilentMs = 15000;
+    bool local_relay_silent() const { return !joined_ && relay_.is_loopback() && silent_ms() >= kLocalSilentMs; }
 
 private:
     // A frame from the relay; true (and n, slot) when it carried another player's data.
@@ -104,6 +110,8 @@ private:
     uint32_t last_join_ms_ = 0;
     uint32_t last_heard_ms_ = 0;
     uint32_t now_ms_ = 0;
+    uint32_t first_poll_ms_ = 0;
+    bool polled_ = false;
     std::vector<uint8_t> scratch_;
 };
 

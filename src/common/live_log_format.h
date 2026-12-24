@@ -53,6 +53,8 @@ bool log_shows_crash(std::string_view log_text);
 // session since 0.5.46): the module of another mod that faulted after "marked as a clean exit" - the game was
 // already quitting, so not a CDMP crash and not uploaded. "" if the log does not show that.
 std::string quit_crash_mod(std::string_view log_text);
+// 0.5.145: the log stops within 5 s of a fault in another mod, with no clean exit: that mod's name, else "".
+std::string stop_crash_mod(std::string_view log_text);
 // "1.0.0.3840" from the "Host version: ..." line, or "".
 std::string game_version_in_log(std::string_view log_text);
 

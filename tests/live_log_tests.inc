@@ -95,6 +95,14 @@ void test_live_crash_upload() {
     CHECK(live::quit_crash_mod("[x] ERR [T1] Fault 0xC0000005 at a.asi+0x10 (in another mod, not CDMP)\r\n"
                                "[x] INF [T1] Exit: the game is quitting; marked as a clean exit\r\n").empty());
     CHECK(live::quit_crash_mod("no faults").empty());
+    // 0.5.145: the log just stops after another mod's fault.
+    const std::string stop = "[23:59:58.100] ERR [T4] Fault 0xC0000005 at a b.asi+0x10 reading 0x0 (thread 4; in another mod, not CDMP)\r\n";
+    CHECK(live::stop_crash_mod(stop) == "a b.asi");
+    CHECK(live::stop_crash_mod(stop + "[00:00:02.000] INF [T1] x\r\n[00:0") == "a b.asi");  // past midnight, cut-off line
+    CHECK(live::stop_crash_mod(stop + "[00:00:09.000] INF [T1] x\r\n").empty());            // it played on
+    CHECK(live::stop_crash_mod(stop + "[23:59:59.000] INF [T1] marked as a clean exit\r\n").empty());
+    CHECK(live::stop_crash_mod(stop + "[23:59:59.000] ERR [T1] Fault 0xC0000005 at exe+0x1 reading\r\n").empty());
+    CHECK(live::stop_crash_mod("").empty() && live::stop_crash_mod(" Fault 0x").empty());
     CHECK(live::game_version_in_log(log) == "1.0.0.3840");
     CHECK(live::game_version_in_log("nothing").empty());
 

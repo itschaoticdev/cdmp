@@ -562,6 +562,7 @@ void run_network(const Config& cfg, LocalSource& local) {
     uint32_t last_busy_reply = 0;  // host: "room full" answers to other players, at most 1/s
     bool relay_stop_seen = false;
     bool relay_waiting_seen = false;
+    bool local_relay_told = false;
     bool relay_full_seen = false;  // 0.5.101: RoomFull was on the overlay only
     uint32_t relay_ready_ms = 0;   // 12-13: last time the relay had us in the room
     uint32_t relay_alone_since = 0;  // 0.5.98: guest alone in a room nobody hosts, since (now_ms)
@@ -684,6 +685,22 @@ void run_network(const Config& cfg, LocalSource& local) {
             session.stop(why, now_ms());
         }
         if (relay && !relay->stopped()) relay_stop_seen = false;
+        if (relay && relay->local_relay_silent() != local_relay_told) {
+            local_relay_told = !local_relay_told;
+            if (local_relay_told) {
+                log::warn("Network: the relay is set to this PC and nothing answers there, so nobody can join. Start "
+                          "your own relay program, or go back to the normal relay: in cdmp.ini, under [relay], leave "
+                          "server= empty; if the launcher puts it back, close it and set \"Relay\" to \"{}\" in "
+                          "%APPDATA%\\CDMP\\launcher.json. Then restart the game.", kDefaultRelay);
+                render::hud_notice(render::NoticeSlot::Relay,
+                                   "nobody can join you: the relay is set to this PC and nothing answers there. In "
+                                   "cdmp.ini, leave server= empty and restart the game.",
+                                   true, 10 * 60 * 1000);  // the overlay may only show once in the world
+            } else {
+                log::info("Network: the relay on this PC answers now");
+                render::hud_notice(render::NoticeSlot::Relay, "", false);
+            }
+        }
         // 12-12: both friends picked Join; the relay says another guest waits on this code.
         if (relay && !host) {
             const uint8_t others = relay->last_status() == net::relay::Status::NoHost ? relay->other_guests_waiting() : 0;

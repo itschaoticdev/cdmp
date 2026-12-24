@@ -106,6 +106,14 @@ void upload_previous_crash() {
         return;
     }
     if (!live::log_shows_crash(tail)) return;
+    // The log still goes to us: here the fault is only the likely cause.
+    if (const std::string m = live::stop_crash_mod(tail); !m.empty()) {
+        log::warn("Last exit: the game stopped right after an error in {} (another mod, not CDMP)", m);
+        render::hud_notice(render::NoticeSlot::QuitCrash,
+                           "Last time the game stopped right after an error in " + m +
+                               " (another mod, not CDMP). If it happens again, turn it off under Mods in the launcher.",
+                           true, 10 * 60 * 1000);
+    }
     const uint64_t id = live::fnv1a(tail);
     char idhex[20];
     std::snprintf(idhex, sizeof idhex, "%016llx", static_cast<unsigned long long>(id));

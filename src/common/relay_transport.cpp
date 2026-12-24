@@ -212,6 +212,10 @@ void RelayTransport::retry_again() {
 
 void RelayTransport::poll(uint32_t now_ms) {
     now_ms_ = now_ms;
+    if (!polled_) {
+        polled_ = true;
+        first_poll_ms_ = now_ms;
+    }
     if (joined_ && last_heard_ms_ && now_ms - last_heard_ms_ > kRelaySilentMs) {
         joined_ = false;
         set_mask(0);

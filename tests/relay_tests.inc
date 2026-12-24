@@ -270,6 +270,20 @@ void test_relay_transport_loopback() {
         for (const auto& o : out) relay_sock.send_to(o.to, o.bytes);
         out.clear();
     };
+    {
+        // 0.5.145: server=127.0.0.1 with nothing answering there.
+        net::UdpSocket dead;
+        CHECK(dead.open(0, true));
+        net::RelayTransport lone;
+        CHECK(lone.open(net::Endpoint::loopback(dead.local_port()), code, true));
+        CHECK(!lone.local_relay_silent());
+        lone.poll(5000);
+        CHECK(!lone.local_relay_silent());
+        lone.poll(5000 + net::RelayTransport::kLocalSilentMs - 1);
+        CHECK(!lone.local_relay_silent());
+        lone.poll(5000 + net::RelayTransport::kLocalSilentMs);
+        CHECK(lone.local_relay_silent());
+    }
     net::PeerAddr from;
     uint32_t now = 1;
     for (int step = 0; step < 50 && !(host.peer_present() && guest.peer_present()); ++step) {
@@ -280,6 +294,7 @@ void test_relay_transport_loopback() {
     }
     CHECK(host.ready() && guest.ready() && host.peer_present() && guest.peer_present());
     CHECK(!intruder.ready());  // another code: nobody hosts that room
+    CHECK(!host.local_relay_silent() && !intruder.local_relay_silent());  // joined; refused is an answer too
 
     const std::vector<uint8_t> hello = {'h', 'i', 0, 1, 2};
     CHECK(guest.send(net::PeerAddr::relay(), hello));

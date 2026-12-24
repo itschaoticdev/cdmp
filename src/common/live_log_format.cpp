@@ -214,6 +214,44 @@ std::string quit_crash_mod(std::string_view t) {
     return std::string(line.substr(name, plus - name));
 }
 
+namespace {
+// "[hh:mm:ss" at the start of the line holding `at`, in seconds; -1 if there is none.
+int line_seconds(std::string_view t, size_t at) {
+    const size_t nl = t.rfind('\n', at);
+    const size_t b = nl == std::string_view::npos ? 0 : nl + 1;
+    if (b + 9 > t.size() || t[b] != '[' || t[b + 3] != ':' || t[b + 6] != ':') return -1;
+    int v[3];
+    for (int i = 0; i < 3; ++i) {
+        const char h = t[b + 1 + 3 * i], l = t[b + 2 + 3 * i];
+        if (h < '0' || h > '9' || l < '0' || l > '9') return -1;
+        v[i] = (h - '0') * 10 + (l - '0');
+    }
+    return v[0] * 3600 + v[1] * 60 + v[2];
+}
+}  // namespace
+
+std::string stop_crash_mod(std::string_view t) {
+    if (t.find("marked as a clean exit") != std::string_view::npos) return {};
+    const size_t fault = t.rfind(" Fault 0x");
+    if (fault == std::string_view::npos) return {};
+    const std::string_view line = t.substr(fault, t.find('\n', fault) - fault);
+    if (line.find("in another mod") == std::string_view::npos) return {};
+    const size_t at = line.find(" at ");
+    const size_t plus = at == std::string_view::npos ? at : line.find("+0x", at);
+    if (plus == std::string_view::npos || plus - at > 84) return {};
+    // The last line with a time (a cut-off last line has none).
+    const int from = line_seconds(t, fault);
+    int to = -1;
+    for (size_t p = t.size(); p > fault && to < 0;) {
+        to = line_seconds(t, p - 1);
+        const size_t nl = t.rfind('\n', p - 1);
+        if (nl == std::string_view::npos) break;
+        p = nl;
+    }
+    if (from < 0 || to < 0 || (to - from + 86400) % 86400 > 5) return {};
+    return std::string(line.substr(at + 4, plus - at - 4));
+}
+
 bool log_shows_crash(std::string_view t) {
     if (t.find("Game error: \"[Crash]") != std::string_view::npos) return true;
     if (!quit_crash_mod(t).empty()) return false;  // another mod, after the game started quitting
