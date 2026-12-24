@@ -31,8 +31,9 @@ void ClientSession::tick(uint32_t now_ms) {
         return;
     }
 
-    if (now_ms - last_recv_ms_ >= timeout_ms_) {
-        event("peer timed out after " + std::to_string(timeout_ms_) + " ms; reconnecting");
+    const uint32_t timeout = timeout_now(now_ms);
+    if (now_ms - last_recv_ms_ >= timeout) {
+        event("peer timed out after " + std::to_string(timeout) + " ms; reconnecting");
         reset_to_connecting(now_ms);
         last_reason_ = proto::Reason::Timeout;
         return;
@@ -298,6 +299,10 @@ void ClientSession::on_datagram(std::span<const uint8_t> bytes, uint32_t now_ms,
     if (auto* pong = std::get_if<proto::Pong>(&packet->body)) {
         const float sample = static_cast<float>(now_ms - pong->origin_ms);
         stats_.rtt_ms = stats_.rtt_ms == 0.0f ? sample : stats_.rtt_ms * 0.8f + sample * 0.2f;
+        if (sample >= static_cast<float>(kSlowPingMs)) {
+            slow_seen_ = true;
+            slow_ms_ = now_ms;
+        }
     } else if (auto* state = std::get_if<proto::PlayerState>(&packet->body)) {
         remote_state_ = *state;
         ++stats_.remote_states;

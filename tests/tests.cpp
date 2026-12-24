@@ -239,6 +239,27 @@ void test_session_ping_rtt_and_timeout() {
     CHECK(h.count(proto::Type::Hello) == hellos + 1);
 }
 
+// 0.5.149: a slow line (a ping of 1 s or more) gets 15 s of silence, not 5; a good one keeps 5.
+void test_session_slow_line_timeout() {
+    Harness h;
+    h.session.tick(0);
+    h.deliver(proto::Welcome{"peer"}, 10);
+    h.session.tick(1010);
+    h.deliver(proto::Pong{1010}, 1409);  // 399 ms: far away, but not slow
+    CHECK(h.session.timeout_now(1409) == ClientSession::kTimeoutMs);
+    h.session.tick(2100);
+    h.deliver(proto::Pong{2100}, 5100);  // 3 s
+    h.session.tick(5100 + 14999);
+    CHECK(h.session.state() == ClientSession::State::Connected);
+    h.session.tick(5100 + 15000);
+    CHECK(h.session.state() == ClientSession::State::Connecting);
+    // The line is good again for a minute: back to 5 s. A raised timeout is never lowered by this.
+    CHECK(h.session.timeout_now(5100 + 59999) == ClientSession::kSlowTimeoutMs);
+    CHECK(h.session.timeout_now(5100 + 60000) == ClientSession::kTimeoutMs);
+    h.session.set_timeout_ms(60000);
+    CHECK(h.session.timeout_now(5200) == 60000);
+}
+
 void test_session_bye_and_garbage() {
     Harness h;
     h.session.tick(0);
@@ -1525,6 +1546,7 @@ int main(int argc, char** argv) {
     test_rejects_bad_input();
     test_session_handshake_and_retry();
     test_session_ping_rtt_and_timeout();
+    test_session_slow_line_timeout();
     test_session_bye_and_garbage();
     test_coop_messages();
     test_reliable_channel();

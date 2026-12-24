@@ -43,6 +43,12 @@ public:
     static constexpr uint32_t kMaxHelloRetryMs = 5000;  // ...up to this
     static constexpr uint32_t kPingIntervalMs = 1000;
     static constexpr uint32_t kTimeoutMs = 5000;
+    // 0.5.149 (0bly3 + CogepanCake 12-24): on a line with pings of 1-12 s the 5 s cut-off dropped the
+    // player 16 times in 16 minutes, and every reconnect sent everything again. After a ping this slow
+    // the silence allowed is kSlowTimeoutMs, until kSlowHoldMs went by without another one.
+    static constexpr uint32_t kSlowPingMs = 1000;
+    static constexpr uint32_t kSlowTimeoutMs = 15000;
+    static constexpr uint32_t kSlowHoldMs = 60000;
 
     using SendFn = std::function<void(const std::vector<uint8_t>&)>;
     using EventFn = std::function<void(const std::string&)>;
@@ -113,6 +119,11 @@ public:
     // ([net] debug_no_timeout). At least 1 s.
     void set_timeout_ms(uint32_t ms) { timeout_ms_ = ms < 1000 ? 1000 : ms; }
     uint32_t timeout_ms() const { return timeout_ms_; }
+    // The one in force at now_ms: longer on a slow line (kSlowPingMs).
+    uint32_t timeout_now(uint32_t now_ms) const {
+        const bool slow = slow_seen_ && now_ms - slow_ms_ < kSlowHoldMs;
+        return slow && timeout_ms_ < kSlowTimeoutMs ? kSlowTimeoutMs : timeout_ms_;
+    }
     const std::optional<proto::PlayerState>& remote_state() const { return remote_state_; }
     // Why we cannot connect or what is wrong with the peer's build ("" if
     // nothing): another protocol version, or another mod build.
@@ -176,6 +187,8 @@ private:
     uint32_t last_ping_ms_ = 0;
     uint32_t last_recv_ms_ = 0;
     uint32_t timeout_ms_ = kTimeoutMs;
+    bool slow_seen_ = false;  // a ping of kSlowPingMs or more came back...
+    uint32_t slow_ms_ = 0;    // ...last at this time
 };
 
 }  // namespace cdmp
