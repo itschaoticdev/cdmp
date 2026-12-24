@@ -37,7 +37,7 @@ the 4090 parser (`troc_layout.py`), its meaning comes from captures of an older 
 - 12-23, 0.5.142/0.5.143: the cutscene message is real (many `cutscene ... starts` / `ends`, igorg + AncchieTa see each
   other's). No log shows two players at one boss yet (`Boss link: ON`): that part stays unproven.
 
-## Boss copies that never appeared (NOT fixed: 0.5.148 only got past the first obstacle)
+## Boss copies that never appeared (0.5.148 first obstacle, 0.5.151 second; not yet seen in the game)
 
 Every copy of Ludvig and Myurdin, most black bears and some guards never came on the guest's screen: 219 of 219 whose
 load carries the "restart my saved action" flag (`[[CC+0x40]+0x30]` = 1), always with the game error "loginCharacter"
@@ -50,7 +50,21 @@ pauses 3 minutes and is tried again, twice. **Read from the game's code, not yet
 **12-24, first real try (0.5.148): it does not work.** 10 of 10 copies (Reed Devil minions, flag cleared) got past
 the restart with no `loginCharacter` error, but stayed at `state +5E 0x10 login +CF 0`, were never updated and were
 removed after 10 s. Four black bears without the flag (12-23, 0.5.142) stopped at the same place, so something after
-the restart holds them too. Not known what. 0.5.149 logs `login steps ... +90:` for such copies and for five that came.
+the restart holds them too. 0.5.149 logs `login steps ... +90:` for such copies and for five that came.
+
+**The second obstacle (0.5.151).** The actor pass `0xA2AAC0` asks every component of a logged-in actor (+0xC1) "still
+loading?" (vtable slot 17) and sets +0xCF only when all say no. Of 137 component tables one can say yes: `0x5BAA818`
+(comps+0xB0, the link to a scene), `0xB943B0`, byte +0x3E0. Its login (`0x972A0B0`) sets that when the load's byte
++0x320 says "wait until my scene starts", and only that scene clears it (`0x9729C70`). A copy's scene never runs on the
+other PC. 3 of 66 saved loads carry the mark, all three enemies a scene brought in; none of the 54 that worked does.
+The load of the Reed Devil minions was not saved, so for them it is the likely cause, not a proven one.
+- Both sides now take the mark (and the scene's hash, instance and id) out of a copy's load: `enemy_load::find_waits`.
+- The guest also hooks `0xB943B0` and clears +0x3E0 for enemy copies, on the game's own thread.
+- `0x62A320` (sets +0xC1) can wait for another actor too: key TransformSync +0x39C, 46 bytes before the load's last
+  Transform. 0 in all 66 loads; taken out if it names an actor of the host's world.
+
+**Look for** `no longer waits for its scene` or `was waiting for its scene: it comes in now`, then `has its action` for
+the same copy. If one still never comes: `login steps` (now with the scene and the tie) and `load dump (never came)`.
 
 ## Known limits
 

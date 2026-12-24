@@ -1503,6 +1503,7 @@ void test_enemy_zone_machine() {
 #include "room_list_tests.inc"
 #include "layout_tests.inc"
 #include "load_transform_tests.inc"
+#include "enemy_waits_tests.inc"
 #include "move_parent_tests.inc"
 #include "jump_confirm_tests.inc"
 #include "quick_chat_tests.inc"
@@ -1590,6 +1591,7 @@ int main(int argc, char** argv) {
     test_enemy_zone_machine();
     test_layout_physics_search();
     test_load_transform();
+    test_enemy_waits();
     test_move_parent();
     test_jump_confirm();
     test_edge_arrow();

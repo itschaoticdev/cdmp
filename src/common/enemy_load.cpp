@@ -184,6 +184,30 @@ Origin origin(std::span<const uint8_t> load) {
     return {OriginKind::None, 0, 0};
 }
 
+Waits find_waits(std::span<const uint8_t> load) {
+    Waits w;
+    size_t fits = 0, marked = 0, marked_at = 0;
+    for (size_t t = 0x40; t + 44 <= load.size(); ++t) {
+        const uint8_t* p = load.data() + t;
+        if (p[-4] > 1 || p[-3] > 1 || p[-2] > 1 || p[-1] > 1) continue;
+        const uint32_t player = u32_at(p - 8), instance = u32_at(p - 32), id_low = u32_at(p - 28), id_high = u32_at(p - 24);
+        if (player && !is_class(player, net::keys::kClassPlayer)) continue;
+        const bool named = instance == 0xFFFFFFFFu || instance >> 28 == 2 ||
+                           (id_high == 0 && (id_low >> 28 == 2 || id_low >> 28 == 4));
+        if ((!named && !p[-4]) || !transform_at(load, t)) continue;
+        if (named) ++fits, w.scene_at = t - 4;
+        if (p[-4]) ++marked, marked_at = t - 4;
+    }
+    // No instance left in it (strip_spawn_identity took it): then the one place that says "wait", if there is one.
+    if (fits != 1) w.scene_at = fits == 0 && marked == 1 ? marked_at : 0;
+    if (w.scene_at) w.scene = load[w.scene_at] != 0;
+    if (const auto last = last_transform(load); last && last->at >= 0x40 + 46 && transform_at(load, last->at - 42)) {
+        w.tie_at = last->at - 46;
+        w.tie = u32_at(load.data() + w.tie_at);
+    }
+    return w;
+}
+
 float flat_distance(const proto::Vec3& a, const proto::Vec3& b) {
     return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z));
 }

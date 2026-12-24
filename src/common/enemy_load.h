@@ -74,6 +74,21 @@ std::optional<size_t> t0_offset(std::span<const uint8_t> load);
 // Where the sequence block (hash | 0 | id) sits after T0 on builds 3999..4090, if it names one.
 std::optional<size_t> sequence_block(std::span<const uint8_t> load, size_t t0);
 
+// 0.5.151: what keeps a copy "still loading" for good on the other PC (docs/research/bosses-4090.md).
+//   scene: an enemy a scene brought in says "wait until my scene starts" (component comps+0xB0, byte +0x320). That
+//     scene never runs for a copy. Its record: u32 | u32 instance | u64 | u32 | u32 hash | u32 | u32 player |
+//     u8 WAIT | 3 x u8 | Transform. Exactly one place fits in all 66 saved loads of 4014 and 4090.
+//   tie: a u32 actor key 46 bytes before the last Transform (TransformSync +0x39C), with another Transform between:
+//     the login waits until that actor is in too.
+inline constexpr size_t kSceneIdentity = 32;  // from the record's start (hash, instance, id: 16 bytes) to the byte
+struct Waits {
+    size_t scene_at = 0;  // offset of the byte, 0 = not found (or more than one place fits)
+    size_t tie_at = 0;    // offset of the key, 0 = not found
+    bool scene = false;
+    uint32_t tie = 0;
+};
+Waits find_waits(std::span<const uint8_t> load);
+
 // Horizontal distance (the zone is a disk: x, z).
 float flat_distance(const proto::Vec3& a, const proto::Vec3& b);
 

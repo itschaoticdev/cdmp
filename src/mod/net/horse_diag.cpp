@@ -83,6 +83,15 @@ constexpr Site kActionBit = {0x86645B, {0x49, 0x8B, 0x06, 0x48, 0x8B, 0x48, 0x10
 constexpr uintptr_t kActionBitEnd = 0x866468;
 constexpr uint8_t kActionBitEndHead[8] = {0x48, 0x8B, 0xCF, 0x48, 0x8B, 0x5C, 0x24, 0x68};
 
+// 0.5.151: "are you still waiting for your scene?" (component comps+0xB0, vtable 0x5BAA818 slot 17): the game's actor
+// pass 0xA2AAC0 asks it on its own thread, with the actor list held, until the answer is no; only then the actor comes
+// into the world (+0xCF). For an enemy a scene brought in it is byte +0x3E0, cleared by 0x9729C70 when that scene
+// runs, which for a copy is never. So for our enemy copies it is cleared here.
+constexpr Site kSceneWait = {0xB943B0, {0x4C, 0x8B, 0xDC, 0x49, 0x89, 0x5B, 0x10, 0x49, 0x89, 0x6B, 0x18, 0x49,
+                                        0x89, 0x73, 0x20, 0x57}, "scene wait"};
+std::atomic<uint64_t> g_scene_waits_off{0};
+
+SafetyHookMid g_scene_hook;
 SafetyHookMid g_cc_hook, g_post_hook, g_restore_hook, g_pending_hook, g_block_hook, g_sel_hook, g_flag_hook, g_applied_hook,
     g_bit_hook;
 uintptr_t g_block_end = 0, g_sel_end = 0, g_applied_end = 0, g_bit_end = 0;
@@ -280,6 +289,24 @@ bool clear_restore_flag(uintptr_t cc) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+bool clear_scene_wait(uintptr_t component) {
+    __try {
+        auto* wait = reinterpret_cast<uint8_t*>(component + 0x3E0);
+        if (!*wait) return false;
+        *wait = 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void on_scene_wait(safetyhook::Context& ctx) {
+    uint32_t key = 0;
+    if (!read_key(ctx.rcx, key) || !is_enemy_copy_key(key) || !clear_scene_wait(ctx.rcx)) return;
+    const uint64_t n = g_scene_waits_off.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 20) log::info("HorseDiag: enemy copy 0x{:08X} was waiting for its scene: it comes in now (#{})", key, n);
 }
 
 void on_restore(safetyhook::Context& ctx) {
@@ -557,14 +584,15 @@ bool horse_diag_install(bool contain) {
                                                     g_applied_end, g_applied_hook, on_applied);
     const bool bit = g_contain && hook_with_end(kActionBit, kActionBitEnd, kActionBitEndHead, sizeof kActionBitEndHead,
                                                 g_bit_end, g_bit_hook, on_action_bit);
+    const bool scene = g_contain && hook(kSceneWait, g_scene_hook, on_scene_wait);
     // Diagnostic only (0.5.132): each one alone may fail without effect on the rest.
     const bool ack_diag = hook(kAckKey, g_ack_key_hook, on_ack_key) && hook(kAckActor, g_ack_actor_hook, on_ack_actor) &&
                           hook(kLoadVerdict, g_load_verdict_hook, on_load_verdict) &&
                           hook(kLoadCheck, g_load_check_hook, on_load_check);
     log::info("HorseDiag: installed (containment {}, layer 0 block guard {}, selected layer guard {}, flag read guard {}, "
-              "after-apply guard {}, new action guard {}, action diag {})",
+              "after-apply guard {}, new action guard {}, scene wait {}, action diag {})",
               g_contain ? "on" : "off", block ? "on" : "off", sel ? "on" : "off", flag ? "on" : "off",
-              applied ? "on" : "off", bit ? "on" : "off", ack_diag ? "on" : "off");
+              applied ? "on" : "off", bit ? "on" : "off", scene ? "on" : "off", ack_diag ? "on" : "off");
     return true;
 }
 

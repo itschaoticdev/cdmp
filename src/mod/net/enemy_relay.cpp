@@ -195,6 +195,8 @@ struct Seen {
     uint32_t s390 = 0, s394 = 0;
     uint8_t s340 = 0, ts3dc = 0, login = 0;
     uint16_t state = 0;
+    int scene_mark = -1, scene_wait = -1;  // comps+0xB0: +0x320 "wait for my scene", +0x3E0 waiting now
+    uint32_t tie = 0;                      // TransformSync +0x39C: the actor its login waits for
     uint8_t steps[0x48] = {};  // actor +0x90..+0xD7: the game's own marks for each step of its login
 };
 
@@ -212,7 +214,15 @@ bool read_seen(uintptr_t a, Seen& f) {
             f.s340 = *reinterpret_cast<const uint8_t*>(st + 0x340);
         }
         const auto ts = *reinterpret_cast<const uintptr_t*>(comps + 0x1A0);
-        if (ts) f.ts3dc = *reinterpret_cast<const uint8_t*>(ts + 0x3DC);
+        if (ts) {
+            f.ts3dc = *reinterpret_cast<const uint8_t*>(ts + 0x3DC);
+            f.tie = *reinterpret_cast<const uint32_t*>(ts + 0x39C);
+        }
+        const auto scene = *reinterpret_cast<const uintptr_t*>(comps + 0xB0);
+        if (scene) {
+            f.scene_mark = *reinterpret_cast<const uint8_t*>(scene + 0x320);
+            f.scene_wait = *reinterpret_cast<const uint8_t*>(scene + 0x3E0);
+        }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -246,7 +256,8 @@ std::optional<proto::Vec3> report(uint32_t copy) {
         for (size_t i = 0; i < sizeof f.steps; ++i) {
             hex += std::format("{}{:02X}", i && i % 8 == 0 ? " " : "", f.steps[i]);
         }
-        log::info("Enemy relay: copy 0x{:08X} login steps ({}) +90: {}", copy, f.login ? "came" : "not in yet", hex);
+        log::info("Enemy relay: copy 0x{:08X} login steps ({}) +90: {} | scene mark {} waiting {} | tied to 0x{:08X}", copy,
+                  f.login ? "came" : "not in yet", hex, f.scene_mark, f.scene_wait, f.tie);
     }
     log::info("Enemy relay: copy 0x{:08X} {}", copy, sniffer_enemy_delivery(copy));
     // Its position buffer, and once in a while the other player's copy's (which
@@ -496,6 +507,28 @@ int strip_docked_gimmicks(Bytes& load) {
     return 0;
 }
 
+// Log lines the other side can trigger at will: the first 20, then 1 in 100.
+bool log_turn(uint64_t& n) { return n++ < 20 || n % 100 == 0; }
+
+// 0.5.151: a copy waits for no scene and no other actor (enemy_load::Waits): they never come on the other PC, and
+// the copy stayed unseen until it was removed. Done by both sides, so it also works with an older host.
+uint64_t g_waits_logged = 0;
+void clear_waits(Bytes& load, uint32_t copy) {
+    const auto w = enemy_load::find_waits(load);
+    const bool tie = w.tie && w.tie != copy && !is_network_key(w.tie);
+    if (w.scene) {
+        load[w.scene_at] = 0;
+        // Nor is it of that scene: hash, instance and id, as strip_spawn_identity does for the other sequences
+        // (which does not know this form: it expects 0 where the instance is).
+        std::memset(load.data() + w.scene_at - enemy_load::kSceneIdentity, 0, 16);
+    }
+    if (tie) std::memset(load.data() + w.tie_at, 0, 4);
+    if ((w.scene || tie) && log_turn(g_waits_logged)) {
+        log::info("Enemy relay: copy 0x{:08X} no longer waits for {}{}{}", copy, w.scene ? "its scene" : "",
+                  w.scene && tie ? " and " : "", tie ? std::format("actor 0x{:08X}", w.tie) : std::string());
+    }
+}
+
 // Turns `load` (keys already translated) into a solo enemy named only by
 // `copy`. False (with `why`) when it cannot be done safely: then it is not sent.
 bool sanitize_load(Bytes& load, uint32_t copy, std::string& why) {
@@ -541,6 +574,7 @@ bool sanitize_load(Bytes& load, uint32_t copy, std::string& why) {
     // copy goes without them; before, such enemies were not copied at all and
     // fought unseen (Blinding Arrow 52666 and 52669, Shadow test 7 Oct).
     const int docked = strip_docked_gimmicks(load);
+    clear_waits(load, copy);
     // 4) record length
     const uint16_t len = static_cast<uint16_t>(load.size() - 2);
     std::memcpy(load.data(), &len, 2);
@@ -1668,8 +1702,6 @@ struct RateLimit {
 // second.
 RateLimit g_load_rate{3.0, 2.0};
 
-// Log lines the other side can trigger at will: the first 20, then 1 in 100.
-bool log_turn(uint64_t& n) { return n++ < 20 || n % 100 == 0; }
 uint64_t g_ride_dropped_logged = 0;
 uint64_t g_first_action_logged = 0, g_refused_logged = 0, g_odd_control_logged = 0, g_bad_pos_logged = 0, g_removed_logged = 0,
          g_died_logged = 0;
@@ -1741,7 +1773,7 @@ constexpr int kMaxResends = 4;
 constexpr uint64_t kNoActionGiveUpMs = 4000;  // after its first update, with every re-send spent
 constexpr uint64_t kNeverUpdatedMs = 10000;    // never updated by the game: it was not made
 uint64_t g_resend_logged = 0, g_got_action_logged = 0, g_gave_up_logged = 0, g_unpack_logged = 0;
-bool g_failed_dumped = false, g_good_dumped = false;
+bool g_failed_dumped = false, g_good_dumped = false, g_never_dumped = false;
 
 // The whole load in hex, 64 bytes a line: the first that the game could not
 // unpack and the first that worked, once per session, to compare offline.
@@ -1880,6 +1912,7 @@ bool check_spawn(uint32_t copy, const Bytes& spawn, Bytes& load, Bytes& action, 
         }
         std::memcpy(load.data() + 0x14, &kPuppetUser, 4);
     }
+    clear_waits(load, copy);
     const auto tail = parse_tail(load);
     if (!tail || tail->parent || !tail->children.empty() || !tail->hierarchy.empty()) {
         why = "it has a parent or children";
@@ -2365,6 +2398,12 @@ void actions_tick() {
         if (log_turn(g_gave_up_logged)) {
             log::warn("Enemy relay: copy 0x{:08X} was never updated by the game {} s after loading (not made); removed",
                       copy, kNeverUpdatedMs / 1000);
+        }
+        if (const auto w = g_action_watch.find(copy);
+            !g_never_dumped && w != g_action_watch.end() && !w->second.load.empty()) {
+            g_never_dumped = true;
+            report(copy);  // where its login stands after all that time
+            dump_load("never came", copy, w->second.load);
         }
         remove_copy_paced(copy);
     }
