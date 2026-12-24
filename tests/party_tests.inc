@@ -564,3 +564,106 @@ void test_party_refused() {
         CHECK(dan.slot == net::relay::kNoSlot);  // full
     }
 }
+
+// Rooms of three, stage 2 (common/friend2_rules.h).
+void test_friend2_rules() {
+    using friend2::Pairing;
+    {   // Host: the first guest gets the full link, the next the light one; the light one moves up.
+        Pairing p(true);
+        CHECK(p.full() == Pairing::kNone && p.on_change(2, true).full_opened && p.full() == 2);
+        const auto b = p.on_change(1, true);
+        CHECK(b.light_opened && !b.full_opened && p.light() == 1);
+        CHECK(!p.on_change(1, true).light_opened);  // said twice
+        const auto l = p.on_change(2, false);
+        CHECK(l.full_closed && l.light_closed && l.full_opened && l.promoted && p.full() == 1 && p.light() == Pairing::kNone);
+        CHECK(p.on_change(2, true).light_opened && p.on_change(2, false).light_closed && p.full() == 1);
+        const auto last = p.on_change(1, false);
+        CHECK(last.full_closed && !last.promoted && !last.full_opened && p.full() == Pairing::kNone);
+        CHECK(!p.on_change(3, false).full_closed);
+    }
+    {   // Guest: always the host for the full link, also while the host is away.
+        Pairing p(false);
+        CHECK(p.full() == 0 && p.on_change(2, true).light_opened && p.light() == 2);
+        CHECK(!p.on_change(0, false).full_closed && p.full() == 0 && p.light() == 2);
+        CHECK(p.on_change(2, false).light_closed && p.light() == Pairing::kNone);
+    }
+    {   // Moves: walking goes in; riding, the map origin and jumps do not.
+        friend2::MoveFilter f;
+        const float a[3] = {1000, 50, 2000}, near_a[3] = {1001, 50, 2000}, there[3] = {1300, 50, 2000}, zero[3] = {1, 2, 1};
+        CHECK(f.take(false, a, 1000) && f.take(false, near_a, 1025));
+        CHECK(!f.take(false, zero, 1050) && !f.take(false, there, 1075));
+        CHECK(f.take(false, near_a, 1100));       // a stray one changed nothing
+        CHECK(!f.take(false, there, 1125) && !f.take(false, there, 1150));  // a real one: until loaded again
+        CHECK(f.take(false, there, 1100 + 10000));  // 300 m in 10 s is no jump
+        CHECK(!f.take(true, a, 12000) && f.riding());
+        for (int i = 0; i < friend2::kFreeMoves - 1; ++i) CHECK(!f.take(false, a, 12100 + i));
+        CHECK(f.take(false, a, 12200) && !f.riding());
+        friend2::MoveFilter loaded;  // loaded again while they ride
+        loaded.set_riding();
+        CHECK(!loaded.take(false, a, 1) && loaded.riding());
+    }
+    {   // A copy that is not where they are: after a while on foot, at once behind a rider, and ever less often when
+        // loading it again does not help.
+        friend2::AstrayWatch w;
+        uint32_t t = 0xFFFFF000u;  // the clock starts over on the way
+        w.loaded(t);
+        CHECK(!w.update(3, false, false, t += 5000) && !w.update(50, false, false, t += 100) && !w.update(50, false, false, t += 2000));
+        CHECK(!w.update(3, false, false, t += 100) && !w.update(50, false, false, t += 100));  // it was only a moment
+        CHECK(w.update(50, false, false, t += 2600));
+        int loads = 0;
+        w.loaded(t);
+        for (int i = 0; i < 1200; ++i) {  // two minutes, 10 looks a second
+            if (w.update(50, false, false, t += 100)) ++loads, w.loaded(t);
+        }
+        CHECK(loads >= 4 && loads <= 8);
+        for (bool sticks : {true, false}) {  // a minute on a horse, far ahead; the loads work, or end at the map origin
+            friend2::AstrayWatch r;
+            r.loaded(t);
+            loads = 0;
+            bool origin = false;
+            for (int i = 0; i < 600; ++i) {
+                if (r.update(20, origin, true, t += 100)) ++loads, r.loaded(t), origin = !sticks;
+            }
+            CHECK(sticks ? loads >= 13 && loads <= 15 : loads >= 4 && loads <= 6);
+            CHECK(!r.update(2, false, true, t += 100));
+            if (!sticks) {
+                CHECK(!r.update(50, false, true, t += 60000));  // only behind: left alone, loading did not help
+                CHECK(!r.update(50, false, false, t += 100) && r.update(50, false, false, t += 2600));  // off the horse
+            }
+        }
+        friend2::MoveFilter f;
+        const float here[3] = {1000, 0, 1000}, far_off[3] = {1100, 0, 1000}, zero[3] = {0, 0, 0};
+        CHECK(!f.too_far(far_off) && f.take(false, here, 1) && f.too_far(far_off) && !f.too_far(here) && !f.too_far(zero));
+    }
+}
+
+// The first guest leaves: the host ends its light session with the other, which must be back within seconds on a
+// fresh one, on a bad line too.
+void test_party_promotion() {
+    using party_sim::Player;
+    using party_sim::Room;
+    for (int loss : {0, 15}) {
+        int slow = 0;
+        for (unsigned seed = 1; seed <= 20; ++seed) {
+            Room room;
+            room.rng.seed(seed);
+            Player& h = room.add("Host", true);
+            Player& a = room.add("Anna", false);
+            room.run(3000);
+            Player& b = room.add("Ben", false);
+            room.run(20000);
+            room.loss = loss;
+            room.leave(a);
+            room.run(500);
+            h.with[b.slot]->disconnect(room.now);
+            room.open(h, b.slot);
+            const uint32_t from = room.now;
+            while (!Room::linked(h, b) && room.now - from < 60000) room.run(100);
+            CHECK(Room::linked(h, b));
+            if (room.now - from > 12000) ++slow;
+            const auto refused = h.party->reachable(b.slot);
+            CHECK(refused);
+        }
+        CHECK(slow <= (loss ? 3 : 0));
+    }
+}

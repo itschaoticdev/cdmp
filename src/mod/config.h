@@ -32,6 +32,8 @@ struct Config {
     // CDMP server's public room list (mod/room_announce.h). Off by default:
     // anyone who sees the list can join with the code.
     bool relay_public = false;
+    // [relay] players=3: a room of three (host), and we can see a second friend (everyone). Beta; 2 by default.
+    bool relay_three = false;
     std::string relay_public_name;  // [relay] public_name (empty = the player name)
     // [net] ban_list: host only, a file next to cdmp.ini with the players to
     // refuse (common/refuse_list.h: one SteamID64 or name per line, # comments).

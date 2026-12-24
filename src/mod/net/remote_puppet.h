@@ -155,4 +155,18 @@ std::optional<GearRead> puppet_read_gear(uint32_t key);
 // Takes one item off the second copy only.
 void puppet_twin_unequip(uint16_t slot, uint32_t serial);
 
+// Rooms of three (second_friend.h): the other friend's copy, beside the first one's and apart from it. All on the
+// session thread except puppet2_spawned and puppet2_position.
+bool puppet2_spawn(const proto::SpawnInfo& info);
+bool puppet2_remove();
+void puppet2_forget();
+bool puppet2_spawned();
+std::optional<proto::Vec3> puppet2_position();
+void puppet2_note_position(const proto::Vec3& pos);  // their state's place
+bool puppet2_riding();
+void puppet2_reset();  // someone else, or a new link: nothing known of them before counts
+void puppet2_note_action(const proto::GameEvent& ev);  // kept for the next load, also with no copy yet
+void puppet2_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t delay_ms);
+void puppet2_map_pin(uint32_t owner, const std::optional<proto::Vec3>& pos);
+
 }  // namespace cdmp::net

@@ -12,6 +12,9 @@
 #include "build_id.h"
 #include "common/client_session.h"
 #include "common/clock.h"
+#include <random>
+#include "common/friend2_rules.h"
+#include "common/party.h"
 #include "common/relay_transport.h"
 #include "common/room_code.h"
 #include "common/traffic_stats.h"
@@ -46,6 +49,7 @@
 #include "mod/net/learnt_store.h"
 #include "mod/net/native_suppress.h"
 #include "mod/net/piece4_test.h"
+#include "mod/net/second_friend.h"
 #include "mod/net/two_friends_test.h"
 #include "mod/net/player_hits.h"
 #include "mod/net/puppet_minimap.h"
@@ -488,8 +492,10 @@ void run_network(const Config& cfg, LocalSource& local) {
             return;
         }
         auto rt = std::make_unique<net::RelayTransport>();
-        // One guest place: this mod shows one other player (more is phase 2).
-        if (!rt->open(*relay_ep, code, host)) {
+        // One guest place, or two with [relay] players=3 (second_friend.h).
+        net::RelayTransport::Options ro;
+        ro.max_guests = cfg.relay_three ? 2 : 1;
+        if (!rt->open(*relay_ep, code, host, ro)) {
             log::error("Network: cannot open the relay transport: {}", net::UdpSocket::last_error());
             net::cleanup();
             return;
@@ -546,11 +552,20 @@ void run_network(const Config& cfg, LocalSource& local) {
     log::info("Network: {} as {}; peer {}", transport->status(), host ? "host" : "guest",
               peer ? peer->str() : (host ? "= whoever connects" : "= the only friend playing"));
 
+    // Rooms of three: who is there and their datagrams come through this; without it everything is as in a room of
+    // two. The full link (session, coop) is with one friend, the light one (second) with the other.
+    std::unique_ptr<party::Party> room;
+    friend2::Pairing pairing(host);
+    std::unique_ptr<net::SecondFriend> second;
     ClientSession session(
         cfg.player_name, kModBuild,
         [&](const std::vector<uint8_t>& bytes) {
             if (!peer) return;
             traffic->add(true, bytes, now_ms());
+            if (room) {
+                room->send(pairing.full(), bytes, now_ms());
+                return;
+            }
             transport->send(*peer, bytes);
         },
         [](const std::string& text) { log::info("Session: {}", text); },
@@ -599,6 +614,74 @@ void run_network(const Config& cfg, LocalSource& local) {
     }
     bool voice_was_connected = false;
 
+    if (relay && cfg.relay_three) {
+        std::random_device rd;
+        room = std::make_unique<party::Party>(
+            host, static_cast<uint8_t>(2), static_cast<uint32_t>(rd()) | 1u,
+            [&](uint8_t slot, std::span<const uint8_t> frame) {
+                transport->send(host ? net::PeerAddr::relay_slot(slot) : net::PeerAddr::relay(), frame);
+            },
+            [&](uint8_t slot, std::span<const uint8_t> datagram) {
+                if (slot == pairing.full()) {
+                    traffic->add(false, datagram, now_ms());
+                    session.on_datagram(datagram, now_ms());
+                } else if (second && slot == pairing.light()) {
+                    second->on_datagram(datagram, now_ms());
+                }
+            });
+        if (coop) coop->set_tee([&](const proto::GameEvent& ev, uint32_t now) {
+            if (second) second->send_event(ev, now);
+        });
+        log::info("Network: room of three (beta): {}", host ? "two friends can join" : "we can see a second friend");
+    }
+    bool room_ready = false;
+    uint64_t room_refused = 0;
+    const auto room_left = [&] {
+        for (const auto& e : relay->take_slot_events()) {
+            if (!e.joined && (host || e.slot == party::kHost)) room->on_left(e.slot);
+        }
+    };
+    const auto room_changes = [&](uint32_t now) {
+        for (const auto& c : room->take_changes()) {
+            const auto r = pairing.on_change(c.slot, c.joined);
+            log::info("Network: player in place {} {}{}", c.slot, c.joined ? "came" : "left",
+                      r.promoted ? "; the other friend gets the full link" : "");
+            if (r.light_closed) {
+                if (r.promoted) second->leave(now);  // they say Hello again, to the full link
+                second.reset();
+            }
+            if (r.full_closed) {
+                session.disconnect(now);
+                peer.reset();
+            }
+            if (r.full_opened && host) {
+                peer = net::PeerAddr::relay_slot(pairing.full());
+                peer_since = now;
+            }
+            if (r.light_opened) {
+                net::SecondFriend::Setup su;
+                su.our_name = cfg.player_name;
+                su.mod_build = kModBuild;
+                su.host = host;
+                su.greets = !host && party::Party::we_greet(room->own_slot(), c.slot);
+                su.delay_cap_ms = cfg.coop_delay_ms;
+                su.delay_floor_ms = cfg.coop_delay_floor_ms;
+                su.base_timeout_ms = base_timeout;
+                su.map_pin = cfg.coop_map_pin;
+                if (host) su.refuse = cfg.ban_list;
+                second = std::make_unique<net::SecondFriend>(su, [&, slot = c.slot](const std::vector<uint8_t>& b) {
+                    room->send(slot, b, now_ms());
+                });
+            }
+        }
+    };
+    // Host: a guest on the ban list is out, and learns why first (block sends what waits).
+    const auto room_refuse = [&](uint8_t slot) {
+        log::info("Network: the player in place {} is on the ban list; refused", slot);
+        room->block(slot);
+        if (relay->kick(slot, 10)) log::info("Network: removed from the relay room for 10 minutes");
+    };
+
     const uint32_t state_interval = 1000 / cfg.send_rate_hz;
     uint32_t last_state = 0;
     uint32_t last_report = now_ms();
@@ -606,7 +689,7 @@ void run_network(const Config& cfg, LocalSource& local) {
     // same moment ("now!") so their logs can be lined up afterwards.
     bool mark_was_down = false;
     int marks = 0;
-    std::vector<uint8_t> buf(proto::kMaxPacketSize);
+    std::vector<uint8_t> buf(room ? party::kMaxFrame : proto::kMaxPacketSize);
 
     while (!stop_requested()) {
         transport->poll(now_ms());
@@ -636,6 +719,17 @@ void run_network(const Config& cfg, LocalSource& local) {
             auto n = transport->recv(from, buf, timeout);
             if (!n) break;
             timeout = 0;
+            if (room) {
+                room_left();  // before anything of whoever has that place now
+                room->on_frame(host ? static_cast<uint8_t>(from.value) : party::kHost, {buf.data(), *n}, now_ms());
+                room_changes(now_ms());
+                if (host && session.stats().refused != room_refused) {
+                    room_refused = session.stats().refused;
+                    room_refuse(pairing.full());
+                }
+                if (host && second && second->refused()) room_refuse(pairing.light());
+                continue;
+            }
             if (host && !peer) {
                 // Lock onto the first player who greets us.
                 // Only a Hello of our protocol: one of another version would
@@ -673,6 +767,21 @@ void run_network(const Config& cfg, LocalSource& local) {
                     transport->send(from, ClientSession::refusal_packet(proto::Reason::RoomFull));
                 }
             }
+        }
+
+        if (room) {
+            room_left();
+            if (room_ready && !relay->ready() && !host) room->on_left(net::relay::kNoSlot);  // we lost our place
+            room_ready = relay->ready();
+            const uint32_t t = now_ms();
+            if (host) {
+                if (const uint8_t s = pairing.full(); s != friend2::Pairing::kNone) {
+                    room->note_session(s, session.state() == ClientSession::State::Connected, t);
+                }
+                if (second) room->note_session(pairing.light(), second->connected(), t);
+            }
+            room->tick(t);
+            room_changes(t);
         }
 
         // The relay says the host removed us: the session stops saying Hello
@@ -755,7 +864,9 @@ void run_network(const Config& cfg, LocalSource& local) {
             log::info("Net: {}", traffic->log_line(now));
         }
         const bool connected = session.state() == ClientSession::State::Connected;
-        if (host && was_connected && !connected && peer) {
+        if (room) {
+            // The room says who came and left (room_changes).
+        } else if (host && was_connected && !connected && peer) {
             log::info("Network: {} left; waiting for a player", peer->str());
             peer.reset();
             if (steam) steam->set_peer(0);
@@ -765,14 +876,15 @@ void run_network(const Config& cfg, LocalSource& local) {
             if (steam) steam->set_peer(0);
         }
         was_connected = connected;
-        if (coop) {
+        if (coop || second) {
             std::optional<proto::Vec3> pos;
             proto::Quat rot;
             if (local.snapshot()) {
                 pos = local.snapshot()->position;
                 rot = local.snapshot()->rotation;
             }
-            coop->update(pos, rot, now);
+            if (coop) coop->update(pos, rot, now);
+            if (second) second->update(pos, rot, now);
         }
 
         if (now - last_state >= state_interval) {
@@ -780,6 +892,7 @@ void run_network(const Config& cfg, LocalSource& local) {
             if (auto state = local.sample(now)) {
                 net::hits_note_own_health(state->health, state->health_max);
                 session.send_local_state(*state, now);
+                if (second) second->send_state(*state, now);
             }
 
             render::HudData hud;
@@ -803,6 +916,10 @@ void run_network(const Config& cfg, LocalSource& local) {
                 if (auto pos = net::puppet_position()) hud.remote->pos = *pos;
             }
             if (coop) hud.enemy_zone = net::suppress_hud_text();
+            if (second && second->connected()) {
+                hud.second_name = second->name();
+                hud.second = second->shown_state(now);
+            }
             if (coop) hud.peer_loading = coop->peer_loading_name();
             hud.hide_remote_marker = net::puppet_marks_hidden();
             if (coop) {
@@ -866,6 +983,12 @@ void run_network(const Config& cfg, LocalSource& local) {
             }
             log::info("Local: {}", local.describe());
             if (coop) log::info("{}", coop->describe());
+            if (second) log::info("{}", second->describe());
+            if (room) {
+                const auto& rs = room->stats();
+                log::info("Room of three: frames out {} ({} datagrams, {} passed on, {} over the limit) | malformed {}",
+                          rs.frames_out, rs.datagrams_out, rs.forwarded, rs.forward_limited + rs.host_limited, rs.malformed);
+            }
             {
                 // The last-exit marker's state (last_exit.h).
                 std::string ms = session.state() == ClientSession::State::Connected
@@ -885,8 +1008,12 @@ void run_network(const Config& cfg, LocalSource& local) {
         }
     }
 
+    if (second) second->leave(now_ms());
+    second.reset();
     coop.reset();
     session.disconnect(now_ms());
+    if (room) room->tick(now_ms() + party::Party::kFlushMs);  // the goodbyes go out now
+    room.reset();
     room_announce::stop();
     transport.reset();
     net::cleanup();

@@ -59,6 +59,7 @@ internal static class L
         ["Revive your partner (hold E next to them when they are down)"] = ("Revivir a tu compañero (mantén E a su lado cuando caiga)", "동료 부활 (쓰러지면 옆에서 E 길게 누르기)"),
         ["Menus don't pause the world while in co-op"] = ("Los menús no pausan el mundo en co-op", "협동 중 메뉴를 열어도 세계가 멈추지 않음"),
         ["Show the other player's horse (test)"] = ("Mostrar el caballo del otro jugador (prueba)", "다른 플레이어의 말 표시 (테스트)"),
+        ["Room for 3 players (test: all three of you tick this)"] = ("Sala para 3 jugadores (prueba: marcadlo los tres)", "3인 방 (테스트: 세 명 모두 선택하세요)"),
         ["Talk key:"] = ("Tecla para hablar:", "말하기 키:"),
         ["Enemies you fight together:"] = ("Enemigos que lucháis juntos:", "함께 싸우는 적:"),
         ["Both players should pick the same. Takes effect at the next Start."] = ("Los dos jugadores deberían elegir lo mismo. Se aplica en el próximo inicio.", "두 플레이어가 같은 설정을 고르세요. 다음 시작부터 적용됩니다."),

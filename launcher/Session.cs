@@ -199,6 +199,8 @@ internal sealed class Settings
     public bool HorseCopy { get; set; }
     /// <summary>Launcher 0.7.2: [coop] shared_quests (mod 0.5.138+), the tick box above Start. Off by default: beta.</summary>
     public bool ShareQuests { get; set; }
+    /// <summary>Launcher 0.7.5: [relay] players=3 (mod 0.5.147+). Off by default: test.</summary>
+    public bool ThreePlayers { get; set; }
 
     private static string PathOf() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CDMP", "launcher.json");

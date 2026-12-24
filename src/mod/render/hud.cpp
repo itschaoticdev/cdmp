@@ -68,20 +68,20 @@ void draw_bar(ImDrawList* dl, ImVec2 center, float width, float fraction, ImU32 
     dl->AddRectFilled(a, ImVec2(a.x + width * std::clamp(fraction, 0.0f, 1.0f), b.y), color);
 }
 
-void draw_remote_marker(ImDrawList* dl, const game::ScreenPoint& p, const HudData& d,
-                        float distance) {
+void draw_remote_marker(ImDrawList* dl, const game::ScreenPoint& p, const std::string& who,
+                        const proto::PlayerState& state, float stamina, bool talking, float distance) {
     const ImVec2 c(p.x, p.y);
     dl->AddCircleFilled(c, 7.0f, kShadow);
     dl->AddCircleFilled(c, 5.0f, kAccent);
-    std::string name = d.peer_name.empty() ? (g_options.english ? "Player 2" : "Jugador 2") : d.peer_name;
-    if (d.remote_talking) name += g_options.english ? "  (talking)" : "  (hablando)";
+    std::string name = who.empty() ? (g_options.english ? "Player 2" : "Jugador 2") : who;
+    if (talking) name += g_options.english ? "  (talking)" : "  (hablando)";
     const ImVec2 size = ImGui::CalcTextSize(name.c_str());
     text_shadowed(dl, ImVec2(c.x - size.x / 2, c.y - 28), IM_COL32_WHITE, name.c_str());
-    if (d.remote->health_max > 0) {
-        draw_bar(dl, ImVec2(c.x, c.y - 12), 70, d.remote->health / d.remote->health_max,
+    if (state.health_max > 0) {
+        draw_bar(dl, ImVec2(c.x, c.y - 12), 70, state.health / state.health_max,
                  IM_COL32(90, 200, 90, 255));
     }
-    if (d.remote_stamina >= 0.0f) draw_bar(dl, ImVec2(c.x, c.y - 6), 70, d.remote_stamina, IM_COL32(230, 190, 60, 255));
+    if (stamina >= 0.0f) draw_bar(dl, ImVec2(c.x, c.y - 6), 70, stamina, IM_COL32(230, 190, 60, 255));
     char dist[32];
     std::snprintf(dist, sizeof dist, "%.0f m", distance);
     const ImVec2 ds = ImGui::CalcTextSize(dist);
@@ -256,6 +256,14 @@ void hud_draw(float width, float height) {
         ImGui::Text(en ? "Other player: HP %.0f/%.0f  %.0f m away" : "Otro jugador: HP %.0f/%.0f  a %.0f m",
                     d.remote->health, d.remote->health_max, remote_distance);
     }
+    float second_distance = 0;
+    if (d.second && d.local) {
+        second_distance = math::length(math::sub(d.second->pos, d.local->position));
+        ImGui::Text(en ? "%s: HP %.0f/%.0f  %.0f m away" : "%s: HP %.0f/%.0f  a %.0f m", d.second_name.c_str(),
+                    d.second->health, d.second->health_max, second_distance);
+    } else if (!d.second_name.empty()) {
+        ImGui::Text(en ? "%s is in the room" : "%s está en la sala", d.second_name.c_str());
+    }
     if (!d.peer_loading.empty()) {
         ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), en ? "%s is loading..." : "%s está cargando...",
                            d.peer_loading.c_str());
@@ -270,17 +278,27 @@ void hud_draw(float width, float height) {
     if (!cam || !cam_world) return;
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
 
-    if (d.remote) {
-        const proto::Vec3 head{d.remote->pos.x, d.remote->pos.y + kHeadHeight, d.remote->pos.z};
+    const auto mark = [&](const proto::PlayerState& who, float distance, const auto& draw) {
+        const proto::Vec3 head{who.pos.x, who.pos.y + kHeadHeight, who.pos.z};
         const proto::Vec3 rel = math::sub(head, *cam_world);
         const auto arrow = edge_arrow::place(math::dot(rel, cam->right), math::dot(rel, cam->up),
                                              math::dot(rel, cam->forward), cam->p00, cam->p11, width, height);
         if (d.hide_remote_marker) {
         } else if (arrow) {
-            if (d.local && remote_distance > 8.0f) draw_edge_arrow(dl, *arrow, remote_distance);  // closer: right behind the camera
+            if (d.local && distance > 8.0f) draw_edge_arrow(dl, *arrow, distance);  // closer: right behind the camera
         } else if (auto p = game::project(*cam, *cam_world, head, width, height)) {
-            draw_remote_marker(dl, *p, d, remote_distance);
+            draw(*p);
         }
+    };
+    if (d.remote) {
+        mark(*d.remote, remote_distance, [&](const game::ScreenPoint& p) {
+            draw_remote_marker(dl, p, d.peer_name, *d.remote, d.remote_stamina, d.remote_talking, remote_distance);
+        });
+    }
+    if (d.second) {
+        mark(*d.second, second_distance, [&](const game::ScreenPoint& p) {
+            draw_remote_marker(dl, p, d.second_name, *d.second, -1.0f, false, second_distance);
+        });
     }
 
     std::optional<game::ScreenPoint> self;

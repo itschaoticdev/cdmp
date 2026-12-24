@@ -1,3 +1,4 @@
+#include "common/twin_copy.h"
 #include "mod/net/puppet_minimap.h"
 
 #include <windows.h>
@@ -23,6 +24,7 @@ std::atomic<bool> g_marks_hidden{false};
 namespace off = game::build_4090;
 
 constexpr uint32_t kPuppetPlayer = 0xA010F001;
+constexpr bool is_friend(uint32_t key) { return key == kPuppetPlayer || key == twin_copy::kPlayer2; }
 
 SafetyHookInline g_hook;
 std::atomic<int> g_offset{0};
@@ -185,7 +187,7 @@ uint16_t icon_from_table(int offset) {
 void __fastcall minimap_icon(void* comp, uint16_t* icon, uint16_t* sub, uint8_t* a, uint8_t* b) {
     const int offset = g_offset.load(std::memory_order_relaxed);
     const uint32_t actor = actor_key_of(comp);
-    if (actor != kPuppetPlayer && (actor >> 28) == 0xB) {
+    if (!is_friend(actor) && (actor >> 28) == 0xB) {
         const int enemy = g_enemy_offset.load(std::memory_order_relaxed);
         if (is_enemy_copy(actor) && enemy > 0) {
             g_enemy_calls.fetch_add(1, std::memory_order_relaxed);
@@ -235,7 +237,7 @@ void __fastcall minimap_icon(void* comp, uint16_t* icon, uint16_t* sub, uint8_t*
         if (!is_enemy_copy(actor)) note_npc_icon(given);
         return;
     }
-    if (offset == 0 || actor != kPuppetPlayer || g_marks_hidden.load(std::memory_order_relaxed)) {
+    if (offset == 0 || !is_friend(actor) || g_marks_hidden.load(std::memory_order_relaxed)) {
         g_hook.call<void>(comp, icon, sub, a, b);
         return;
     }

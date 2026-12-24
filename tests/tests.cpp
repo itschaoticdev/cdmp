@@ -61,6 +61,7 @@
 #include "common/reliable.h"
 #include "common/relay.h"
 #include "common/relay_transport.h"
+#include "common/friend2_rules.h"
 #include "common/party.h"
 #include "common/room_code.h"
 #include "common/room_list.h"
@@ -1533,6 +1534,8 @@ int main() {
     test_party_versions();
     test_party_flood();
     test_party_refused();
+    test_friend2_rules();
+    test_party_promotion();
     test_session_game_data();
     test_clock_mapper();
     test_equip_state();

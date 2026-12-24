@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -32,6 +33,9 @@ namespace cdmp::net {
 
 // Called once the sniffer (injection) is installed and the puppet is set up.
 void coop_set_ready();
+bool coop_ready();
+// A gear change into the character it belongs to, for its next load.
+void merge_equip(proto::SpawnInfo& info, const std::vector<uint8_t>& change);
 // 0.5.114: our other mods (mod.cpp log_other_mods), sent to each partner as RelKind::Mods.
 void coop_set_local_mods(std::vector<mod_list::Entry> mods);
 
@@ -62,6 +66,8 @@ public:
     // Phase 1 (docs/PHASE1_ROBUST.md). The playout delay adapts between
     // floor_ms and the constructor's delay_ms (playout_delay.h).
     void set_delay_floor(uint32_t floor_ms) { delay_.configure(floor_ms, delay_cap_); }
+    // Rooms of three (second_friend.h): our own events, for the other friend too.
+    void set_tee(std::function<void(const proto::GameEvent&, uint32_t now_ms)> tee) { tee_ = std::move(tee); }
     void set_quick_chat(bool on) { quick_chat_ = on; }
     void set_partner_revive(bool on) { revive_on_ = on; }
     void set_voice(class VoiceChat* v) { voice_ = v; }
@@ -124,6 +130,7 @@ private:
     uint64_t zone_refused_ = 0;
 
     ClientSession& session_;
+    std::function<void(const proto::GameEvent&, uint32_t)> tee_;
     uint32_t delay_ms_;  // the playout delay in use now (adaptive)
     uint32_t delay_cap_;
     PlayoutDelay delay_;

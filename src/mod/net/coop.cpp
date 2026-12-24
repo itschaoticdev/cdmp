@@ -51,6 +51,8 @@ constexpr uint32_t kAnnounceSettleMs = 600;
 // Applies an OtherEquipItemAck payload (04 | key | serial | n x {item, slot})
 // on top of the gear a SpawnInfo carries, so a later (re)load shows it. The
 // summary keeps the removals a freshly loaded copy needs (equip_state.h).
+}  // namespace
+
 void merge_equip(proto::SpawnInfo& info, const std::vector<uint8_t>& change) {
     if (!EquipState::plausible(change.data(), change.size())) return;
     EquipState state;
@@ -58,6 +60,10 @@ void merge_equip(proto::SpawnInfo& info, const std::vector<uint8_t>& change) {
     state.apply(change);
     info.equip = state.snapshot(info.player_key);
 }
+
+bool coop_ready() { return g_ready; }
+
+namespace {
 
 bool relay_is_reliable(const proto::GameEvent& ev) {
     if (ev.payload.size() < 2) return false;
@@ -231,6 +237,9 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
             std::lock_guard lock(outbox_mutex_);
             out.swap(outbox_);
         }
+        if (tee_ && g_ready) {
+            for (const auto& ev : out) tee_(ev, now_ms);
+        }
         if (!connected || !g_ready) return;  // not linked: what was collected is dropped
         for (auto& ev : out) {
             const bool equip = ev.kind == proto::EventKind::Equip;
@@ -273,7 +282,10 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     for (auto& ev : hits_take_events()) session_.send_event(std::move(ev), now_ms);
     for (auto& ev : guest_hits_take_events()) session_.send_event(std::move(ev), now_ms);
     if (local_in_world_) {
-        if (auto ev = time_sync_tick(now_ms)) session_.send_event(std::move(*ev), now_ms);
+        if (auto ev = time_sync_tick(now_ms)) {
+            if (tee_) tee_(*ev, now_ms);
+            session_.send_event(std::move(*ev), now_ms);
+        }
     }
     send_out();  // what came in meanwhile
     {
@@ -443,7 +455,13 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
                 log::info("Co-op: sent our character ({} bytes, spawn {})", bytes.size(),
                           info->generation);
                 // 0.5.52: and our current action right behind it, so the copy never stands with none
-                if (capture_resend_last_action()) log::info("Co-op: sent our current action with it");
+                if (tee_) {  // a room of three: not to the other friend, who would see it played again
+                    if (auto a = capture_own_last_action(); !a.empty()) {
+                        session_.send_event({proto::EventKind::StartAction, std::move(a)}, now_ms);
+                    }
+                } else if (capture_resend_last_action()) {
+                    log::info("Co-op: sent our current action with it");
+                }
             }
         }
     }

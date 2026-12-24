@@ -199,6 +199,7 @@ Config load_config(const std::wstring& ini_path) {
     c.net_transport_relay = transport == L"relay";
     c.relay_server = narrow(read_string(ini_path, L"relay", L"server", ""));
     c.relay_room = narrow(read_string(ini_path, L"relay", L"room", ""));
+    c.relay_three = read_uint(ini_path, L"relay", L"players", 2) == 3;
     c.relay_public = read_uint(ini_path, L"relay", L"public", 0) != 0;
     c.relay_public_name = narrow(read_string(ini_path, L"relay", L"public_name", ""));
     load_ban_list(ini_path, c);

@@ -19,6 +19,7 @@
 
 #include <safetyhook.hpp>
 
+#include "common/friend2_rules.h"
 #include "common/twin_copy.h"
 #include "common/character_no.h"
 #include "common/equip_state.h"
@@ -241,12 +242,17 @@ std::atomic<bool> g_equip_enabled{true};
 // below the sender's (ropa-al-desmontar.md section 5.3).
 std::mutex g_equip_mutex;
 uint32_t g_equip_serial_out = 0;               // under g_equip_mutex
+uint32_t g_equip_serial_out2 = 0;              // the second friend's copy; the same
+thread_local bool t_friend2 = false;           // a second friend's event is being handled (see enqueue_at)
 std::atomic<uint64_t> g_equip_check_at{0};    // when to log the copy's gear (diagnostic)
 
 uint32_t next_equip_serial(uint32_t sender_serial) {
     std::lock_guard lock(g_equip_mutex);
-    g_equip_serial_out = std::max(g_equip_serial_out + 1, sender_serial);
-    return g_equip_serial_out;
+    uint32_t& out = t_friend2 ? g_equip_serial_out2 : g_equip_serial_out;
+    // A serial no game counts up to would wrap ours to 0, and the copy would take no gear any more.
+    if (sender_serial > 0x7FFFFFFFu) sender_serial = 0;
+    out = std::max(out + 1, sender_serial);
+    return out;
 }
 
 // OtherUnequipItemAck: u32 key | u16 slot | u32 serial (no fragment byte).
@@ -322,7 +328,17 @@ constexpr twin_copy::Layout kTwinLayout = {off::kOpMoveActorAck, off::kOpStartAc
 
 void enqueue_one(Bytes packet, uint64_t due_ms, bool movement, uint8_t tag);
 
+// Rooms of three: the SECOND friend (puppet2_*, below). Their packets are built by the same recipes, for the first
+// copy's keys, and get the second copy's keys here, on their way to the queue. Set (Friend2Scope) on the session
+// thread only, for as long as one of their events is being handled.
+// (t_friend2, above.)
+
 void enqueue_at(Bytes packet, uint64_t due_ms, bool movement, uint8_t tag = 0) {
+    if (t_friend2) {
+        twin_copy::rename(packet, twin_copy::kHeader);
+        enqueue_one(std::move(packet), due_ms, movement, tag);
+        return;
+    }
     std::optional<Bytes> second;
     if (g_twin.load(std::memory_order_relaxed) && !tag) {
         AcquireSRWLockExclusive(&g_twin_lock);
@@ -365,14 +381,17 @@ size_t purge_tagged(uint8_t tag) {
     return n;
 }
 
-// The other player's copy (and horse) movement only: enemy copies' is theirs.
-void purge_movement() {
+// The other player's copy (and horse) movement only: enemy copies' is theirs, and so is the second friend's.
+// In the two-friends test both copies are one player's, and go together.
+void purge_movement(bool friend2 = false) {
+    const bool both = g_twin.load(std::memory_order_relaxed);
     AcquireSRWLockExclusive(&g_queue_lock);
-    std::erase_if(g_queue, [](const Pending& p) {
+    std::erase_if(g_queue, [&](const Pending& p) {
         if (!p.movement) return false;
         uint32_t key = 0;
         if (p.packet.size() >= 9) std::memcpy(&key, p.packet.data() + 5, 4);
-        return (key & 0xFFFF0000u) != 0xB01F0000u;
+        if (twin_copy::is_twin_key(key)) return friend2 || both;
+        return !friend2 && (key & 0xFFFF0000u) != 0xB01F0000u;
     });
     ReleaseSRWLockExclusive(&g_queue_lock);
 }
@@ -434,6 +453,9 @@ std::map<uint32_t, std::array<float, 3>> g_last_world;
 std::array<float, 3> g_remote_world{};
 uint64_t g_remote_world_ms = 0;
 constexpr uint64_t kRemoteWorldFreshMs = 1500;
+// The second friend's (session thread only).
+std::array<float, 3> g_remote_world2{};
+uint64_t g_remote_world2_ms = 0;
 std::atomic<uint64_t> g_parents_flattened{0};
 std::atomic<uint64_t> g_origin_fixed{0};
 uint64_t g_parents_flattened_logged = 0, g_origin_fixed_logged = 0;  // puppet_tick only
@@ -477,9 +499,10 @@ void settle_parent(Bytes& ack, size_t base) {
     const float* last_good = last != g_last_world.end() ? last->second.data() : nullptr;
     // The other player's copy: where they really are beats where they last were
     // (riding, their Moves' position is relative to the horse the whole ride).
-    if ((key == kPuppetPlayer || key == kPuppetBody) && g_remote_world_ms &&
-        GetTickCount64() - g_remote_world_ms < kRemoteWorldFreshMs) {
-        last_good = g_remote_world.data();
+    const uint64_t world_ms = t_friend2 ? g_remote_world2_ms : g_remote_world_ms;
+    if ((key == kPuppetPlayer || key == kPuppetBody) && world_ms &&
+        GetTickCount64() - world_ms < kRemoteWorldFreshMs) {
+        last_good = t_friend2 ? g_remote_world2.data() : g_remote_world.data();
     }
     if (move_parent::has_parent(ack, base)) {
         if (keep_parent(ack, base + move_parent::kParent)) return;
@@ -1965,62 +1988,46 @@ void puppet_log_key_context(const proto::SpawnInfo& info) {
     }
 }
 
-bool puppet_spawn(const proto::SpawnInfo& info) {
-    g_copy_hooked = false;  // a new copy holds no rope
-    Bytes user = info.user, body = info.body;
+// The two load packets of a copy from the sender's templates: our keys, its own character number, the place, only
+// the records it needs, and every check. False (with a log line) if it must not be loaded.
+bool make_load(const proto::SpawnInfo& info, Bytes& user, Bytes& body, float pos_out[3]) {
+    user = info.user, body = info.body;
     if (!keys::is_class(info.user_key, keys::kClassUser) || !keys::is_class(info.player_key, keys::kClassPlayer) ||
         !keys::is_class(info.body_key, keys::kClassWorld) || is_puppet_key(info.user_key) ||
         is_puppet_key(info.player_key) || is_puppet_key(info.body_key)) {
         log::warn("Puppet: the other player's character names impossible keys; not loaded");
         return false;
     }
-    // Our own player key, read before g_mutex (capture has its own lock).
     const uint32_t own_player = capture_own_player_key();
-    {
-        std::lock_guard lock(g_mutex);
-        if (g_spawned) {
-            log::warn("Puppet: already spawned; remove it first");
-            return false;
-        }
-        for (auto* v : {&user, &body}) {
-            const int a = replace_u32(*v, info.user_key, kPuppetUser);
-            const int b = replace_u32(*v, info.player_key, kPuppetPlayer);
-            const int c = replace_u32(*v, info.body_key, kPuppetBody);
-            log::info("Puppet: rewrote keys in {} packet: user x{}, player x{}, body x{}",
-                      v == &user ? "user" : "body", a, b, c);
-            // A sender who loaded again in the same session gets a new player
-            // number (0xA0100001 -> 0xA010000F), but its load still names the
-            // old one in places. When that old number is OUR player's, the
-            // check below refused the whole character (Joseph/elija and
-            // laurence/machiats 12-04). It was the sender's own player, so it
-            // means the copy.
-            if (own_player && own_player != info.player_key) {
-                std::string at;
-                int n = 0;
-                for (size_t i = 0; i + 4 <= v->size(); ++i) {
-                    if (std::memcmp(v->data() + i, &own_player, 4) != 0) continue;
-                    if (n < 6) at += std::format("{}+0x{:X}", n ? ", " : "", i);
-                    std::memcpy(v->data() + i, &kPuppetPlayer, 4);
-                    ++n;
-                    i += 3;
-                }
-                if (n) {
-                    log::info("Puppet: the other player's {} packet still named an earlier player number of "
-                              "theirs, 0x{:08X} (ours too), x{} at {}; it now names the copy",
-                              v == &user ? "user" : "body", own_player, n, at);
-                }
+    for (auto* v : {&user, &body}) {
+        const int a = replace_u32(*v, info.user_key, kPuppetUser);
+        const int b = replace_u32(*v, info.player_key, kPuppetPlayer);
+        const int c = replace_u32(*v, info.body_key, kPuppetBody);
+        log::info("Puppet: rewrote keys in {} packet: user x{}, player x{}, body x{}",
+                  v == &user ? "user" : "body", a, b, c);
+        // A sender who loaded again in the same session gets a new player
+        // number (0xA0100001 -> 0xA010000F), but its load still names the
+        // old one in places. When that old number is OUR player's, the
+        // check below refused the whole character (Joseph/elija and
+        // laurence/machiats 12-04). It was the sender's own player, so it
+        // means the copy.
+        if (own_player && own_player != info.player_key) {
+            std::string at;
+            int n = 0;
+            for (size_t i = 0; i + 4 <= v->size(); ++i) {
+                if (std::memcmp(v->data() + i, &own_player, 4) != 0) continue;
+                if (n < 6) at += std::format("{}+0x{:X}", n ? ", " : "", i);
+                std::memcpy(v->data() + i, &kPuppetPlayer, 4);
+                ++n;
+                i += 3;
+            }
+            if (n) {
+                log::info("Puppet: the other player's {} packet still named an earlier player number of "
+                          "theirs, 0x{:08X} (ours too), x{} at {}; it now names the copy",
+                          v == &user ? "user" : "body", own_player, n, at);
             }
         }
-        g_spawned = true;
-        g_sender_riding = false;
-        g_unmounted_moves = 0;
-        g_src_player_key = info.player_key;
-        g_src_user_key = info.user_key;
-        g_sender_horse = info.horse_key;
-        g_src_horse_key = 0;  // set once the horse load is queued
-        g_horse_spawned = false;
     }
-
     // Both packets carry the world position (3 floats) 154 bytes before the
     // end. Changing only the body's copy had no effect in game (the copy kept
     // appearing at the load spot), so write both.
@@ -2029,25 +2036,20 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
     // these positions are touched.
     if (!set_character_no(user, body)) {
         // Sharing our player's number mixes up our own equipment (live test 1).
-        std::lock_guard lock(g_mutex);
-        g_spawned = false;
         log::warn("Puppet: character number not where expected; not loaded");
         return false;
     }
     if (user.size() < 256 || body.size() < 256) {
-        std::lock_guard lock(g_mutex);
-        g_spawned = false;
         log::warn("Puppet: spawn data too short; ignored");
         return false;
     }
     if (std::fabs(info.pos.x) > proto::kMaxWorldCoord || std::fabs(info.pos.z) > proto::kMaxWorldCoord ||
         std::fabs(info.pos.y) > proto::kMaxWorldHeight) {
-        std::lock_guard lock(g_mutex);
-        g_spawned = false;
         log::warn("Puppet: the other player's character is outside the world; not loaded");
         return false;
     }
     const float pos[3] = {info.pos.x + g_offset_x, info.pos.y, info.pos.z};
+    std::memcpy(pos_out, pos, sizeof pos);
     const float rot[4] = {info.rot.x, info.rot.y, info.rot.z, info.rot.w};
     const bool rot_ok = std::fabs(rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3] - 1.0f) < 0.05f;
     // The Transform is found by its shape, not a fixed offset: a patch that
@@ -2058,8 +2060,6 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
         const auto tf = load_transform::find(v);
         if (!tf && i == 1) continue;  // the body's copy of the user record is cut off below anyway
         if (!tf) {
-            std::lock_guard lock(g_mutex);
-            g_spawned = false;
             log::warn("Puppet: no Transform found in the other player's {} packet ({} bytes); not loaded. "
                       "Please report this line.", i == 0 ? "user" : "body", v.size());
             return false;
@@ -2096,8 +2096,6 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
         if (at == body.size() && records >= 2 && first >= 0x40) {
             body.resize(2 + first);
         } else {
-            std::lock_guard lock(g_mutex);
-            g_spawned = false;
             log::warn("Puppet: body packet layout not as expected ({} records); not loaded", records);
             return false;
         }
@@ -2126,10 +2124,6 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
             // load is not measured, so say so instead of guessing.
             const bool other_char = u && u->size() == 2 && (*u)[1].type == 1 && (*u)[1].key == kPuppetPlayer &&
                                     (*u)[1].owner == kPuppetUser && (*u)[1].index != 0;
-            {
-                std::lock_guard lock(g_mutex);
-                g_spawned = false;
-            }
             log::warn("Puppet: the other player's character is not a plain player load (records {}/{}, {}:{}); "
                       "not loaded{}",
                       u ? static_cast<int>(u->size()) : -1, b ? static_cast<int>(b->size()) : -1, why, heads,
@@ -2137,7 +2131,7 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
                                                "index {}); only Kliff can be shown so far",
                                                info.player_key, (*u)[1].index)
                                  : std::string());
-            if (other_char && !g_other_char_notice.exchange(true)) {
+            if (other_char && !t_friend2 && !g_other_char_notice.exchange(true)) {
                 render::hud_notice(render::NoticeSlot::Character,
                                    "the other player is playing another character - CDMP can only show Kliff so "
                                    "far; their marker still shows where they are",
@@ -2146,7 +2140,37 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
             return false;
         }
     }
-    if (g_other_char_notice.exchange(false)) render::hud_notice(render::NoticeSlot::Character, "", false);
+    if (!t_friend2 && g_other_char_notice.exchange(false)) render::hud_notice(render::NoticeSlot::Character, "", false);
+    return true;
+}
+
+// Gear the sender changed since its templates were captured, on the copy whose load goes in now.
+void queue_spawn_gear(const proto::SpawnInfo& info, uint64_t now);
+
+bool puppet_spawn(const proto::SpawnInfo& info) {
+    g_copy_hooked = false;  // a new copy holds no rope
+    Bytes user, body;
+    float pos[3];
+    {
+        std::lock_guard lock(g_mutex);
+        if (g_spawned) {
+            log::warn("Puppet: already spawned; remove it first");
+            return false;
+        }
+        g_spawned = true;
+        g_sender_riding = false;
+        g_unmounted_moves = 0;
+        g_src_player_key = info.player_key;
+        g_src_user_key = info.user_key;
+        g_sender_horse = info.horse_key;
+        g_src_horse_key = 0;  // set once the horse load is queued
+        g_horse_spawned = false;
+    }
+    if (!make_load(info, user, body, pos)) {
+        std::lock_guard lock(g_mutex);
+        g_spawned = false;
+        return false;
+    }
     const uint64_t now = steady_ms();
     enqueue_at(make_packet(off::kOpActorLoadDataAck, user), now, /*movement=*/false);
     enqueue_at(make_packet(off::kOpActorLoadDataAck, body), now, /*movement=*/false);
@@ -2191,6 +2215,11 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
         log::info("Puppet: no action of the other player known yet - the copy waits for their first one "
                   "(the empty-action guards cover it)");
     }
+    queue_spawn_gear(info, now);
+    return true;
+}
+
+void queue_spawn_gear(const proto::SpawnInfo& info, uint64_t now) {
     // Gear the sender changed since its templates were captured. The copy
     // loads wearing the template's gear, and the client drops a whole put
     // list if one item lands on an occupied slot: first empty every slot the
@@ -2214,12 +2243,11 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
             enqueue_at(make_packet(off::kOpOtherEquipItemAck, EquipState::payload(kPuppetPlayer, serial, puts)), at,
                        /*movement=*/false);
         }
-        g_equip_check_at = at + 1500;
+        if (!t_friend2) g_equip_check_at = at + 1500;
         log::info("Puppet: gear changed since the sender's load, applied after spawn: {} slot(s) emptied, "
                   "{} item(s) put (serial {})",
                   removals.size(), puts.size(), serial);
     }
-    return true;
 }
 
 bool puppet_remove() {
@@ -2574,8 +2602,8 @@ void puppet_map_pin(uint32_t owner, const std::optional<proto::Vec3>& pos, bool 
     enqueue_at(make_packet(off::kOpCreateOrChangePinMarkerAck, c), now, /*movement=*/false);
 }
 
-void puppet_ping_pin(uint32_t owner, const std::optional<proto::Vec3>& pos) {
-    const uint64_t id = off::kCoopPinId + 1;
+namespace {
+void put_pin(uint64_t id, uint8_t colour, uint32_t owner, const std::optional<proto::Vec3>& pos) {
     const uint64_t now = steady_ms();
     Bytes r(13, 0);
     std::memcpy(r.data(), &owner, 4);
@@ -2591,9 +2619,18 @@ void puppet_ping_pin(uint32_t owner, const std::optional<proto::Vec3>& pos) {
     const float xyz[3] = {pos->x, pos->y, pos->z};
     std::memcpy(c.data() + 14, xyz, sizeof xyz);
     c[26] = g_pin_shape.load();
-    // Another colour than the other player's own pin, so the two tell apart.
-    c[27] = static_cast<uint8_t>((g_pin_colour.load() + 7) % off::kPinColourCount);
+    c[27] = static_cast<uint8_t>(colour % off::kPinColourCount);
     enqueue_at(make_packet(off::kOpCreateOrChangePinMarkerAck, c), now, /*movement=*/false);
+}
+}  // namespace
+
+void puppet2_map_pin(uint32_t owner, const std::optional<proto::Vec3>& pos) {
+    put_pin(off::kCoopPinId + 2, static_cast<uint8_t>(g_pin_colour.load() + 4), owner, pos);
+}
+
+void puppet_ping_pin(uint32_t owner, const std::optional<proto::Vec3>& pos) {
+    // Another colour than the other player's own pin, so the two tell apart.
+    put_pin(off::kCoopPinId + 1, static_cast<uint8_t>(g_pin_colour.load() + 7), owner, pos);
 }
 
 std::optional<proto::Vec3> puppet_position() {
@@ -2972,8 +3009,13 @@ void horse_event(proto::EventKind kind, const Bytes& payload_in, uint64_t now, u
 // exists (puppet_event dropped them) and goes in right behind the load, at the spawn position, stamped
 // with our clock; the sender also sends its current action again right after its character.
 std::mutex g_pre_action_mutex;
-Bytes g_pre_action;            // the other player's latest StartAction (their own keys), under the mutex
-uint64_t g_pre_action_ms = 0;
+struct PreAction {
+    Bytes action;              // the other player's latest StartAction (their own keys)
+    uint64_t ms = 0;
+    Bytes walk;                // the latest walking one, see below
+    uint64_t walk_ms = 0;
+};
+PreAction g_pre, g_pre2;       // the first and the second friend's, under the mutex
 std::atomic<uint64_t> g_first_actions{0};
 
 // 0.5.67: and their latest WALKING one (no parent, no riding id on any layer). Since 0.5.52 every ride-follow
@@ -2981,26 +3023,23 @@ std::atomic<uint64_t> g_first_actions{0};
 // (lower 0x89E58B60, upper 0xC6DDF6E0 ... not in kRideActions): the copy was at the map origin 4 s after
 // 9 of 10 follow reloads (laurence + machiats 12-09 0.5.52-0.5.55, Black 12-11 0.5.65 on 4014; 0 of 10
 // before 0.5.52). While they ride the copy loads with their last walking action instead.
-Bytes g_pre_walk_action;       // under g_pre_action_mutex
-uint64_t g_pre_walk_ms = 0;
-
 bool action_rides(const Bytes& a) {
     const uint32_t parent = u32_at(a, off::kActionParent);
     return (parent != 0xFFFFFFFFu && parent != 0) || is_ride_action(u32_at(a, 0x04)) ||
            is_ride_action(u32_at(a, 0x08)) || is_ride_action(u32_at(a, off::kActionLowerNew));
 }
 
-void note_pre_action(const proto::GameEvent& ev) {
+void note_pre_action(const proto::GameEvent& ev, PreAction& pre = g_pre) {
     if (ev.kind != proto::EventKind::StartAction || ev.payload.size() != off::kActionSize) return;
     const uint32_t key = u32_at(ev.payload, 0);
     if (!keys::is_class(key, keys::kClassPlayer) || is_puppet_key(key)) return;
     const bool rides = action_rides(ev.payload);
     std::lock_guard lock(g_pre_action_mutex);
-    g_pre_action = ev.payload;
-    g_pre_action_ms = steady_ms();
+    pre.action = ev.payload;
+    pre.ms = steady_ms();
     if (!rides && (u32_at(ev.payload, 0x08) != 0 || u32_at(ev.payload, off::kActionLowerNew) != 0)) {
-        g_pre_walk_action = ev.payload;
-        g_pre_walk_ms = g_pre_action_ms;
+        pre.walk = ev.payload;
+        pre.walk_ms = pre.ms;
     }
 }
 
@@ -3010,16 +3049,17 @@ bool queue_first_action(const proto::SpawnInfo& info, const float pos[3], uint64
     uint64_t seen = 0, walk_seen = 0;
     {
         std::lock_guard lock(g_pre_action_mutex);
-        act = g_pre_action;
-        seen = g_pre_action_ms;
-        walk = g_pre_walk_action;
-        walk_seen = g_pre_walk_ms;
+        const PreAction& pre = t_friend2 ? g_pre2 : g_pre;
+        act = pre.action;
+        seen = pre.ms;
+        walk = pre.walk;
+        walk_seen = pre.walk_ms;
     }
     if (act.size() != off::kActionSize || u32_at(act, 0) != info.player_key) return false;
     // A riding action with no horse copy is what froze copies before (puppet_event leaves those out):
     // not as the first one either. Their last walking action stands in (0.5.67); with none, the guards
     // cover the wait for one.
-    const bool following = g_ride_following.load(std::memory_order_relaxed);
+    const bool following = !t_friend2 && g_ride_following.load(std::memory_order_relaxed);
     if (following || action_rides(act)) {
         static uint32_t told = 0;
         if (walk.size() == off::kActionSize && u32_at(walk, 0) == info.player_key) {
@@ -3043,6 +3083,11 @@ bool queue_first_action(const proto::SpawnInfo& info, const float pos[3], uint64
     if (u32_at(act, 0x08) == 0 && u32_at(act, off::kActionLowerNew) == 0) {
         log::info("Puppet: the other player's last action names no action on either layer - not used");
         return false;
+    }
+    if (t_friend2) {
+        for (size_t i = 4; i + 4 <= act.size(); ++i) {  // a copy in their game: here it would be themselves
+            if (is_puppet_key(u32_at(act, i))) std::memset(act.data() + i, 0, 4);
+        }
     }
     replace_u32(act, info.player_key, kPuppetPlayer);
     replace_u32(act, info.user_key, kPuppetUser);
@@ -3630,6 +3675,237 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
     if (g_events.fetch_add(1) % 500 == 0) {
         log::info("Puppet: {} events replayed (ts shift {} ms, delay {} ms)", g_events.load(),
                   ts_shift_ms, delay_ms);
+    }
+}
+
+// ---------------------------------------------------------------- the second friend (rooms of three)
+// A smaller version of the above for the other friend in a room of three: load, Moves, actions, turns, wall climbs
+// and gear. No horse, no rope and no gap filling; while they ride, or after any jump, their copy is loaded again
+// where they are (friend2_rules.h). Session thread only, except the atomics.
+struct Friend2 {
+    uint32_t player = 0, user = 0;   // their own keys
+    friend2::MoveFilter moves;
+    std::vector<uint32_t> mounts;    // what their Moves and actions hung on lately, newest last
+    uint64_t action_hold = 0;
+    uint64_t move_due = 0, action_due = 0;  // each kind goes in in the order it came
+    uint64_t events = 0, held_back = 0;
+
+    void note_mount(uint32_t key) {
+        std::erase(mounts, key);
+        if (mounts.size() >= 8) mounts.erase(mounts.begin());
+        mounts.push_back(key);
+    }
+    bool is_mount(uint32_t key) const { return std::find(mounts.begin(), mounts.end(), key) != mounts.end(); }
+};
+Friend2 g_f2;
+std::atomic<bool> g_f2_spawned{false};
+
+// The builders keep the sender's place and clock shift in globals: theirs, for as long as this lives.
+struct Friend2Scope {
+    float ref[3];
+    int64_t shift;
+    std::array<float, 3> last{};
+    bool had_last = false;
+    Friend2Scope() {
+        static_assert(sizeof ref == sizeof g_ref_pos);
+        std::memcpy(ref, g_ref_pos, sizeof ref);
+        shift = g_ts_shift;
+        std::memcpy(g_ref_pos, own_ref, sizeof own_ref);
+        for (const uint32_t k : {kPuppetPlayer, kPuppetBody}) swap_last(k);
+        t_friend2 = true;
+    }
+    ~Friend2Scope() {
+        t_friend2 = false;
+        std::memcpy(own_ref, g_ref_pos, sizeof own_ref);
+        std::memcpy(g_ref_pos, ref, sizeof ref);
+        g_ts_shift = shift;
+        for (const uint32_t k : {kPuppetPlayer, kPuppetBody}) swap_last(k);
+    }
+    Friend2Scope(const Friend2Scope&) = delete;
+    Friend2Scope& operator=(const Friend2Scope&) = delete;
+
+private:
+    static inline float own_ref[3] = {NAN, NAN, NAN};
+    // g_last_world has their places under the second copy's keys between scopes.
+    static void swap_last(uint32_t key) {
+        const uint32_t theirs = key == kPuppetPlayer ? twin_copy::kPlayer2 : twin_copy::kBody2;
+        auto a = g_last_world.extract(key), b = g_last_world.extract(theirs);
+        if (a) a.key() = theirs, g_last_world.insert(std::move(a));
+        if (b) b.key() = key, g_last_world.insert(std::move(b));
+    }
+};
+
+bool puppet2_spawned() { return g_f2_spawned.load(); }
+
+bool puppet2_spawn(const proto::SpawnInfo& info) {
+    if (g_f2_spawned.load() || g_twin.load(std::memory_order_relaxed)) return false;
+    Friend2Scope scope;
+    Bytes user, body;
+    float pos[3];
+    if (!make_load(info, user, body, pos)) return false;
+    // Their own character number: the game keeps one equipment list per number.
+    int numbers = 0;
+    user = twin_copy::load(std::move(user), pos, 0.0f, &numbers);
+    body = twin_copy::load(std::move(body), pos, 0.0f);
+    if (numbers < 2) {
+        log::warn("Friend 2: the character number did not go in ({} places); not loaded", numbers);
+        return false;
+    }
+    g_f2.player = info.player_key;
+    g_f2.user = info.user_key;
+    const bool rides = g_f2.moves.riding();
+    g_f2.moves = {};
+    if (rides) g_f2.moves.set_riding();  // loaded again on the way: still no Moves of theirs until they are off
+    g_f2.action_hold = 0;
+    if (info.horse_key) g_f2.note_mount(info.horse_key);
+    const uint64_t now = steady_ms();
+    enqueue_one(make_packet(off::kOpActorLoadDataAck, user), now, /*movement=*/false, 0);
+    enqueue_one(make_packet(off::kOpActorLoadDataAck, body), now, /*movement=*/false, 0);
+    g_f2_spawned = true;
+    const bool first = queue_first_action(info, pos, now);
+    queue_spawn_gear(info, now);
+    log::info("Friend 2: load queued at ({:.1f}, {:.1f}, {:.1f}) ({} + {} bytes, sender player 0x{:08X}, generation {}, "
+              "{} first action)", pos[0], pos[1], pos[2], user.size(), body.size(), info.player_key, info.generation,
+              first ? "with their" : "no");
+    return true;
+}
+
+bool puppet2_remove() {
+    if (!g_f2_spawned.exchange(false)) return false;
+    purge_movement(/*friend2=*/true);
+    for (uint32_t key : {twin_copy::kBody2, twin_copy::kPlayer2}) {
+        Bytes payload = {0x04, 0x00, 0x00, 0x00, 0x00, 0x15, 0, 0, 0, 0};
+        std::memcpy(payload.data() + 6, &key, 4);
+        enqueue_one(make_packet(off::kOpRemoveActorAck, payload), steady_ms(), /*movement=*/false, 0);
+    }
+    log::info("Friend 2: remove queued");
+    return true;
+}
+
+void puppet2_forget() {
+    if (!g_f2_spawned.exchange(false)) return;
+    purge_movement(/*friend2=*/true);
+    AcquireSRWLockExclusive(&g_queue_lock);
+    for (uint32_t key : {twin_copy::kBody2, twin_copy::kPlayer2}) g_inject_clock.forget(key);
+    ReleaseSRWLockExclusive(&g_queue_lock);
+    log::info("Friend 2: forgotten (no longer in the game's actor list)");
+}
+
+std::optional<proto::Vec3> puppet2_position() {
+    if (!g_f2_spawned.load()) return std::nullopt;
+    return game::actor_world_position(twin_copy::kPlayer2);
+}
+
+void puppet2_note_position(const proto::Vec3& pos) {
+    const float p[3] = {pos.x, pos.y, pos.z};
+    if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) || move_parent::near_origin(p)) return;
+    g_remote_world2 = {p[0], p[1], p[2]};
+    g_remote_world2_ms = GetTickCount64();
+}
+
+bool puppet2_riding() { return g_f2.moves.riding(); }
+
+void puppet2_reset() {
+    g_f2.mounts.clear();
+    g_f2.moves = {};
+    g_remote_world2_ms = 0;
+    std::lock_guard lock(g_pre_action_mutex);
+    g_pre2 = {};
+}
+
+void puppet2_note_action(const proto::GameEvent& ev) { note_pre_action(ev, g_pre2); }
+
+void puppet2_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t delay_ms) {
+    if (!g_f2_spawned.load() || ev.payload.size() > proto::kMaxEventPayload) return;
+    Bytes payload = ev.payload;
+    if (ev.kind == proto::EventKind::Move && payload.size() == off::kMoveHead) payload.resize(off::kMoveReqSize, 0);
+    const size_t key_at = ev.kind == proto::EventKind::Equip ? 1 : 0;
+    if (payload.size() < key_at + 4 || u32_at(payload, key_at) != g_f2.player) return;  // not them: their horse
+    // A copy they name is one of THEIR game's (us, or the other friend): here that key would be themselves.
+    for (size_t i = key_at + 4; i + 4 <= payload.size(); ++i) {
+        if (is_puppet_key(u32_at(payload, i))) std::memset(payload.data() + i, 0, 4);
+    }
+    replace_u32(payload, g_f2.player, kPuppetPlayer);
+    replace_u32(payload, g_f2.user, kPuppetUser);
+    Friend2Scope scope;
+    g_ts_shift = ts_shift_ms;
+    const uint64_t now = steady_ms();
+    const auto attached = [](uint32_t parent) { return parent != 0xFFFFFFFFu && parent != 0; };
+    uint16_t op = 0;
+    std::optional<Bytes> ack;
+    uint64_t due = now + delay_ms;
+    switch (ev.kind) {
+        case proto::EventKind::Move: {
+            if (payload.size() != off::kMoveReqSize || !sane_pos(payload, 0x04)) return;
+            float p[3];
+            uint64_t ts = 0;
+            std::memcpy(p, payload.data() + 0x04, sizeof p);
+            std::memcpy(&ts, payload.data() + off::kMoveTs, 8);
+            if (const uint32_t on = u32_at(payload, off::kMoveParent); attached(on)) g_f2.note_mount(on);
+            if (!g_f2.moves.take(attached(u32_at(payload, off::kMoveParent)), p, ts)) {
+                ++g_f2.held_back;
+                return;
+            }
+            op = off::kOpMoveActorAck;
+            ack = move_ack(payload);
+            due = g_f2.move_due = std::max(g_f2.move_due, now + move_hold_for(delay_ms));
+            break;
+        }
+        case proto::EventKind::StartAction:
+            if (payload.size() != off::kActionSize) return;
+            if (const uint32_t on = u32_at(payload, off::kActionParent); attached(on)) g_f2.note_mount(on);
+            if (g_f2.moves.riding() || action_rides(payload) || g_f2.is_mount(u32_at(payload, off::kActionTarget))) {
+                ++g_f2.held_back;  // on or about something that is not here: it would freeze the copy
+                return;
+            }
+            {
+                float p[3];
+                std::memcpy(p, payload.data() + 0x8E, sizeof p);
+                if (g_f2.moves.too_far(p)) {
+                    ++g_f2.held_back;
+                    return;
+                }
+            }
+            op = off::kOpStartActionAck;
+            ack = start_action_ack(payload);
+            if (ack) g_f2.action_hold = action_hold_for(*ack, off::kActionTs + kAck, delay_ms);
+            due = g_f2.action_due = std::max(g_f2.action_due, now + g_f2.action_hold);
+            break;
+        case proto::EventKind::Rotate:
+            if (payload.size() != 176) return;
+            if (g_f2.moves.riding() || attached(u32_at(payload, 0x54))) return;
+            op = off::kOpRotateActorAck;
+            ack = rotate_ack(payload);
+            if (ack) due = g_f2.action_due = std::max(g_f2.action_due, now + action_hold_for(*ack, 0x9C, delay_ms));
+            break;
+        case proto::EventKind::WallUp:
+            if (g_f2.moves.riding()) return;
+            op = off::kOpUpdateWallUpDataAck;
+            ack = wallup_ack(payload);
+            due = std::max(g_f2.action_due, now + (g_f2.action_hold > 40 ? g_f2.action_hold - 40 : 0));  // before its action
+            g_f2.action_due = due;
+            break;
+        case proto::EventKind::Equip: {
+            if (!g_equip_enabled || !EquipState::plausible(payload.data(), payload.size())) return;
+            const uint32_t serial = next_equip_serial(u32_at(payload, 5));
+            if (payload.size() == 15 && u32_at(payload, 9) == 0) {
+                const uint16_t slot = static_cast<uint16_t>(payload[13] | (payload[14] << 8));
+                enqueue_at(make_packet(off::kOpOtherUnequipItemAck, unequip_payload(kPuppetPlayer, slot, serial)), due,
+                           /*movement=*/false);
+            } else {
+                std::memcpy(payload.data() + 5, &serial, 4);
+                enqueue_at(make_packet(off::kOpOtherEquipItemAck, payload), due, /*movement=*/false);
+            }
+            log::info("Friend 2: equipment change ({} bytes)", payload.size());
+            return;
+        }
+        default: return;
+    }
+    if (!ack) return;
+    enqueue_at(make_packet(op, *ack), due, /*movement=*/true);
+    if (g_f2.events++ % 2000 == 0) {
+        log::info("Friend 2: {} events replayed, {} left out (riding or a jump); ts shift {} ms, delay {} ms",
+                  g_f2.events, g_f2.held_back, ts_shift_ms, delay_ms);
     }
 }
 

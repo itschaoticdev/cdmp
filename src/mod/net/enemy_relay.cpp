@@ -13,6 +13,7 @@
 #include <set>
 #include <string>
 
+#include "common/twin_copy.h"
 #include "common/copy_place.h"
 #include "common/enemy_load.h"
 #include "common/keys.h"
@@ -356,7 +357,7 @@ bool is_key_shape(uint32_t v) { return keys::is_class(v, keys::kClassWorld) || k
 // Our network keys on the receiving side: never a real actor there.
 bool is_network_key(uint32_t v) {
     return is_enemy_copy_key(v) || v == kPuppetUser || v == kPuppetPlayer || v == 0xB010F001 || v == 0xB010F002 ||
-           v == 0xB010F003;
+           v == 0xB010F003 || twin_copy::is_twin_key(v);
 }
 
 // A copy key for a new enemy copy: net ids go round 1..kMaxNetId, skipping

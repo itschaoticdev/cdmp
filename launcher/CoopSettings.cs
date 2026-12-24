@@ -34,6 +34,7 @@ internal sealed class CoopSettingsForm : Form
     private readonly CheckBox _revive = new() { AutoSize = true };
     private readonly CheckBox _noPause = new() { AutoSize = true };
     private readonly CheckBox _horse = new() { AutoSize = true };
+    private readonly CheckBox _three = new() { AutoSize = true };
     private readonly ComboBox _tough = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
     private readonly Button _ok = new() { Width = 110, Height = 30, Tag = "primary" };
     private readonly Button _cancel = new() { Width = 110, Height = 30 };
@@ -56,6 +57,7 @@ internal sealed class CoopSettingsForm : Form
         _revive.Text = L.T("Revive your partner (hold E next to them when they are down)");
         _noPause.Text = L.T("Menus don't pause the world while in co-op");
         _horse.Text = L.T("Show the other player's horse (test)");
+        _three.Text = L.T("Room for 3 players (test: all three of you tick this)");
         _ok.Text = L.T("Save");
         _cancel.Text = L.T("Cancel");
         foreach (var (_, name) in VoiceKeys) _voiceKey.Items.Add(L.T(name));
@@ -72,6 +74,7 @@ internal sealed class CoopSettingsForm : Form
         _revive.Checked = s.PartnerRevive;
         _noPause.Checked = s.NoMenuPause;
         _horse.Checked = s.HorseCopy;
+        _three.Checked = s.ThreePlayers;
         _tough.SelectedIndex = Math.Max(0, Array.FindIndex(Toughness, t => t.Value == s.EnemyHpScale));
         _voiceKey.Enabled = _voice.Checked;
         _voice.CheckedChanged += (_, _) => _voiceKey.Enabled = _voice.Checked;
@@ -82,6 +85,7 @@ internal sealed class CoopSettingsForm : Form
         root.Controls.Add(_revive);
         root.Controls.Add(_noPause);
         root.Controls.Add(_horse);
+        root.Controls.Add(_three);
         root.Controls.Add(Labeled(L.T("Enemies you fight together:"), _tough, 3));
         var note = new Label
         {
@@ -118,6 +122,7 @@ internal sealed class CoopSettingsForm : Form
         _s.PartnerRevive = _revive.Checked;
         _s.NoMenuPause = _noPause.Checked;
         _s.HorseCopy = _horse.Checked;
+        _s.ThreePlayers = _three.Checked;
         _s.EnemyHpScale = Toughness[Math.Max(0, _tough.SelectedIndex)].Value;
         _s.Save();
     }
@@ -132,6 +137,7 @@ internal sealed class CoopSettingsForm : Form
         ini = Ini.Set(ini, "coop", "horse", s.HorseCopy ? "1" : "0");
         ini = Ini.Set(ini, "coop", "enemy_hp_scale", s.EnemyHpScale);
         ini = Ini.Set(ini, "coop", "shared_quests", s.ShareQuests ? "1" : "0");
+        ini = Ini.Set(ini, "relay", "players", s.ThreePlayers ? "3" : "2");
         return ini;
     }
 

@@ -1225,7 +1225,7 @@ std::optional<proto::SpawnInfo> capture_spawn_info(const proto::Vec3& pos, const
         int n = 0;
         std::string which;
         for (uint32_t old : g_old_player_keys) {
-            if (!old || old == g_player_key || old == kPuppetPlayer) continue;
+            if (!old || old == g_player_key || old == kPuppetPlayer || twin_copy::is_twin_key(old)) continue;
             int here = 0;
             for (auto* v : {&info.user, &info.body}) {
                 for (size_t i = 0; i + 4 <= v->size(); ++i) {
@@ -1301,6 +1301,11 @@ uint32_t capture_own_player_key() {
 std::vector<uint8_t> capture_own_walking_move() {
     std::lock_guard lock(g_mutex);
     return g_own_walk_move;
+}
+
+std::vector<uint8_t> capture_own_last_action() {
+    std::lock_guard lock(g_mutex);
+    return g_own_last_action;
 }
 
 bool capture_resend_last_action() {
