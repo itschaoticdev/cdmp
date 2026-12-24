@@ -78,6 +78,11 @@ public:
     // running there): the relay is this PC and nothing answers, so nobody can ever join.
     static constexpr uint32_t kLocalSilentMs = 15000;
     bool local_relay_silent() const { return !joined_ && relay_.is_loopback() && silent_ms() >= kLocalSilentMs; }
+    // 0.5.149 (scorpion04 12-24: then started a relay on their own PC): it answers, but a friend on the normal
+    // relay never sees this room. True while we host there and nobody has come for this long; never again
+    // once somebody came, as their setup works then.
+    static constexpr uint32_t kLocalAloneMs = 60000;
+    bool local_relay_alone() const { return local_alone_; }
 
 private:
     // A frame from the relay; true (and n, slot) when it carried another player's data.
@@ -112,6 +117,8 @@ private:
     uint32_t now_ms_ = 0;
     uint32_t first_poll_ms_ = 0;
     bool polled_ = false;
+    uint32_t alone_from_ms_ = 0;  // local_relay_alone
+    bool alone_running_ = false, someone_came_ = false, local_alone_ = false;
     std::vector<uint8_t> scratch_;
 };
 

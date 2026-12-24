@@ -295,6 +295,30 @@ void test_relay_transport_loopback() {
     CHECK(host.ready() && guest.ready() && host.peer_present() && guest.peer_present());
     CHECK(!intruder.ready());  // another code: nobody hosts that room
     CHECK(!host.local_relay_silent() && !intruder.local_relay_silent());  // joined; refused is an answer too
+    {
+        // 0.5.149: hosting on this PC's own relay with nobody coming.
+        net::RelayTransport alone;
+        CHECK(alone.open(net::Endpoint::loopback(relay_sock.local_port()), "TEST-ALON-E234", true));
+        uint32_t t = now;
+        for (int step = 0; step < 50 && !alone.ready(); ++step) {
+            alone.poll(t += 600);
+            pump(now += 600);
+            alone.recv(from, buf, 1);
+        }
+        CHECK(alone.ready());
+        alone.poll(t += 1);
+        CHECK(!alone.local_relay_alone());
+        const uint32_t start = t;
+        while (t - start < net::RelayTransport::kLocalAloneMs + 600 && !alone.local_relay_alone()) {
+            alone.poll(t += 600);
+            pump(now += 600);
+            alone.recv(from, buf, 1);
+            host.recv(from, buf, 1);
+            guest.recv(from, buf, 1);
+        }
+        CHECK(alone.local_relay_alone() && t - start >= net::RelayTransport::kLocalAloneMs - 601);
+        CHECK(!host.local_relay_alone() && !guest.local_relay_alone());  // together the whole time
+    }
 
     const std::vector<uint8_t> hello = {'h', 'i', 0, 1, 2};
     CHECK(guest.send(net::PeerAddr::relay(), hello));

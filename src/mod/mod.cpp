@@ -578,7 +578,7 @@ void run_network(const Config& cfg, LocalSource& local) {
     uint32_t last_busy_reply = 0;  // host: "room full" answers to other players, at most 1/s
     bool relay_stop_seen = false;
     bool relay_waiting_seen = false;
-    bool local_relay_told = false;
+    bool local_relay_told = false, local_alone_told = false;
     bool relay_full_seen = false;  // 0.5.101: RoomFull was on the overlay only
     uint32_t relay_ready_ms = 0;   // 12-13: last time the relay had us in the room
     uint32_t relay_alone_since = 0;  // 0.5.98: guest alone in a room nobody hosts, since (now_ms)
@@ -808,6 +808,21 @@ void run_network(const Config& cfg, LocalSource& local) {
                                    true, 10 * 60 * 1000);  // the overlay may only show once in the world
             } else {
                 log::info("Network: the relay on this PC answers now");
+                render::hud_notice(render::NoticeSlot::Relay, "", false);
+            }
+        }
+        if (relay && relay->local_relay_alone() != local_alone_told) {
+            local_alone_told = !local_alone_told;
+            if (local_alone_told) {
+                log::warn("Network: hosting on a relay on this PC and nobody has joined. Friends on the normal relay "
+                          "can't see this room. To use the normal relay: in cdmp.ini, under [relay], leave server= "
+                          "empty; if the launcher puts it back, close it and set \"Relay\" to \"{}\" in "
+                          "%APPDATA%\\CDMP\\launcher.json. Then restart the game.", kDefaultRelay);
+                render::hud_notice(render::NoticeSlot::Relay,
+                                   "friends on the normal relay can't join you: you host on a relay on this PC. In "
+                                   "cdmp.ini, leave server= empty and restart the game.",
+                                   true, 10 * 60 * 1000);
+            } else if (!local_relay_told) {
                 render::hud_notice(render::NoticeSlot::Relay, "", false);
             }
         }

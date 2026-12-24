@@ -220,6 +220,15 @@ void RelayTransport::poll(uint32_t now_ms) {
         joined_ = false;
         set_mask(0);
     }
+    if (peer_present()) someone_came_ = true;
+    if (!host_ || !joined_ || someone_came_ || !relay_.is_loopback()) {
+        alone_running_ = local_alone_ = false;
+    } else if (!alone_running_) {
+        alone_running_ = true;
+        alone_from_ms_ = now_ms;
+    } else if (now_ms - alone_from_ms_ >= kLocalAloneMs) {
+        local_alone_ = true;
+    }
     if (stopped_) return;
     const uint32_t every = joined_ ? kJoinEveryMs
                            : refusals_ ? std::min(kRefusedStepMs * refusals_, kRefusedMaxMs)
