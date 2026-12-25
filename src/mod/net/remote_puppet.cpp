@@ -22,6 +22,7 @@
 #include "common/friend2_rules.h"
 #include "common/twin_copy.h"
 #include "common/character_no.h"
+#include "common/copy_gate.h"
 #include "common/equip_state.h"
 #include "common/horse_action_fill.h"
 #include "common/horse_gate.h"
@@ -279,6 +280,9 @@ struct Pending {
 // reload removed the rider and the horse, and the load queued for the old rider went in 0.5 s later
 // (RESTORE with no action on any layer, then the game died at exe+0xBFD965).
 constexpr uint8_t kTagHorseLoad = 1;
+// 0.5.158: a copy's own load and remove, so copy_gate.h knows when the game got them. [0] the friend, [1] the second.
+constexpr uint8_t kTagCopyLoad[2] = {2, 3}, kTagCopyRemove[2] = {4, 5};
+CopyGate g_copy_gate[2];  // under g_queue_lock
 
 SRWLOCK g_queue_lock = SRWLOCK_INIT;  // the NetworkThread only ever try-acquires
 std::deque<Pending> g_queue;          // ordered by due time
@@ -382,6 +386,46 @@ size_t purge_tagged(uint8_t tag) {
     const size_t n = std::erase_if(g_queue, [tag](const Pending& p) { return p.tag == tag; });
     ReleaseSRWLockExclusive(&g_queue_lock);
     return n;
+}
+
+// 0.5.158. Takes a copy's load out of the queue if the game got none of it; true = it never knew the copy.
+bool drop_waiting_load(int who) {
+    AcquireSRWLockExclusive(&g_queue_lock);
+    const auto mine = [&](const Pending& p) { return p.tag == kTagCopyLoad[who]; };
+    const bool whole = std::count_if(g_queue.begin(), g_queue.end(), mine) >= 2;
+    std::erase_if(g_queue, mine);
+    if (whole) g_copy_gate[who].clear();
+    ReleaseSRWLockExclusive(&g_queue_lock);
+    return whole;
+}
+
+void gate_load_queued(int who, uint64_t now) {
+    AcquireSRWLockExclusive(&g_queue_lock);
+    g_copy_gate[who].load_queued(now);
+    ReleaseSRWLockExclusive(&g_queue_lock);
+}
+
+// When the remove about to be queued may go in.
+uint64_t gate_remove_queued(int who, int packets) {
+    AcquireSRWLockExclusive(&g_queue_lock);
+    const uint64_t due = g_copy_gate[who].remove_due(steady_ms());
+    g_copy_gate[who].remove_queued(due, packets);
+    ReleaseSRWLockExclusive(&g_queue_lock);
+    return due;
+}
+
+bool gate_settled(int who) {
+    AcquireSRWLockShared(&g_queue_lock);
+    const bool yes = g_copy_gate[who].settled(steady_ms());
+    ReleaseSRWLockShared(&g_queue_lock);
+    return yes;
+}
+
+bool gate_may_load(int who) {
+    AcquireSRWLockShared(&g_queue_lock);
+    const bool yes = g_copy_gate[who].may_load(steady_ms());
+    ReleaseSRWLockShared(&g_queue_lock);
+    return yes;
 }
 
 // The other player's copy (and horse) movement only: enemy copies' is theirs, and so is the second friend's.
@@ -2172,8 +2216,11 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
         return false;
     }
     const uint64_t now = steady_ms();
-    enqueue_at(make_packet(off::kOpActorLoadDataAck, user), now, /*movement=*/false);
-    enqueue_at(make_packet(off::kOpActorLoadDataAck, body), now, /*movement=*/false);
+    // The two-friends test keeps its own times (a tagged packet would not get its twin).
+    const bool gated = !g_twin.load(std::memory_order_relaxed);
+    if (gated) gate_load_queued(0, now);
+    enqueue_at(make_packet(off::kOpActorLoadDataAck, user), now, /*movement=*/false, gated ? kTagCopyLoad[0] : 0);
+    enqueue_at(make_packet(off::kOpActorLoadDataAck, body), now, /*movement=*/false, gated ? kTagCopyLoad[0] : 0);
     if (g_twin.load(std::memory_order_relaxed)) {
         AcquireSRWLockExclusive(&g_twin_lock);
         const float dx = g_twin_dx;
@@ -2286,17 +2333,27 @@ bool puppet_remove() {
     if (stale_horse) {
         log::info("Puppet: the horse copy's load had not gone in yet: dropped with its rider ({} packets)", stale_horse);
     }
+    const bool gated = !g_twin.load(std::memory_order_relaxed);
+    const bool never_in = gated && drop_waiting_load(0);
+    const uint64_t now = steady_ms();
+    const uint64_t due = gated && !never_in ? gate_remove_queued(0, 2) : now;
     if (horse) {
         Bytes payload = {0x04, 0x00, 0x00, 0x00, 0x00, 0x15, 0, 0, 0, 0};
         std::memcpy(payload.data() + 6, &kPuppetHorse, 4);
-        enqueue_at(make_packet(off::kOpRemoveActorAck, payload), steady_ms(), /*movement=*/false);
+        enqueue_at(make_packet(off::kOpRemoveActorAck, payload), due, /*movement=*/false);
+    }
+    if (never_in) {
+        log::info("Puppet: the copy's load had not gone in yet: dropped, nothing to remove");
+        return true;
     }
     for (uint32_t key : {kPuppetBody, kPuppetPlayer}) {
         Bytes payload = {0x04, 0x00, 0x00, 0x00, 0x00, 0x15, 0, 0, 0, 0};
         std::memcpy(payload.data() + 6, &key, 4);
-        enqueue_at(make_packet(off::kOpRemoveActorAck, payload), steady_ms(), /*movement=*/false);
+        enqueue_at(make_packet(off::kOpRemoveActorAck, payload), due, /*movement=*/false,
+                   gated ? kTagCopyRemove[0] : 0);
     }
-    log::info("Puppet: remove queued (body 0x{:08X}, player 0x{:08X})", kPuppetBody, kPuppetPlayer);
+    log::info("Puppet: remove queued (body 0x{:08X}, player 0x{:08X}){}", kPuppetBody, kPuppetPlayer,
+              due > now ? std::format("; it goes in in {} ms (the copy only just loaded)", due - now) : std::string());
     return true;
 }
 
@@ -2313,11 +2370,18 @@ void puppet_forget() {
     purge_movement();
     purge_tagged(kTagHorseLoad);
     g_gap_ref_stale = true;
+    drop_waiting_load(0);  // else it would go in beside the next one
     AcquireSRWLockExclusive(&g_queue_lock);
+    g_copy_gate[0].clear();
     g_inject_clock.clear();  // no RemoveActorAck went in for it
     ReleaseSRWLockExclusive(&g_queue_lock);
     log::info("Puppet: forgotten (no longer in the game's actor list)");
 }
+
+bool puppet_settled() { return gate_settled(0); }
+bool puppet_may_load() { return gate_may_load(0); }
+bool puppet2_settled() { return gate_settled(1); }
+bool puppet2_may_load() { return gate_may_load(1); }
 
 bool puppet_take_reload_request() { return g_reload_request.exchange(false); }
 std::optional<proto::Vec3> puppet_take_reload_at() {
@@ -3766,8 +3830,9 @@ bool puppet2_spawn(const proto::SpawnInfo& info) {
     g_f2.action_hold = 0;
     if (info.horse_key) g_f2.note_mount(info.horse_key);
     const uint64_t now = steady_ms();
-    enqueue_one(make_packet(off::kOpActorLoadDataAck, user), now, /*movement=*/false, 0);
-    enqueue_one(make_packet(off::kOpActorLoadDataAck, body), now, /*movement=*/false, 0);
+    gate_load_queued(1, now);
+    enqueue_one(make_packet(off::kOpActorLoadDataAck, user), now, /*movement=*/false, kTagCopyLoad[1]);
+    enqueue_one(make_packet(off::kOpActorLoadDataAck, body), now, /*movement=*/false, kTagCopyLoad[1]);
     g_f2_spawned = true;
     const bool first = queue_first_action(info, pos, now);
     queue_spawn_gear(info, now);
@@ -3780,10 +3845,15 @@ bool puppet2_spawn(const proto::SpawnInfo& info) {
 bool puppet2_remove() {
     if (!g_f2_spawned.exchange(false)) return false;
     purge_movement(/*friend2=*/true);
+    if (drop_waiting_load(1)) {
+        log::info("Friend 2: their load had not gone in yet: dropped, nothing to remove");
+        return true;
+    }
+    const uint64_t due = gate_remove_queued(1, 2);
     for (uint32_t key : {twin_copy::kBody2, twin_copy::kPlayer2}) {
         Bytes payload = {0x04, 0x00, 0x00, 0x00, 0x00, 0x15, 0, 0, 0, 0};
         std::memcpy(payload.data() + 6, &key, 4);
-        enqueue_one(make_packet(off::kOpRemoveActorAck, payload), steady_ms(), /*movement=*/false, 0);
+        enqueue_one(make_packet(off::kOpRemoveActorAck, payload), due, /*movement=*/false, kTagCopyRemove[1]);
     }
     log::info("Friend 2: remove queued");
     return true;
@@ -3792,7 +3862,9 @@ bool puppet2_remove() {
 void puppet2_forget() {
     if (!g_f2_spawned.exchange(false)) return;
     purge_movement(/*friend2=*/true);
+    drop_waiting_load(1);
     AcquireSRWLockExclusive(&g_queue_lock);
+    g_copy_gate[1].clear();
     for (uint32_t key : {twin_copy::kBody2, twin_copy::kPlayer2}) g_inject_clock.forget(key);
     ReleaseSRWLockExclusive(&g_queue_lock);
     log::info("Friend 2: forgotten (no longer in the game's actor list)");
@@ -3924,11 +3996,14 @@ void watch_ride_follow() {
     if (!g_ride_following.load(std::memory_order_relaxed) || !puppet_spawned()) return;
     const uint64_t now = steady_ms();
     static uint64_t last = 0;
+    // 0.5.158: not while the copy still loads (copy_gate.h). Asked again every loop; they get it where they are by
+    // then, or not at all if they are back on.
+    if (!puppet_settled()) return;
     if (g_follow_exit.load()) {
         if (now - last < kFollowGapMs) return;
         float e[3];
         AcquireSRWLockExclusive(&g_follow_lock);
-        std::memcpy(e, g_follow_exit_pos, sizeof e);
+        std::memcpy(e, now - g_follow_ms < 2000 ? g_follow_pos : g_follow_exit_pos, sizeof e);  // they walked on meanwhile
         ReleaseSRWLockExclusive(&g_follow_lock);
         last = now;
         g_follow_exit = false;
@@ -4924,7 +4999,16 @@ bool puppet_take_injection(std::vector<uint8_t>& out) {
         if (it == g_queue.end() || it->due_ms > now) break;
         const uint64_t due = it->due_ms;
         out = std::move(it->packet);
+        const uint8_t tag = it->tag;
         g_queue.erase(it);
+        for (int who = 0; tag && who < 2; ++who) {  // copy_gate.h counts from here
+            if (tag == kTagCopyRemove[who]) g_copy_gate[who].remove_in(now);
+            if (tag == kTagCopyLoad[who] || (who == 0 && tag == kTagHorseLoad && out.size() > 2 &&
+                                             out[0] == (off::kOpActorLoadDataAck & 0xFF) &&
+                                             out[1] == (off::kOpActorLoadDataAck >> 8))) {
+                g_copy_gate[who].load_in(now);
+            }
+        }
         size_t ts_at = 0;
         InjectClock::Buffer buffer{};
         if (game_now && movement_ts(out, ts_at, buffer)) {

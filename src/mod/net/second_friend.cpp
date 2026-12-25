@@ -199,7 +199,7 @@ void SecondFriend::watch_copy(const std::optional<proto::Vec3>& local_pos, bool 
                 failures_ = 0;
                 log::info("Friend 2: '{}' is here", session_.peer_name());
             }
-            if (rs && !near_origin(rs->pos) && !puppet_local_paused() && !load_.peer_loading() &&
+            if (rs && !near_origin(rs->pos) && !puppet_local_paused() && !load_.peer_loading() && puppet2_settled() &&
                 astray_.update(distance(*at, rs->pos), near_origin(*at), puppet2_riding(), now_ms)) {
                 again(puppet2_riding() ? "they ride and are too far from their copy" : "their copy is not where they are", false);
             }
@@ -215,7 +215,7 @@ void SecondFriend::watch_copy(const std::optional<proto::Vec3>& local_pos, bool 
         return;
     }
     if (!wanted_ || !spawn_ || !local_pos || loading || silent(now_ms) || puppet_local_paused() ||
-        !deadline_reached(now_ms, not_before_ms_)) {
+        !deadline_reached(now_ms, not_before_ms_) || !puppet2_may_load()) {
         return;
     }
     if (rs) {

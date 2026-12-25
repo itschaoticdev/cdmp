@@ -365,7 +365,9 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
 
     // The sender dismounted: the copy would stay stuck; reload it where they are.
     puppet_horse_give_up();   // 0.5.112
-    if (puppet_take_reload_request() && puppet_spawned() && last_spawn_ && !remote_spawn_) {
+    // 0.5.158: a request that comes while the copy still loads waits (copy_gate.h), and then goes to where they are.
+    if ((!puppet_spawned() || puppet_settled()) && puppet_take_reload_request() && puppet_spawned() && last_spawn_ &&
+        !remote_spawn_) {
         // Never at the map origin (0.5.34 did it from a relative Move: Ash 12-05 22:00:04,
         // their game ended 20 s later): the jump target, else their state position, else
         // no reload at all.
@@ -475,7 +477,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
 
     // Load the other player once we are in the world ourselves.
     if (remote_spawn_ && local_pos && !loading && deadline_reached(now_ms, spawn_not_before_ms_) &&
-        deadline_reached(now_ms, copy_wait_until_ms_)) {
+        deadline_reached(now_ms, copy_wait_until_ms_) && (puppet_spawned() ? puppet_settled() : puppet_may_load())) {
         if (puppet_spawned()) {
             remove_puppet(now_ms);
             return;

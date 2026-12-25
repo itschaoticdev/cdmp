@@ -29,6 +29,10 @@ void puppet_log_key_context(const proto::SpawnInfo& info);
 // Any thread. Queue its removal (with fade-out); false if there is none.
 bool puppet_remove();
 bool puppet_spawned();
+// 0.5.158 (common/copy_gate.h), counted from when the game got the packets: may the copy be reloaded (its load went in
+// a while ago), and may a new one be loaded (the old one's remove went in a while ago)?
+bool puppet_settled();
+bool puppet_may_load();
 // True while this game sits paused in a menu (its clock stopped).
 bool puppet_local_paused();
 // True once after the sender dismounted: without a real link to a horse the
@@ -159,6 +163,8 @@ bool puppet2_spawn(const proto::SpawnInfo& info);
 bool puppet2_remove();
 void puppet2_forget();
 bool puppet2_spawned();
+bool puppet2_settled();   // as puppet_settled
+bool puppet2_may_load();  // as puppet_may_load
 std::optional<proto::Vec3> puppet2_position();
 void puppet2_note_position(const proto::Vec3& pos);  // their state's place
 bool puppet2_riding();
