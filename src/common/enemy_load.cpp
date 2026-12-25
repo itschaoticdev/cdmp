@@ -208,6 +208,53 @@ Waits find_waits(std::span<const uint8_t> load) {
     return w;
 }
 
+namespace {
+constexpr uint8_t kDockedHead[6] = {0x03, 0x04, 0xFF, 0xFF, 0xFF, 0xFF};
+constexpr uint32_t kMaxDocked = 8;
+constexpr size_t kAfterDocked = 24;  // zeros between the last entry and FF FF
+
+bool docked_end_at(std::span<const uint8_t> load, size_t at) {
+    if (at + kAfterDocked + 2 > load.size()) return false;
+    for (size_t i = 0; i < kAfterDocked; ++i) {
+        if (load[at + i]) return false;
+    }
+    return load[at + kAfterDocked] == 0xFF && load[at + kAfterDocked + 1] == 0xFF;
+}
+}  // namespace
+
+Docked find_docked(std::span<const uint8_t> load) {
+    for (size_t i = 5; i + 10 <= load.size(); ++i) {
+        if (std::memcmp(load.data() + i, kDockedHead, sizeof kDockedHead) != 0) continue;
+        const uint32_t n = u32_at(load.data() + i + 6);
+        if (n < 1 || n > kMaxDocked) continue;
+        for (const size_t entry : {size_t{20}, size_t{4}}) {
+            if (!docked_end_at(load, i + 10 + entry * n)) continue;
+            Docked d{i + 6, entry, {}};
+            for (uint32_t j = 0; j < n; ++j) d.keys.push_back(u32_at(load.data() + i + 10 + entry * j));
+            return d;
+        }
+    }
+    return {};
+}
+
+void erase_docked(std::vector<uint8_t>& load, const Docked& docked) {
+    const auto first = load.begin() + static_cast<ptrdiff_t>(docked.at);
+    std::fill(first, first + 4, uint8_t{0});
+    load.erase(first + 4, first + 4 + static_cast<ptrdiff_t>(docked.entry * docked.keys.size()));
+}
+
+size_t find_docked_leftover(std::span<const uint8_t> load) {
+    // Just before the head there is always 01 and 23 zeros (all 66 saved loads).
+    for (size_t i = 24; i + 10 + kDockedLeftover + kAfterDocked + 2 <= load.size(); ++i) {
+        if (std::memcmp(load.data() + i, kDockedHead, sizeof kDockedHead) != 0 || load[i - 24] != 1) continue;
+        bool zeros = u32_at(load.data() + i + 6) == 0;
+        for (size_t k = i - 23; k < i && zeros; ++k) zeros = load[k] == 0;
+        for (size_t k = 0; k < kDockedLeftover && zeros; ++k) zeros = load[i + 10 + k] == 0;
+        if (zeros && docked_end_at(load, i + 10 + kDockedLeftover)) return i + 10;
+    }
+    return 0;
+}
+
 float flat_distance(const proto::Vec3& a, const proto::Vec3& b) {
     return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z));
 }

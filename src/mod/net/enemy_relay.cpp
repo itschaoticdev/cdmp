@@ -482,29 +482,18 @@ uint32_t residual_key_locked(const Bytes& v, size_t from, uint32_t self, size_t*
     return 0;
 }
 
-// Removes the list of gimmicks docked on the enemy (03 04 FF FF FF FF | u32 n
-// | n keys, 1-8 keys that are all type-7 loads we saw); n becomes 0. Returns
-// how many keys went.
+// Removes the list of gimmicks docked on the enemy (enemy_load::Docked) when
+// its keys are all type-7 loads we saw. Returns how many went.
 int strip_docked_gimmicks(Bytes& load) {
-    static const uint8_t kHead[6] = {0x03, 0x04, 0xFF, 0xFF, 0xFF, 0xFF};
+    const auto docked = enemy_load::find_docked(load);
+    if (!docked.at) return 0;
     std::lock_guard lock(g_mutex);
-    for (size_t i = 5; i + 10 <= load.size(); ++i) {
-        if (std::memcmp(load.data() + i, kHead, sizeof kHead) != 0) continue;
-        const uint32_t n = u32_at(load.data() + i + 6);
-        if (n < 1 || n > 8 || i + 10 + 4 * n > load.size()) continue;
-        bool all_gimmicks = true;
-        for (uint32_t j = 0; j < n && all_gimmicks; ++j) {
-            const auto k = g_known.find(u32_at(load.data() + i + 10 + 4 * j));
-            all_gimmicks = k != g_known.end() && k->second == 7;
-        }
-        if (!all_gimmicks) continue;
-        const uint32_t zero = 0;
-        std::memcpy(load.data() + i + 6, &zero, 4);
-        load.erase(load.begin() + static_cast<ptrdiff_t>(i + 10),
-                   load.begin() + static_cast<ptrdiff_t>(i + 10 + 4 * n));
-        return static_cast<int>(n);
+    for (const uint32_t key : docked.keys) {
+        const auto k = g_known.find(key);
+        if (k == g_known.end() || k->second != 7) return 0;
     }
-    return 0;
+    enemy_load::erase_docked(load, docked);
+    return static_cast<int>(docked.keys.size());
 }
 
 // Log lines the other side can trigger at will: the first 20, then 1 in 100.
@@ -513,6 +502,7 @@ bool log_turn(uint64_t& n) { return n++ < 20 || n % 100 == 0; }
 // 0.5.151: a copy waits for no scene and no other actor (enemy_load::Waits): they never come on the other PC, and
 // the copy stayed unseen until it was removed. Done by both sides, so it also works with an older host.
 uint64_t g_waits_logged = 0;
+uint64_t g_leftover_logged = 0;
 void clear_waits(Bytes& load, uint32_t copy) {
     const auto w = enemy_load::find_waits(load);
     const bool tie = w.tie && w.tie != copy && !is_network_key(w.tie);
@@ -570,7 +560,7 @@ bool sanitize_load(Bytes& load, uint32_t copy, std::string& why) {
     // 3) Target+0x198 names the leader in a member: its own key instead
     const int target = tail->parent ? fix_target198(load, tail->parent, copy) : 0;
     // 3b) Its docked gimmicks (an item in its hand, a separate "Game Mechanic"
-    // load of type 7 socketed on it): 03 04 FF FF FF FF | u32 n | n keys. The
+    // load of type 7 socketed on it, enemy_load::Docked). The
     // copy goes without them; before, such enemies were not copied at all and
     // fought unseen (Blinding Arrow 52666 and 52669, Shadow test 7 Oct).
     const int docked = strip_docked_gimmicks(load);
@@ -1926,6 +1916,16 @@ bool check_spawn(uint32_t copy, const Bytes& spawn, Bytes& load, Bytes& action, 
                       kPuppetUser);
         }
         std::memcpy(load.data() + 0x14, &kPuppetUser, 4);
+    }
+    // A host before 0.5.159 left 16 bytes per docked object in: our game would refuse the whole enemy.
+    if (const size_t at = enemy_load::find_docked_leftover(load)) {
+        load.erase(load.begin() + static_cast<ptrdiff_t>(at),
+                   load.begin() + static_cast<ptrdiff_t>(at + enemy_load::kDockedLeftover));
+        const uint16_t fixed = static_cast<uint16_t>(load.size() - 2);
+        std::memcpy(load.data(), &fixed, 2);
+        if (log_turn(g_leftover_logged)) {
+            log::info("Enemy relay: copy 0x{:08X} came with the leftovers of an object it held; taken out", copy);
+        }
     }
     clear_waits(load, copy);
     const auto tail = parse_tail(load);

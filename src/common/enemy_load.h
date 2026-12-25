@@ -89,6 +89,23 @@ struct Waits {
 };
 Waits find_waits(std::span<const uint8_t> load);
 
+// 0.5.159: the list of objects docked on an enemy (what it holds in its hand, each an actor of its own):
+//   03 04 FF FF FF FF | u32 n | n entries | 24 zeros | FF FF
+// An entry was the object's u32 key until build 2976 and is 20 bytes on 4090 (the key and 16 more). Only the keys were
+// taken out, so 16 bytes per object were left over and the other game refused the whole enemy ("could not unpack"):
+// all 14 saved loads it refused have them, none of the 52 it took. The bytes after the list say which size it is.
+struct Docked {
+    size_t at = 0;  // offset of n, 0 = no list with objects in it, or not one we can read whole
+    size_t entry = 0;  // bytes of one entry
+    std::vector<uint32_t> keys;
+};
+Docked find_docked(std::span<const uint8_t> load);
+// Empties that list (n = 0, no entries). The record length at +0 is left to the caller.
+void erase_docked(std::vector<uint8_t>& load, const Docked& docked);
+// Offset of the 16 bytes that a host before 0.5.159 left after an emptied list, 0 if there are none.
+size_t find_docked_leftover(std::span<const uint8_t> load);
+inline constexpr size_t kDockedLeftover = 16;
+
 // Horizontal distance (the zone is a disk: x, z).
 float flat_distance(const proto::Vec3& a, const proto::Vec3& b);
 

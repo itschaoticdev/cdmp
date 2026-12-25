@@ -1538,6 +1538,7 @@ void test_enemy_zone_machine() {
 #include "world_mount_tests.inc"
 #include "stand_gate_tests.inc"
 #include "copy_gate_tests.inc"
+#include "docked_tests.inc"
 
 }  // namespace
 
@@ -1626,6 +1627,7 @@ int main(int argc, char** argv) {
     test_world_mount();
     test_stand_gate();
     test_copy_gate();
+    test_docked();
     test_enemy_ride_filter();
     test_overlay_fault_suspect();
     test_overlay_off_version_retry();
