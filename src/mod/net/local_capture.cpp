@@ -984,7 +984,7 @@ void ride_mount(uint32_t parent) {
         g_ridden_unknown = parent;
         static int told = 0;
         if (told++ < 20) {
-            log::info("Capture: we are on 0x{:08X}, which is not a mount we saw load; the other player sees no horse", parent);
+            log::info("Capture: we are on 0x{:08X}: an object we stand or sit on, or a mount we did not see load (then the other player sees no horse)", parent);
         }
         return;
     }

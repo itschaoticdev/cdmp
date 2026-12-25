@@ -30,6 +30,7 @@
 #include "common/load_transform.h"
 #include "common/move_parent.h"
 #include "common/ride_math.h"
+#include "common/stand_gate.h"
 #include "mod/game/actor_lookup.h"
 #include "mod/game/game_clock.h"
 #include "mod/game/offsets.h"
@@ -1007,6 +1008,10 @@ bool is_ride_action(uint32_t id) {
     return std::find(std::begin(kRideActions), std::end(kRideActions), id) != std::end(kRideActions);
 }
 uint32_t g_ride_id_drops = 0;
+stand_gate::Gate g_stand;  // 0.5.156: standing still (wait_default) on foot goes in
+bool names_id(const Bytes& a, uint32_t id) {
+    return stand_gate::names(id, u32_at(a, 0x04), u32_at(a, 0x08), u32_at(a, off::kActionLowerNew));
+}
 uint32_t g_origin_moves_dropped = 0;
 
 // Where the last "their Move jumps" reload should put the copy: their new place
@@ -3426,9 +3431,17 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 // frozen reports in the live logs (to 12-05 12:02) had one of them among
                 // the last 3 actions that went in, mostly with parent none (Kronic 12:02:19
                 // mid-gallop, saqri 20:21:35); 0 of the stuck-but-not-frozen ones did.
-                const bool ride_action = !(g_horse_enabled && horse_copy_present()) &&
-                                         (is_ride_action(u32_at(payload, 0x04)) || is_ride_action(u32_at(payload, 0x08)) ||
-                                          is_ride_action(u32_at(payload, off::kActionLowerNew)));
+                // 0.5.156: one of the two, 0x26107D3C, is plain standing still: out only around a mount (stand_gate.h).
+                if ((!ours && (riding || carried || moves_on_other)) || on_horse) g_stand.note_mount(now);
+                bool ride_action = !horse_copy && names_id(payload, stand_gate::kRideVehicle);
+                if (!ride_action && !horse_copy && !on_horse && !riding && !carried && !moves_on_other &&
+                    names_id(payload, stand_gate::kWaitDefault)) {
+                    ride_action = !g_stand.let(now);
+                    if (!ride_action && (g_stand.let_in() == 1 || g_stand.let_in() % 500 == 0)) {
+                        log::info("Puppet: {} of their standing actions went to the copy (left out before 0.5.156)",
+                                  g_stand.let_in());
+                    }
+                }
                 if (ride_action && g_ride_id_drops++ < 10) {
                     log::info("Puppet: their riding action ({:08X}>{:08X} lower {:08X}) left out (no horse copy here)",
                               u32_at(payload, 0x04), u32_at(payload, 0x08), u32_at(payload, off::kActionLowerNew));
@@ -4030,6 +4043,9 @@ void watch_stuck() {
         if (now - off_since < 500 || now - last_reload < 5000) return;
     } else if (now - off_since < 4000 || now - last_reload < 20000) {
         return;
+    }
+    if (game::transform_sync_frozen(kPuppetPlayer).value_or(0) == 1 && g_stand.note_frozen(now)) {
+        log::warn("Puppet: the copy froze right after a standing action; those are left out again from here on");
     }
     const auto clock = game::client_game_clock_ms();
     log::warn("Puppet: the copy is stuck ({:.1f} m from where its moves put it for {:.1f} s); reloading it | copy at "
