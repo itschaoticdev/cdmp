@@ -24,6 +24,7 @@
 #include "common/character_no.h"
 #include "common/equip_state.h"
 #include "common/horse_action_fill.h"
+#include "common/horse_gate.h"
 #include "common/inject_clock.h"
 #include "common/key_context.h"
 #include "common/jump_confirm.h"
@@ -1317,6 +1318,7 @@ uint32_t puppet_layer_without_action(uintptr_t control) {
             if (*reinterpret_cast<const uintptr_t*>(layer + off::kLayer_Chart) != 0 &&
                 (*reinterpret_cast<const uintptr_t*>(layer + off::kLayer_Playback) == 0 ||
                  *reinterpret_cast<const uintptr_t*>(layer + off::kLayer_Current) == 0)) {
+                if (i == 1 && key == kPuppetHorse && horse_gate::upper_only(control)) continue;  // 0.5.157
                 return key;
             }
         }
@@ -3980,13 +3982,13 @@ void watch_ride_follow() {
     }
     // 0.5.95: only behind, and reloads in this game land at the map origin: the copy stays where they got on
     // (seen, standing) instead of going lost; they get it back where they get off.
-    if (!origin && !move_parent::follow_behind_reload_ok(g_follow_worked, g_follow_failed)) {
+    if (!origin && !move_parent::follow_behind_reload_proven(g_follow_worked, g_follow_failed)) {
         if (!g_follow_stay_told) {
             g_follow_stay_told = true;
             if (g_follow_stays++ < 10) {
-                log::info("Puppet: ride follow: the copy stays where they got on ({:.0f} m behind) - reloads while "
-                          "they ride sent it to the map origin {} of {} times this game; it is loaded where they "
-                          "get off", dist, g_follow_failed, g_follow_failed + g_follow_worked);
+                log::info("Puppet: ride follow: the copy stays where they got on ({:.0f} m behind) - a reload while "
+                          "they ride mostly loses it (this game {} of {} went to the map origin); it is loaded where "
+                          "they get off", dist, g_follow_failed, g_follow_failed + g_follow_worked);
             }
         }
         return;

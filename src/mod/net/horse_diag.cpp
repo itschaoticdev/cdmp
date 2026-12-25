@@ -226,6 +226,16 @@ bool layer_without_action(const State& s) {
     return false;
 }
 
+// 0.5.157: a mount with no lower actions at all is not waiting for one (horse_gate::upper_only).
+bool upper_only_mount(uintptr_t cc, uint32_t key) {
+    if (key != kCopyHorse) return false;
+    __try {
+        return horse_gate::upper_only(cc);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 // Last shape seen per watched actor (2 slots: copy, real).
 std::atomic<uint32_t> g_last_shape[3] = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
 
@@ -267,10 +277,17 @@ void on_cc_update(safetyhook::Context& ctx) {
     s.key = key;
     if (!read_state(ctx.rcx, s)) return;
     if (is_enemy_copy_key(key)) note_copy_state(key, s);
+    const bool upper_only = upper_only_mount(ctx.rcx, key);
+    if (upper_only) {
+        static std::atomic<bool> said{false};
+        if (!said.exchange(true, std::memory_order_relaxed)) {
+            log::info("HorseDiag: their mount has no lower-layer actions; the copy moves with its upper layer alone");
+        }
+    }
     if (key == kCopyHorse) {
         const Layer& lower = s.layer[1];
         const Layer& upper = s.layer[0];
-        g_horse_lower_ok.store(!lower.chart || (lower.a10 && lower.a18) ? 1 : 0, std::memory_order_relaxed);
+        g_horse_lower_ok.store(upper_only || !lower.chart || (lower.a10 && lower.a18) ? 1 : 0, std::memory_order_relaxed);
         g_horse_upper_ok.store(!upper.chart || (upper.a10 && upper.a18) ? 1 : 0, std::memory_order_relaxed);
         g_horse_lower_at.store(GetTickCount64(), std::memory_order_release);
     }
@@ -279,7 +296,7 @@ void on_cc_update(safetyhook::Context& ctx) {
     if (last.exchange(sh, std::memory_order_relaxed) != sh) log_state("update", s);
     // Containment: a copy whose main layer has a chart but no current action
     // crashed three different functions of this update (INFORME §5).
-    if (g_contain && is_copy(key) && layer_without_action(s)) {
+    if (g_contain && is_copy(key) && layer_without_action(s) && !upper_only) {
         g_skipped.fetch_add(1, std::memory_order_relaxed);
         ctx.rip = reinterpret_cast<uintptr_t>(g_ret);
     }
@@ -291,7 +308,7 @@ void on_cc_post(safetyhook::Context& ctx) {
     if (!read_key(ctx.rcx, key) || !is_copy(key)) return;
     State s;
     if (!read_state(ctx.rcx, s)) return;
-    if (layer_without_action(s)) {
+    if (layer_without_action(s) && !upper_only_mount(ctx.rcx, key)) {
         g_skipped_post.fetch_add(1, std::memory_order_relaxed);
         ctx.rip = reinterpret_cast<uintptr_t>(g_ret);
     }

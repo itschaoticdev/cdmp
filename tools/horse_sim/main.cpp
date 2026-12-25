@@ -206,6 +206,43 @@ int main(int argc, char** argv) {
         EXPECT(!net::open_copy_network(g_actor));
         EXPECT(!net::open_copy_network(0));
     }
+    {   // 0.5.157: a mount with no lower actions moves with its upper layer alone; nothing else gets through
+        World w(net::kCopyHorse, {kIdle}, {});
+        const auto playing = [&](int i, bool on) {
+            put(w.layer[i] + 0x10, on ? w.base[0] : uintptr_t{0}), put(w.layer[i] + 0x18, on ? w.base[0] : uintptr_t{0});
+        };
+        for (int i = 0; i < 2; ++i) put(w.layer[i] + 0x110, w.base[0]);
+        // -> true if the mod lets the game's update of this actor run.
+        const auto runs = [&](void (*hook)(safetyhook::Context&)) {
+            safetyhook::Context c{};
+            c.rcx = w.cc, c.rip = 1;
+            hook(c);
+            return c.rip == 1;
+        };
+        const auto both = [&] {
+            const bool a = runs(&net::on_cc_update), b = runs(&net::on_cc_post);
+            EXPECT(a == b);
+            return a;
+        };
+        net::g_contain = true;
+        EXPECT(!both());  // nothing plays yet
+        playing(0, true);
+        EXPECT(both() && net::horse_diag_horse_lower_playing(2000));  // so no lower action is added either
+        put(w.layer[1] + 0x10, w.base[0]);
+        EXPECT(!both());  // half a lower action
+        playing(1, false), playing(0, false);
+        EXPECT(!both());
+        playing(0, true);
+        put(w.cc + 0x78, World::list({kLow}));
+        EXPECT(!both() && !net::horse_diag_horse_lower_playing(2000));  // it has one: still waiting for it
+        put(w.cc + 0x78, uintptr_t{0});
+        EXPECT(both());
+        put(w.layer[1] + 0x118, World::list({kLow}));
+        EXPECT(!both());
+        put(w.layer[1] + 0x118, uintptr_t{0});
+        put(g_actor + 0x60, uint32_t{0xB01F0001});
+        EXPECT(!both());  // an enemy copy: guarded as before
+    }
     printf("cdmp_horse_sim: %d checks (%d on the bare game), %d failed\n", g_checks, bare, g_failed);
     return g_failed ? 1 : 0;
 }

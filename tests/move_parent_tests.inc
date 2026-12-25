@@ -77,4 +77,7 @@ void test_move_parent() {
     CHECK(mp::follow_behind_reload_ok(0, 0) && mp::follow_behind_reload_ok(5, 0));
     CHECK(!mp::follow_behind_reload_ok(0, 1) && !mp::follow_behind_reload_ok(1, 1));
     CHECK(mp::follow_behind_reload_ok(2, 1) && !mp::follow_behind_reload_ok(3, 7));
+    // 0.5.157: the partner's copy: no try until reloads have worked here.
+    CHECK(!mp::follow_behind_reload_proven(0, 0) && !mp::follow_behind_reload_proven(0, 1) && !mp::follow_behind_reload_proven(1, 1));
+    CHECK(mp::follow_behind_reload_proven(1, 0) && mp::follow_behind_reload_proven(2, 1));
 }

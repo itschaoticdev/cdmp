@@ -54,6 +54,18 @@ inline bool layer0_playing(uintptr_t cc) {
     return l && at<uintptr_t>(l + 0x10) && at<uintptr_t>(l + 0x18);
 }
 
+// 0.5.157 (hamoo + night_ 12-25, Tsu 12-24): some mounts have NO lower-layer actions at all (upper 6429, lower 0).
+// The game runs the owner's own one with layer 1 empty every frame ("real ... L1 cur=false play=false chart=true"),
+// and took 41 of 41 of the copy's actions, but our "a layer plays nothing" guards read it as a copy still without an
+// action: its movement was skipped for minutes and it was given up. True only when layer 0 plays, layer 1 is wholly
+// empty and no list has a lower action for it: a horse that merely waits for its lower action is still guarded.
+inline bool upper_only(uintptr_t cc) {
+    if (!cc || !layer0_playing(cc)) return false;
+    const uintptr_t l = at<uintptr_t>(cc + 0x90);
+    if (!l || at<uintptr_t>(l + 0x10) || at<uintptr_t>(l + 0x18)) return false;
+    return list_size(layer_list(cc, 1)) == 0 && list_size(base_list(cc, 1)) == 0;
+}
+
 struct Result {
     uint32_t asked[2] = {}, given[2] = {};
     uint64_t stamp = 0, last = 0;

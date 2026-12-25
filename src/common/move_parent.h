@@ -122,4 +122,11 @@ inline bool follow_behind_reload_ok(uint32_t worked, uint32_t failed) {
     return failed == 0 || worked > failed;
 }
 
+// 0.5.157: the partner's own copy no longer gets that free first try, which made nearly every session lose it once:
+// on 0.5.130-0.5.156 reloads while riding lost the copy 99 of 100 times, the first one of a session 23 of 24 (live
+// logs to 12-25). Friend 2 (friend2_rules.h) keeps the rule above: no logs of it yet.
+inline bool follow_behind_reload_proven(uint32_t worked, uint32_t failed) {
+    return worked > failed;
+}
+
 }  // namespace cdmp::move_parent
