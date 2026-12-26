@@ -15,6 +15,7 @@
 
 #include "common/twin_copy.h"
 #include "common/copy_place.h"
+#include "common/move_parent.h"
 #include "common/enemy_load.h"
 #include "common/keys.h"
 #include "mod/game/actor_lookup.h"
@@ -63,7 +64,9 @@ constexpr uint16_t kOpAttackTargetAck = 2692;         // hit effect on the targe
 constexpr uint16_t kOpApplyActionRestrictionAck = 2147;
 constexpr size_t kRotateActorReqSize = 176;
 constexpr uint64_t kPosIntervalMs = 66;  // ~15 Hz
-constexpr uint64_t kPosKeepAliveMs = 900;  // the remote buffer wants a sample every <= 1 s
+// The game starts its position buffer again after a gap of more than 1000 ms (4090: exe+0x1475E80), from the last
+// place it showed: the map origin if it has shown none yet. 900 + our loop was too close to that.
+constexpr uint64_t kPosKeepAliveMs = 600;
 constexpr size_t kStartActionReqSize = off::kActionSize;  // layout: game/offsets.h
 constexpr uint32_t kPuppetUser = 0x9010F001;
 constexpr uint32_t kPuppetPlayer = 0xA010F001;
@@ -146,6 +149,7 @@ uint32_t last_action_parent(uint32_t key) {
 }
 std::map<uint32_t, Sampled> g_sampled;  // world NPC key -> last position sent (network thread)
 uint64_t g_last_sample_ms = 0;
+uint64_t g_origin_not_sent = 0, g_origin_dropped = 0;  // logged
 
 // Our world's keys as the receiver must see them: the enemy becomes its
 // copy, we become the receiver's copy of us, and the receiver's copy here
@@ -1635,6 +1639,11 @@ std::vector<proto::GameEvent> enemy_host_tick() {
         proto::Vec3 at;
         proto::Quat turn;
         if (!game::actor_world_transform(key, at, turn)) continue;
+        // Nobody is there: a relative position after all (world_place.h). The copy stays where it is.
+        if (const float p[3] = {at.x, at.y, at.z}; move_parent::near_origin(p)) {
+            if (log_turn(g_origin_not_sent)) log::info("Enemy relay: enemy 0x{:08X} reads at the map origin; not sent", key);
+            continue;
+        }
         const proto::Vec3* pos = &at;
         const proto::Quat* rot = &turn;
         Sampled& last = g_sampled[key];
@@ -2176,6 +2185,14 @@ void enemy_on_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t de
         // NaN, 1e30 or a non-rotation would reach the client's physics (H9).
         if (!sane_point(f[0], f[1], f[2]) || !sane_rotation(f[3], f[4], f[5], f[6])) {
             if (log_turn(g_bad_pos_logged)) log::warn("Enemy relay: impossible position for copy 0x{:08X} dropped", copy);
+            return;
+        }
+        // A host before 0.5.160 sends an enemy that is attached to something (a seat, a mount) at the map origin.
+        if (move_parent::near_origin(f)) {
+            if (log_turn(g_origin_dropped)) {
+                log::info("Enemy relay: a position at the map origin for copy 0x{:08X} left out (its real place comes "
+                          "later)", copy);
+            }
             return;
         }
         const float inv = 1.0f / std::sqrt(f[3] * f[3] + f[4] * f[4] + f[5] * f[5] + f[6] * f[6]);

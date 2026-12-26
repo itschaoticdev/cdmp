@@ -1,3 +1,4 @@
+#include "common/world_place.h"
 #include "mod/game/actor_lookup.h"
 
 #include <windows.h>
@@ -23,10 +24,6 @@ constexpr uint32_t kNode_Key = 0x04;
 constexpr uint32_t kNode_Actor = 0x08;
 // TransformSync component and its world position.
 constexpr uint32_t kComponents_TransformSync = 0x1A0;
-constexpr uint32_t kTransformSync_Position = 0xB4;   // vec3, local to the sector
-constexpr uint32_t kTransformSync_Sector = 0xC0;     // i16 x, i16 z (1000 m sectors)
-constexpr uint32_t kTransformSync_Rotation = 0xA4;   // quaternion (caballo-coop.md §5)
-constexpr float kSectorSize = 1000.0f;
 
 }  // namespace
 
@@ -61,21 +58,21 @@ std::optional<uintptr_t> find_actor(uint32_t key) {
     return std::nullopt;
 }
 
-std::optional<proto::Vec3> actor_world_position(uint32_t key) {
+// Its place as the game keeps it: relative to what it is attached to, and that parent's place (world_place.h).
+static bool read_place(uint32_t key, world_place::Raw& raw) {
     auto actor = find_actor(key);
-    if (!actor) return std::nullopt;
+    if (!actor) return false;
     auto components = read_ptr(*actor + off::kActor_ComponentTable);
-    if (!components) return std::nullopt;
+    if (!components) return false;
     auto ts = read_ptr(*components + kComponents_TransformSync);
-    if (!ts) return std::nullopt;
-    float p[3];
-    int16_t sector[2];
-    if (!safe_read(*ts + kTransformSync_Position, p, sizeof p) ||
-        !safe_read(*ts + kTransformSync_Sector, sector, sizeof sector)) {
-        return std::nullopt;
-    }
-    if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) return std::nullopt;
-    return proto::Vec3{p[0] + sector[0] * kSectorSize, p[1], p[2] + sector[1] * kSectorSize};
+    return ts && safe_read(*ts + world_place::kFrom, &raw, sizeof raw);
+}
+
+std::optional<proto::Vec3> actor_world_position(uint32_t key) {
+    world_place::Raw raw;
+    proto::Vec3 p{};
+    if (!read_place(key, raw) || !world_place::position(raw, p)) return std::nullopt;
+    return p;
 }
 
 
@@ -116,7 +113,7 @@ std::string interp_diag(uint32_t key) {
     constexpr uint32_t kControl_Flags = 0x60;       // [CC+0x60]+0x10: bit 0 ignore net, 1 mode 3, 2 local
     constexpr uint32_t kControl_Move = 0xC8;        // mc
     constexpr uint32_t kMc_Method = 0xF0;
-    constexpr uint32_t kMc_PosBuffer = 0x3D0;
+    constexpr uint32_t kMc_PosBuffer = 0x480;  // 4090 (0x3D0 on 2976): exe+0xA001AC
     constexpr uint32_t kBuf_Done = 0x00, kBuf_Array = 0x08, kBuf_Count = 0x10, kBuf_Cap = 0x14, kBuf_Last = 0x18;
     constexpr uint32_t kSampleSize = 0xA0, kSample_Ts = 0x98;
     constexpr uint32_t kTransformSync_NetPos = 0x534;
@@ -163,39 +160,15 @@ std::string interp_diag(uint32_t key) {
 }
 
 std::optional<proto::Quat> actor_world_rotation(uint32_t key) {
-    auto actor = find_actor(key);
-    if (!actor) return std::nullopt;
-    auto components = read_ptr(*actor + build_4090::kActor_ComponentTable);
-    if (!components) return std::nullopt;
-    auto ts = read_ptr(*components + kComponents_TransformSync);
-    if (!ts) return std::nullopt;
-    float q[4];
-    if (!safe_read(*ts + kTransformSync_Rotation, q, sizeof q)) return std::nullopt;
-    const float n = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
-    if (!std::isfinite(n) || std::fabs(n - 1.0f) > 0.02f) return std::nullopt;
-    return proto::Quat{q[0], q[1], q[2], q[3]};
+    world_place::Raw raw;
+    proto::Quat q{};
+    if (!read_place(key, raw) || !world_place::rotation(raw, q)) return std::nullopt;
+    return q;
 }
 
 bool actor_world_transform(uint32_t key, proto::Vec3& pos, proto::Quat& rot) {
-    auto actor = find_actor(key);
-    if (!actor) return false;
-    auto components = read_ptr(*actor + off::kActor_ComponentTable);
-    if (!components) return false;
-    auto ts = read_ptr(*components + kComponents_TransformSync);
-    if (!ts) return false;
-    float p[3], q[4];
-    int16_t sector[2];
-    if (!safe_read(*ts + kTransformSync_Position, p, sizeof p) ||
-        !safe_read(*ts + kTransformSync_Sector, sector, sizeof sector) ||
-        !safe_read(*ts + kTransformSync_Rotation, q, sizeof q)) {
-        return false;
-    }
-    if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) return false;
-    const float n = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
-    if (!std::isfinite(n) || std::fabs(n - 1.0f) > 0.02f) return false;
-    pos = {p[0] + sector[0] * kSectorSize, p[1], p[2] + sector[1] * kSectorSize};
-    rot = {q[0], q[1], q[2], q[3]};
-    return true;
+    world_place::Raw raw;
+    return read_place(key, raw) && world_place::rotation(raw, rot) && world_place::position(raw, pos);
 }
 
 }  // namespace cdmp::game

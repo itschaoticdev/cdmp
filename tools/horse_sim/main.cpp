@@ -11,6 +11,8 @@
 #include <fstream>
 #include <vector>
 
+#include "common/world_place.h"
+
 static HMODULE sim_module(const wchar_t*) { return reinterpret_cast<HMODULE>(0x140000000ull); }
 #undef GetModuleHandleW
 #define GetModuleHandleW sim_module
@@ -174,6 +176,56 @@ void cases(uint32_t key, bool ours) {
 }
 }  // namespace
 
+// 0.5.160: world_place.h against the game's own "where is it" (exe+0x623A80), for made-up actors and parents.
+void places() {
+    unsigned seed = 7;
+    const auto rnd = [&](float lo, float hi) {
+        seed = seed * 1103515245u + 12345u;
+        return lo + (hi - lo) * static_cast<float>((seed >> 16) & 0x7FFF) / 32767.0f;
+    };
+    const auto quat = [&](float* q) {
+        float n = 0;
+        for (int i = 0; i < 4; ++i) q[i] = rnd(-1, 1), n += q[i] * q[i];
+        for (int i = 0; i < 4; ++i) q[i] /= std::sqrt(n);
+    };
+    const uintptr_t ts = mem(0x1000);
+    int parents = 0;
+    for (int k = 0; k < 2000; ++k) {
+        world_place::Raw r{};
+        quat(r.rot);
+        for (float& s : r.parent_scale) s = 1.0f;
+        r.parent_rot[3] = 1.0f;
+        if (k % 4 == 0) {  // attached to nothing
+            r.pos[0] = rnd(-999, 999), r.pos[1] = rnd(-50, 1500), r.pos[2] = rnd(-999, 999);
+            r.sector[0] = static_cast<int16_t>(rnd(-14, 14)), r.sector[1] = static_cast<int16_t>(rnd(-14, 14));
+        } else {
+            ++parents;
+            for (float& p : r.pos) p = rnd(-6, 6);
+            if (k % 4 == 3) for (float& s : r.parent_scale) s = rnd(0.5f, 2);
+            quat(r.parent_rot);
+            r.parent_pos[0] = rnd(-999, 999), r.parent_pos[1] = rnd(-50, 1500), r.parent_pos[2] = rnd(-999, 999);
+            r.parent_sector[0] = static_cast<int16_t>(rnd(-14, 14)), r.parent_sector[1] = static_cast<int16_t>(rnd(-14, 14));
+        }
+        std::memcpy(reinterpret_cast<void*>(ts + world_place::kFrom), &r, sizeof r);
+        struct Out { float p[3]; int16_t s[2]; } o{};
+        reinterpret_cast<Out* (*)(uintptr_t, Out*)>(B + 0x623A80)(ts, &o);
+        proto::Vec3 ours{};
+        const bool ok = world_place::position(r, ours);
+        const float d = std::fabs(ours.x - (o.p[0] + o.s[0] * 1000.0f)) + std::fabs(ours.y - o.p[1]) +
+                        std::fabs(ours.z - (o.p[2] + o.s[1] * 1000.0f));
+        if (!ok || !(d < 0.02f)) { EXPECT(!"position differs from the game's"); return; }
+        proto::Quat q{};
+        float g[4];
+        reinterpret_cast<float* (*)(const float*, float*, const float*)>(B + 0x3F6AD0)(r.rot, g, r.parent_rot);
+        if (!world_place::rotation(r, q) || std::fabs(q.x - g[0]) + std::fabs(q.y - g[1]) + std::fabs(q.z - g[2]) +
+                                                    std::fabs(q.w - g[3]) > 1e-4f) {
+            EXPECT(!"facing differs from the game's");
+            return;
+        }
+    }
+    EXPECT(parents == 1500);
+}
+
 int main(int argc, char** argv) {
     if (argc < 2 || !map_exe(argv[1])) {
         printf("usage: cdmp_horse_sim <CrimsonDesert.exe 4090>\n");
@@ -192,6 +244,7 @@ int main(int argc, char** argv) {
     replace(0x17117F0, fn(&nothing));
     replace(0x2691A90, fn(&queue));
 
+    places();
     cases(net::kCopyHorse, false);  // the bare game: every refusal is real
     const int bare = g_checks;
     EXPECT(net::horse_diag_install(true));
