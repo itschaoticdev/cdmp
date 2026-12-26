@@ -456,7 +456,8 @@ constexpr size_t kActionMoveData = 0x8E - move_parent::kWorldPos;
 static_assert(kActionMoveData + move_parent::kParent == off::kActionParent, "StartAction parent in its MoveData");
 static_assert(kActionMoveData + kAck + move_parent::kEnd <= off::kActionTs + kAck, "MoveData before the action ts");
 static_assert(move_parent::kParent == off::kMoveParent && move_parent::kPathWorld == off::kMoveWorld &&
-                  move_parent::kPathWorldLen == off::kMoveWorldLen,
+                  move_parent::kPathWorldLen == off::kMoveWorldLen && move_parent::kSampleRot == off::kMoveSampleRot &&
+                  move_parent::kSamplePos == off::kMoveSamplePos,
               "Move layout = move_parent.h");
 
 Bytes slice(const Bytes& v, size_t from, size_t to) {
@@ -564,6 +565,8 @@ void settle_parent(Bytes& ack, size_t base) {
             if (!before.empty()) log_origin_sample(before, base, key, kind);
             g_origin_by_kind[kind].fetch_add(1, std::memory_order_relaxed);
             g_origin_fixed.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            move_parent::sync_sample(ack, base);
         }
     }
     if (const auto p = move_parent::world_pos(ack, base); p && !move_parent::near_origin(p->data())) {
@@ -674,7 +677,8 @@ void rebase_timestamp(Bytes& ack, size_t off) {
 std::optional<Bytes> move_ack(const Bytes& req) {
     if (req.size() != off::kMoveReqSize) return std::nullopt;
     if (!sane_pos(req, 0x04) || !sane_quat(req, 0x10) || !sane_pos(req, 0x4C) || !finite_at(req, 0x58, 4) ||
-        !finite_at(req, off::kMoveWorld, 7)) {
+        !finite_at(req, off::kMoveWorld, 7) || !finite_at(req, off::kMoveSampleRot, 4) ||
+        !sane_pos(req, off::kMoveSamplePos)) {
         return std::nullopt;
     }
     std::memcpy(g_ref_pos, req.data() + 0x04, sizeof g_ref_pos);
@@ -684,7 +688,7 @@ std::optional<Bytes> move_ack(const Bytes& req) {
     log_parented_move(ack);
     settle_parent(ack, 0);  // before the shift: g_last_world is unshifted
     shift_x(ack, 0x04);
-    shift_x(ack, 0x4C);
+    shift_x(ack, off::kMoveSamplePos);
     rebase_timestamp(ack, off::kMoveTs);  // advances 25 ms per packet in captura-2
     return ack;
 }
@@ -693,7 +697,11 @@ std::optional<Bytes> move_ack(const Bytes& req) {
 // moves to 0x8E, before the big block: every Req offset >= 0x8E is one byte
 // later in the Ack (kAck). Layout of this build: game/offsets.h.
 std::optional<Bytes> start_action_ack(const Bytes& req) {
-    if (req.size() != off::kActionSize || !finite_at(req, 0x8E, 7) || !finite_at(req, 0xD6, 3)) return std::nullopt;
+    if (req.size() != off::kActionSize || !finite_at(req, 0x8E, 7) || !finite_at(req, 0xD6, 3) ||
+        !finite_at(req, kActionMoveData + off::kMoveSampleRot, 4) ||
+        !sane_pos(req, kActionMoveData + off::kMoveSamplePos)) {
+        return std::nullopt;
+    }
     Bytes ack = slice(req, 0, 0x8E);
     ack.push_back(req[off::kActionForce]);
     append(ack, slice(req, 0x8E, off::kActionForce));
@@ -712,6 +720,7 @@ std::optional<Bytes> start_action_ack(const Bytes& req) {
     // snapped the puppet onto the sender every ~0.5 s.
     shift_x_if_near_sender(ack, 0x8F);
     shift_x_if_near_sender(ack, 0xD7);
+    shift_x_if_near_sender(ack, kActionMoveData + kAck + off::kMoveSamplePos);
     // StartAction feeds the same position buffer as MoveActor; its u64
     // timestamp needs the same rebase (movimiento-remoto-cliente.md).
     rebase_timestamp(ack, off::kActionTs + kAck);
@@ -1122,9 +1131,8 @@ bool sender_rides_unshown(uint64_t now) {
 }
 
 // A riding (parented) Move of the other player becomes their last walking Move
-// placed where they are: position and facing from Path.local (the world
-// transform in a parented 3850 Move, layout check 12-04), else their state
-// position; key and timestamp from the riding Move. Unchanged (flattened later
+// placed where they are: the world position and facing the game itself plays
+// (off::kMoveSamplePos), else their state position; key and timestamp from the riding Move. Unchanged (flattened later
 // by settle_parent) when there is no walking Move yet or no usable position.
 void rebuild_riding_move(Bytes& riding) {
     if (riding.size() != off::kMoveReqSize) return;
@@ -1146,8 +1154,8 @@ void rebuild_riding_move(Bytes& riding) {
         }
     }
     float pos[3];
-    std::memcpy(pos, riding.data() + 0x4C, 12);
-    if (!sane_pos(riding, 0x4C) || move_parent::near_origin(pos)) {
+    std::memcpy(pos, riding.data() + off::kMoveSamplePos, 12);
+    if (!sane_pos(riding, off::kMoveSamplePos) || move_parent::near_origin(pos)) {
         if (!g_remote_world_ms || GetTickCount64() - g_remote_world_ms >= kRemoteWorldFreshMs ||
             move_parent::near_origin(g_remote_world.data())) {
             return;
@@ -1156,19 +1164,9 @@ void rebuild_riding_move(Bytes& riding) {
     }
     Bytes m = *base;
     std::memcpy(m.data(), riding.data(), 4);  // key
-    std::memcpy(m.data() + 0x04, pos, 12);
-    std::memcpy(m.data() + 0x4C, pos, 12);
-    for (size_t at : {size_t{0x58}, size_t{0x10}}) {
-        if (sane_quat(riding, at)) {
-            std::memcpy(m.data() + 0x10, riding.data() + at, 16);
-            std::memcpy(m.data() + 0x58, riding.data() + at, 16);
-            break;
-        }
-    }
-    const float one[3] = {1.0f, 1.0f, 1.0f};
-    std::memcpy(m.data() + 0x68, one, sizeof one);
-    std::memset(m.data() + off::kMoveParent, 0xFF, 8);
-    std::memset(m.data() + off::kMoveWorld, 0, off::kMoveWorldLen);
+    float rot[4];
+    std::memcpy(rot, riding.data() + off::kMoveSampleRot, sizeof rot);
+    move_parent::put_world(m, 0, pos, sane_quat(riding, off::kMoveSampleRot) ? rot : nullptr);
     std::memcpy(m.data() + off::kMoveTs, riding.data() + off::kMoveTs, 8);
     if (g_ride_moves_rebuilt++ == 0) {
         log::info("Puppet: the other player rides 0x{:08X} and there is no horse copy: their Moves go to the copy "
@@ -1235,7 +1233,7 @@ void fill_gap_before(const Bytes& next, uint64_t delay) {
         float p[3];
         path_at(std::min(1.0f, static_cast<float>(ts - win_lo) / static_cast<float>(gap)), p);
         p[0] += g_offset_x;
-        for (size_t at : {size_t{0x8F}, size_t{0xD7}}) {
+        for (size_t at : {size_t{0x8F}, size_t{0xD7}, kActionMoveData + kAck + off::kMoveSamplePos}) {
             float v[3];
             std::memcpy(v, pk.data() + 5 + at, sizeof v);
             const float ex = v[0] - (a[0] + g_offset_x), ey = v[1] - a[1], ez = v[2] - a[2];
@@ -1258,7 +1256,7 @@ void fill_gap_before(const Bytes& next, uint64_t delay) {
         path_at(f, p);
         Bytes req = g_last_move;
         std::memcpy(req.data() + 0x04, p, sizeof p);
-        std::memcpy(req.data() + 0x4C, p, sizeof p);
+        if (u32_at(req, off::kMoveParent) == 0xFFFFFFFFu) std::memcpy(req.data() + off::kMoveSamplePos, p, sizeof p);
         const uint64_t ts = g_last_move_ts + k * kGapStepMs;
         std::memcpy(req.data() + off::kMoveTs, &ts, 8);
         auto ack = move_ack(req);
@@ -2459,8 +2457,7 @@ int puppet_enemy_start_actions(const std::vector<uint8_t>& action_req, uint64_t 
                               (*place)[1], (*place)[2]);
                 }
                 if (base + move_parent::kEnd <= ack->size()) {
-                    std::memcpy(ack->data() + base + move_parent::kWorldPos, place->data(), 12);
-                    move_parent::flatten(*ack, base, place->data());
+                    move_parent::put_world(*ack, base, place->data());
                 }
                 g_last_world[key] = *place;
             }
@@ -2524,14 +2521,7 @@ bool puppet_spawn_enemy(uint32_t copy_key, std::vector<uint8_t> load, std::vecto
     if (g_enemy_placing_move && g_last_move.size() == off::kMoveReqSize && std::isfinite(orig[0])) {
         Bytes m = g_last_move;
         std::memcpy(m.data() + 0x00, &copy_key, 4);
-        std::memcpy(m.data() + 0x04, orig, 12);
-        std::memcpy(m.data() + 0x10, rot, 16);
-        std::memcpy(m.data() + 0x4C, orig, 12);  // Path.local = world, no parent
-        std::memcpy(m.data() + 0x58, rot, 16);
-        const float one[3] = {1.0f, 1.0f, 1.0f};
-        std::memcpy(m.data() + 0x68, one, sizeof one);
-        std::memset(m.data() + off::kMoveParent, 0xFF, 8);
-        std::memset(m.data() + off::kMoveWorld, 0, off::kMoveWorldLen);
+        move_parent::put_world(m, 0, orig, rot);
         float ref[3];
         std::memcpy(ref, g_ref_pos, sizeof ref);  // the sender's reference stays
         auto ack = move_ack(m);
@@ -2559,14 +2549,7 @@ void puppet_enemy_move(uint32_t copy_key, uint64_t ts, const proto::Vec3& pos, c
     const float p[3] = {pos.x, pos.y, pos.z};
     const float q[4] = {rot.x, rot.y, rot.z, rot.w};
     std::memcpy(m.data() + 0x00, &copy_key, 4);
-    std::memcpy(m.data() + 0x04, p, sizeof p);
-    std::memcpy(m.data() + 0x10, q, sizeof q);
-    std::memcpy(m.data() + 0x4C, p, sizeof p);  // Path.local = world, no parent
-    std::memcpy(m.data() + 0x58, q, sizeof q);
-    const float one[3] = {1.0f, 1.0f, 1.0f};
-    std::memcpy(m.data() + 0x68, one, sizeof one);
-    std::memset(m.data() + off::kMoveParent, 0xFF, 8);
-    std::memset(m.data() + off::kMoveWorld, 0, off::kMoveWorldLen);
+    move_parent::put_world(m, 0, p, q);
     std::memcpy(m.data() + off::kMoveTs, &ts, 8);
     g_enemy_pos[copy_key] = {p[0], p[1], p[2]};
     float ref[3];
@@ -2718,7 +2701,10 @@ void ride_horse(const Bytes& rider_req, uint64_t now, uint64_t delay_ms) {
     // and the pose is worked out from the rider's world pose (+0x4C/+0x58) and seat offset
     // (+0x04/+0x10) instead (ride_math.h, caballo-4014.md).
     float pose[7];  // x y z, qx qy qz qw
-    std::memcpy(pose, rider_req.data() + off::kMoveWorld, sizeof pose);
+    // 0.5.162: the parent's own world place, that is the horse's (move_parent.h: 501.17 + the 2.43 of the seat = the
+    // rider's 503.6 in the layout checks of 12-04..12-25).
+    std::memcpy(pose, rider_req.data() + 0x4C, sizeof pose);
+    if (!sane_quat(rider_req, 0x58)) pose[0] = pose[1] = pose[2] = 0.0f;
     static std::atomic<int> s_logged{0};
     // 0.5.120: on game 4090 Path.world is no longer all zero while riding but a small offset near the
     // map origin ((-0.86, 0.11, 0.66), MoustiKas<->YeaZy 12-17): taken as the horse's world position it
@@ -2739,7 +2725,8 @@ void ride_horse(const Bytes& rider_req, uint64_t now, uint64_t delay_ms) {
             std::memcpy(&v, rider_req.data() + o, 4);
             return v;
         };
-        const ride_math::Pose world{{f(0x4C), f(0x50), f(0x54)}, {f(0x58), f(0x5C), f(0x60), f(0x64)}};
+        constexpr size_t P = off::kMoveSamplePos, R = off::kMoveSampleRot;
+        const ride_math::Pose world{{f(P), f(P + 4), f(P + 8)}, {f(R), f(R + 4), f(R + 8), f(R + 12)}};
         const ride_math::Pose seat{{f(0x04), f(0x08), f(0x0C)}, {f(0x10), f(0x14), f(0x18), f(0x1C)}};
         const auto hp = ride_math::horse_from_rider(world, seat);
         if (!hp) {
@@ -2753,14 +2740,7 @@ void ride_horse(const Bytes& rider_req, uint64_t now, uint64_t delay_ms) {
         const float out[7] = {hp->p.x, hp->p.y, hp->p.z, hp->q.x, hp->q.y, hp->q.z, hp->q.w};
         std::memcpy(pose, out, sizeof pose);
     }
-    std::memcpy(h.data() + 0x04, pose, 12);      // horse position
-    std::memcpy(h.data() + 0x10, pose + 3, 16);  // horse rotation
-    std::memcpy(h.data() + 0x4C, pose, 12);      // Path.local = world, no parent
-    std::memcpy(h.data() + 0x58, pose + 3, 16);
-    const float one[3] = {1.0f, 1.0f, 1.0f};
-    std::memcpy(h.data() + 0x68, one, sizeof one);
-    std::memset(h.data() + off::kMoveParent, 0xFF, 8);
-    std::memset(h.data() + off::kMoveWorld, 0, off::kMoveWorldLen);
+    move_parent::put_world(h, 0, pose, pose + 3);
     float hp[3];
     std::memcpy(hp, h.data() + 0x04, sizeof hp);
     if (!std::isfinite(hp[0]) || (hp[0] == 0.0f && hp[2] == 0.0f)) return;
@@ -3162,8 +3142,7 @@ bool queue_first_action(const proto::SpawnInfo& info, const float pos[3], uint64
     std::memcpy(g_ref_pos, keep, sizeof keep);
     if (!ack) return false;
     if (kActionMoveData + kAck + move_parent::kEnd <= ack->size()) {
-        std::memcpy(ack->data() + kActionMoveData + kAck + move_parent::kWorldPos, pos, 12);
-        move_parent::flatten(*ack, kActionMoveData + kAck, pos);
+        move_parent::put_world(*ack, kActionMoveData + kAck, pos);
     }
     std::optional<uint64_t> game_now = capture_game_clock_trusted() ? game::client_game_clock_ms() : std::nullopt;
     if (!game_now) {

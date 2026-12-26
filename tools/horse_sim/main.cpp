@@ -11,6 +11,7 @@
 #include <fstream>
 #include <vector>
 
+#include "common/move_parent.h"
 #include "common/world_place.h"
 
 static HMODULE sim_module(const wchar_t*) { return reinterpret_cast<HMODULE>(0x140000000ull); }
@@ -176,6 +177,66 @@ void cases(uint32_t key, bool ours) {
 }
 }  // namespace
 
+// 0.5.162: what the game reads out of the MoveData of a Move / StartAction (its own reader, exe+0x27BD660), after
+// each way move_parent.h writes one: the place and the facing that go into the movement buffer must be ours.
+struct MsgStream {
+    uintptr_t vt;
+    const uint8_t* at;
+    size_t left;
+};
+bool msg_read(MsgStream* s, void* dst, uint32_t n) {
+    if (n > s->left) return false;
+    std::memcpy(dst, s->at, n);
+    s->at += n, s->left -= n;
+    return true;
+}
+uintptr_t g_msg_scope = 0;
+uintptr_t* msg_scope(uintptr_t* out, void*, void*) { return *out = g_msg_scope, out; }
+
+void move_data() {
+    namespace mp = cdmp::move_parent;
+    g_msg_scope = mem(0x1000);
+    replace(0x16FB930, fn(msg_scope));
+    const uintptr_t vt = mem(0x1000), out = mem(0x1000);
+    for (int i = 0; i < 64; ++i) put(vt + 8 * i, fn(msg_read));
+    const auto game = [&](const std::vector<uint8_t>& v, size_t base, float pos[3], float rot[4], uint64_t& ts) {
+        // The key (Move) or the action records (StartAction) come before: the MoveData itself starts at +0x04.
+        MsgStream s{vt, v.data() + base + mp::kWorldPos, v.size() - base - mp::kWorldPos};
+        if (!reinterpret_cast<bool (*)(MsgStream*, uintptr_t)>(B + 0x27BD660)(&s, out)) return false;
+        std::memcpy(rot, reinterpret_cast<void*>(out + 0xB0), 16);
+        std::memcpy(pos, reinterpret_cast<void*>(out + 0xC0), 12);
+        std::memcpy(&ts, reinterpret_cast<void*>(out + 0xD0), 8);
+        return true;
+    };
+    const float at[3] = {-9944.9f, 618.7f, -2898.3f}, seat[3] = {-0.56f, 4.19f, -0.38f}, zero[3] = {};
+    const float turn[4] = {0.0f, 0.6f, 0.0f, 0.8f}, other[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+    for (const size_t base : {size_t{0}, size_t{0x8B}}) {
+        for (int k = 0; k < 6; ++k) {
+            std::vector<uint8_t> v(base + 0xF0, 0x11);
+            const uint64_t ts = 432607;
+            std::memcpy(v.data() + base + 0xD4, &ts, 8);
+            const auto set = [&](size_t o, const float* p, size_t n) { std::memcpy(v.data() + base + o, p, n * 4); };
+            const bool parented = k == 2 || k == 3;
+            std::memset(v.data() + base + mp::kParent, parented ? 0x12 : 0xFF, 8);
+            set(mp::kWorldPos, parented ? seat : k == 4 ? zero : at, 3), set(mp::kWorldRot, parented ? other : turn, 4);
+            set(mp::kSamplePos, k == 3 || k == 4 || k == 5 ? zero : at, 3), set(mp::kSampleRot, turn, 4);
+            switch (k) {
+                case 0: break;                                                       // as the game sends it
+                case 1: EXPECT(mp::put_world(v, base, at, turn)); break;             // an enemy copy's Move
+                case 2: EXPECT(mp::flatten(v, base, nullptr)); break;                // the parent taken away
+                case 3: EXPECT(mp::flatten(v, base, at)); break;                     // and no real place in it
+                case 4: EXPECT(mp::fix_origin(v, base, at)); break;                  // at the map origin
+                case 5: EXPECT(mp::sync_sample(v, base)); break;                     // only the relative place is right
+            }
+            float p[3] = {}, q[4] = {};
+            uint64_t t = 0;
+            EXPECT(game(v, base, p, q, t) && t == ts);
+            EXPECT(std::memcmp(p, at, 12) == 0 && std::memcmp(q, turn, 16) == 0);
+        }
+    }
+    printf("move data: the game reads our place out of every message shape\n");
+}
+
 // 0.5.160: world_place.h against the game's own "where is it" (exe+0x623A80), for made-up actors and parents.
 void places() {
     unsigned seed = 7;
@@ -245,6 +306,7 @@ int main(int argc, char** argv) {
     replace(0x2691A90, fn(&queue));
 
     places();
+    move_data();
     cases(net::kCopyHorse, false);  // the bare game: every refusal is real
     const int bare = g_checks;
     EXPECT(net::horse_diag_install(true));

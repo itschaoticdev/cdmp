@@ -116,7 +116,7 @@ std::string interp_diag(uint32_t key) {
     constexpr uint32_t kMc_PosBuffer = 0x480;  // 4090 (0x3D0 on 2976): exe+0xA001AC
     constexpr uint32_t kBuf_Done = 0x00, kBuf_Array = 0x08, kBuf_Count = 0x10, kBuf_Cap = 0x14, kBuf_Last = 0x18;
     constexpr uint32_t kSampleSize = 0xA0, kSample_Ts = 0x98;
-    constexpr uint32_t kTransformSync_NetPos = 0x534;
+    constexpr uint32_t kTransformSync_NetPos = 0x550;  // 4090: exe+0x155BCB9 (0x534 on 2976)
     auto actor = find_actor(key);
     if (!actor) return "buf: no actor";
     auto components = read_ptr(*actor + off::kActor_ComponentTable);

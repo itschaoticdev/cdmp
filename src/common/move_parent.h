@@ -10,9 +10,14 @@
 // enemy copies at (0,0,0) in combat, the other player's copy "stuck 19 km
 // from where its moves put it" after a fast travel on horseback).
 //
-// flatten() writes what a MoveData with no parent carries (our own enemy
-// moves, which place copies correctly): Path.local = the world transform,
-// scale 1, Path.world zero.
+// 0.5.162: read with the game's own reader (4090: exe+0x27BD660, used by the Move and by the StartAction), a
+// MoveData is: +0x04 position / +0x10 rotation / +0x20 scale RELATIVE to the parent, +0x44 the parent, +0x4C the
+// PARENT's own world place (position, rotation, scale; (0, 0, 0) with no parent), +0x8C a transform nothing here
+// needs, and only then +0xB4 the world rotation and +0xC4 the world position: those two are what goes into the
+// copy's movement buffer. Until 0.5.161 "+0x8C, 0x44 bytes" was taken for one unused field and zeroed, so every
+// Move of an enemy copy and every message whose parent was taken away put the copy at the map origin.
+//
+// put_world() writes what a MoveData with no parent carries.
 
 #include <array>
 #include <cmath>
@@ -33,8 +38,11 @@ inline constexpr size_t kLocalPos = 0x4C;
 inline constexpr size_t kLocalRot = 0x58;
 inline constexpr size_t kLocalScale = 0x68;
 inline constexpr size_t kPathWorld = 0x8C;
-inline constexpr size_t kPathWorldLen = 0x44;
-inline constexpr size_t kEnd = kPathWorld + kPathWorldLen;
+inline constexpr size_t kPathWorldLen = 0x28;
+inline constexpr size_t kSampleRot = 0xB4;  // world rotation, what the game plays
+inline constexpr size_t kSamplePos = 0xC4;  // world position, what the game plays
+inline constexpr size_t kEnd = kSamplePos + 12;
+static_assert(kPathWorld + kPathWorldLen == kSampleRot && kSampleRot + 16 == kSamplePos);
 
 // No one plays this close to the map origin: there a position is a relative
 // one (or none at all).
@@ -52,44 +60,90 @@ inline bool has_parent(const std::vector<uint8_t>& v, size_t base) {
     return false;
 }
 
-// The world position of the MoveData (nullopt: too short or not finite).
-inline std::optional<std::array<float, 3>> world_pos(const std::vector<uint8_t>& v, size_t base) {
-    if (base + kWorldPos + 12 > v.size()) return std::nullopt;
-    std::array<float, 3> p;
-    std::memcpy(p.data(), v.data() + base + kWorldPos, 12);
-    if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) return std::nullopt;
-    return p;
+inline bool real_place(const float p[3]) {
+    return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]) && !near_origin(p);
+}
+inline bool unit_rot(const float q[4]) {
+    const float n = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    return std::isfinite(n) && n > 0.5f && n < 1.5f;
 }
 
-// Takes the parent away. A world position at the map origin (relative too)
+// The world position of the MoveData (nullopt: too short or not finite). With a parent +0x04 is relative, so the
+// played one comes first; with none +0x04 does (a sender before 0.5.162 left the played one behind in the Moves it
+// made itself).
+inline std::optional<std::array<float, 3>> world_pos(const std::vector<uint8_t>& v, size_t base) {
+    if (base + kEnd > v.size()) return std::nullopt;
+    std::array<float, 3> first, second;
+    const bool parented = has_parent(v, base);
+    std::memcpy(first.data(), v.data() + base + (parented ? kSamplePos : kWorldPos), 12);
+    std::memcpy(second.data(), v.data() + base + (parented ? kWorldPos : kSamplePos), 12);
+    if (real_place(first.data())) return first;
+    if (real_place(second.data())) return second;
+    if (!std::isfinite(first[0]) || !std::isfinite(first[1]) || !std::isfinite(first[2])) return std::nullopt;
+    return first;
+}
+
+// At `pos` facing `rot` (nullptr: as it faces now) in the world, with no parent. False when v is too short.
+inline bool put_world(std::vector<uint8_t>& v, size_t base, const float pos[3], const float* rot = nullptr) {
+    if (base + kEnd > v.size()) return false;
+    uint8_t* m = v.data() + base;
+    float q[4];
+    if (rot) {
+        std::memcpy(q, rot, sizeof q);
+    } else {
+        const bool parented = has_parent(v, base);
+        std::memcpy(q, m + (parented ? kSampleRot : kWorldRot), sizeof q);
+        if (!unit_rot(q)) std::memcpy(q, m + (parented ? kWorldRot : kSampleRot), sizeof q);
+    }
+    float p[3];
+    std::memcpy(p, pos, sizeof p);
+    const float zero[3] = {0.0f, 0.0f, 0.0f}, none[4] = {0.0f, 0.0f, 0.0f, 1.0f}, one[3] = {1.0f, 1.0f, 1.0f};
+    std::memcpy(m + kWorldPos, p, sizeof p);
+    std::memcpy(m + kWorldRot, q, sizeof q);
+    std::memset(m + kParent, 0xFF, 8);
+    std::memcpy(m + kLocalPos, zero, sizeof zero);
+    std::memcpy(m + kLocalRot, none, sizeof none);
+    std::memcpy(m + kLocalScale, one, sizeof one);
+    std::memset(m + kPathWorld, 0, kPathWorldLen);
+    std::memcpy(m + kSampleRot, q, sizeof q);
+    std::memcpy(m + kSamplePos, p, sizeof p);
+    return true;
+}
+
+// Takes the parent away; it stays where it is in the world. A world position at the map origin (relative too)
 // becomes `last_good`, the copy's last real one, when there is one.
 // Returns false (and changes nothing) when v is too short.
 inline bool flatten(std::vector<uint8_t>& v, size_t base, const float* last_good) {
     if (base + kEnd > v.size()) return false;
-    uint8_t* m = v.data() + base;
-    float p[3];
-    std::memcpy(p, m + kWorldPos, sizeof p);
-    if (last_good && (!std::isfinite(p[0]) || near_origin(p)) && !near_origin(last_good)) {
-        std::memcpy(m + kWorldPos, last_good, sizeof p);
-    }
-    std::memset(m + kParent, 0xFF, 8);
-    std::memcpy(m + kLocalPos, m + kWorldPos, 12);
-    std::memcpy(m + kLocalRot, m + kWorldRot, 16);
-    const float one[3] = {1.0f, 1.0f, 1.0f};
-    std::memcpy(m + kLocalScale, one, sizeof one);
-    std::memset(m + kPathWorld, 0, kPathWorldLen);
-    return true;
+    const auto w = world_pos(v, base);
+    std::array<float, 3> p{};
+    if (w) p = *w;
+    if ((!w || near_origin(p.data())) && last_good && !near_origin(last_good)) std::memcpy(p.data(), last_good, 12);
+    return put_world(v, base, p.data());
 }
 
 // With no parent: a position at the map origin is not one (a relative read
 // on the sender's side); the last real one stands in. True if it did.
 inline bool fix_origin(std::vector<uint8_t>& v, size_t base, const float* last_good) {
-    if (!last_good || near_origin(last_good) || base + kLocalPos + 12 > v.size()) return false;
+    if (!last_good || near_origin(last_good) || base + kEnd > v.size()) return false;
     const auto p = world_pos(v, base);
     if (p && !near_origin(p->data())) return false;
-    std::memcpy(v.data() + base + kWorldPos, last_good, 12);
-    std::memcpy(v.data() + base + kLocalPos, last_good, 12);
-    return true;
+    return put_world(v, base, last_good);
+}
+
+// With no parent the relative position and the played one are the same place. When they are not (a Move a sender
+// before 0.5.162 made itself, one of them at the map origin) both become the real one. True if something changed.
+inline constexpr float kSamePlace = 0.25f;
+inline bool sync_sample(std::vector<uint8_t>& v, size_t base) {
+    if (base + kEnd > v.size() || has_parent(v, base)) return false;
+    const auto p = world_pos(v, base);
+    if (!p || near_origin(p->data())) return false;
+    float a[3], b[3];
+    std::memcpy(a, v.data() + base + kWorldPos, 12);
+    std::memcpy(b, v.data() + base + kSamplePos, 12);
+    const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+    if (dx * dx + dy * dy + dz * dz <= kSamePlace * kSamePlace) return false;
+    return put_world(v, base, p->data());
 }
 
 // 0.5.78: the rider is off the horse at `off`; the copy stands at `copy` (nullptr = not in the world).

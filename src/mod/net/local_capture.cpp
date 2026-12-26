@@ -589,6 +589,8 @@ void capture_synth(uint64_t now) {
     std::memcpy(req.data() + 0x10, rot, sizeof rot);  // facing (matches q@10, verified)
     std::memcpy(req.data() + 0x4C, pos, sizeof pos);  // second copy (equal when moving)
     std::memcpy(req.data() + 0x58, rot, sizeof rot);
+    std::memcpy(req.data() + off::kMoveSamplePos, pos, sizeof pos);  // 0.5.162: the ones the game plays
+    std::memcpy(req.data() + off::kMoveSampleRot, rot, sizeof rot);
     // Game clock: the game's own (stops in menus), else advanced from the
     // last real Move by the wall clock.
     uint64_t ts = g_clock_reader.load(std::memory_order_relaxed) == 1 ? capture_game_clock_ms() : 0;
@@ -621,10 +623,12 @@ void capture_horse_synth(uint64_t now) {
     const float p[3] = {pos->x, pos->y, pos->z};
     std::memcpy(req.data() + 0x04, p, sizeof p);
     std::memcpy(req.data() + 0x4C, p, sizeof p);
+    std::memcpy(req.data() + off::kMoveSamplePos, p, sizeof p);
     if (auto rot = game::actor_world_rotation(g_own_horse)) {
         const float q[4] = {rot->x, rot->y, rot->z, rot->w};
         std::memcpy(req.data() + 0x10, q, sizeof q);
         std::memcpy(req.data() + 0x58, q, sizeof q);
+        std::memcpy(req.data() + off::kMoveSampleRot, q, sizeof q);
     }
     std::memcpy(req.data() + kMoveTs, &clock, 8);
     std::memcpy(g_horse_sent_pos, p, sizeof p);
@@ -1133,7 +1137,7 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
         std::memcpy(&parent, payload.data() + off::kMoveParent, 4);
         if (parent == g_own_horse) {
             g_ridden_until_ms = steady_ms() + 200;
-            std::memcpy(g_horse_sent_pos, payload.data() + off::kMoveWorld, sizeof g_horse_sent_pos);
+            std::memcpy(g_horse_sent_pos, payload.data() + 0x4C, sizeof g_horse_sent_pos);
         }
     }
     if (kind == proto::EventKind::StartAction) {

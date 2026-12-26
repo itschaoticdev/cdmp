@@ -149,9 +149,12 @@ inline constexpr size_t kMoveAckSize = kMoveHead + 1;  // 239 [235]
 inline constexpr size_t kFrameEventEntry = 720;
 inline constexpr size_t kMoveTs = 0xD4;        // u64 game ms, same offset in the Ack  [0xD5]
 inline constexpr size_t kMoveParent = 0x44;    // u64 parent (horse when riding), all-FF = none  [0x8C]
-inline constexpr size_t kMoveWorld = 0x8C;     // Path.world: pos vec3 + quat (the horse when riding)  [0x94]
-inline constexpr size_t kMoveWorldLen = 0x44;  // Path.world .. end of Path (zeroed when no parent)  [0x40]
-// Positions (pos +0x04, quat +0x10, Path.local +0x4C / +0x58) did not move.
+inline constexpr size_t kMoveWorld = 0x8C;     // a transform nothing here needs
+inline constexpr size_t kMoveWorldLen = 0x28;
+// 0.5.162 (the game's own reader, exe+0x27BD660; move_parent.h): the Path comes FIRST now. +0x04 / +0x10 are
+// relative to the parent, +0x4C / +0x58 the parent's own world place, and what the game plays is behind them.
+inline constexpr size_t kMoveSampleRot = 0xB4;  // world rotation  [0x10]
+inline constexpr size_t kMoveSamplePos = 0xC4;  // world position  [0x04]
 // StartActionReq = StartActionAck size; the Req's last u8 moves to Ack +0x8E,
 // so every Req offset >= 0x8E is one byte later in the Ack.
 inline constexpr size_t kActionSize = 729;     // [725]
@@ -185,7 +188,8 @@ inline constexpr size_t kAarSource = 0x41;  // [0x49] u32 source key (troc_layou
 static_assert(kMoveHead + 10 * 28 == kMoveReqSize, "Move = head + 10 x 28 history");
 static_assert(kAarSource + 4 == kAarSize, "ApplyActionRestriction source key ends the message");
 static_assert(kMoveTs + 8 <= kMoveAckSplit && kMoveAckSplit < kMoveHead, "Move ts before the Ack's extra byte");
-static_assert(kMoveParent + 8 <= 0x4C && kMoveWorld + kMoveWorldLen <= kMoveTs, "Move parent / Path.world");
+static_assert(kMoveParent + 8 <= 0x4C && kMoveWorld + kMoveWorldLen == kMoveSampleRot && kMoveSamplePos + 12 <= kMoveTs,
+              "Move parent / transform / played place");
 static_assert(kActionForce == kActionSize - 1, "StartAction force flag is the Req's last byte");
 static_assert(kActionLowerEnd <= 0x8E, "the lower record sits before the Ack's extra byte");
 static_assert(kActionParent >= 0x8E && kActionTarget + 4 <= kActionForce, "StartAction fields after the Ack's byte");

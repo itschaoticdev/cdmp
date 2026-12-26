@@ -90,8 +90,8 @@ inline std::optional<Bytes> packet(const Bytes& p, const Layout& l, float dx, co
             if (is_near(p, kHeader + at, ref)) shift_x(out, kHeader + at, dx);
         }
     };
-    if (op == l.move) always({0x04, 0x4C});
-    else if (op == l.start_action) if_near({0x8F, 0xD7});
+    if (op == l.move) always({0x04, 0xC4});  // relative (no parent: world) and played place (move_parent.h)
+    else if (op == l.start_action) if_near({0x8F, 0xD7, 0x14F});
     else if (op == l.rotate) if_near({0x14, 0x5C});
     else if (op == l.wall_up) always({0x09, 0x15, 0x21, 0x2D, 0x39, 0x45, 0x5C});
     return out;

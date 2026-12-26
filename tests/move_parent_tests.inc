@@ -8,6 +8,8 @@ std::vector<uint8_t> make_movedata(size_t base, const float world[3], const floa
     std::memcpy(v.data() + base + mp::kWorldPos, world, 12);
     std::memcpy(v.data() + base + mp::kWorldRot, q, 16);
     std::memcpy(v.data() + base + mp::kLocalPos, local, 12);
+    std::memcpy(v.data() + base + mp::kSampleRot, q, 16);
+    std::memcpy(v.data() + base + mp::kSamplePos, world, 12);
     std::memset(v.data() + base + mp::kParent, parent ? 0x12 : 0xFF, 8);
     return v;
 }
@@ -30,18 +32,28 @@ void test_move_parent() {
     }
     const float world[3] = {-12414.2f, 350.4f, -14488.5f};
     const float on_horse[3] = {0.0f, 1.6f, -0.2f};
-    {   // Rider on a horse that is not here: Path.local = world, no parent, Path.world zero.
-        auto v = make_movedata(0x8B, world, on_horse, true);
+    const auto at3 = [](const std::vector<uint8_t>& v, size_t at) {
+        std::array<float, 3> p;
+        std::memcpy(p.data(), v.data() + at, 12);
+        return p;
+    };
+    const std::array<float, 3> w3{world[0], world[1], world[2]}, zero3{};
+    {   // Rider on a horse that is not here: they stay where the game plays them, with no parent.
+        const float horse[3] = {-12414.2f, 348.8f, -14488.3f};
+        auto v = make_movedata(0x8B, on_horse, horse, true);
+        std::memcpy(v.data() + 0x8B + mp::kSamplePos, world, 12);
+        CHECK(*mp::world_pos(v, 0x8B) == w3);
         CHECK(mp::has_parent(v, 0x8B));
         CHECK(mp::flatten(v, 0x8B, nullptr));
         CHECK(!mp::has_parent(v, 0x8B));
         float l[3], s[3];
         std::memcpy(l, v.data() + 0x8B + mp::kLocalPos, 12);
         std::memcpy(s, v.data() + 0x8B + mp::kLocalScale, 12);
-        CHECK(l[0] == world[0] && l[1] == world[1] && l[2] == world[2]);
+        CHECK(l[0] == 0.0f && l[1] == 0.0f && l[2] == 0.0f);  // no parent: its place is (0, 0, 0)
         CHECK(s[0] == 1.0f && s[2] == 1.0f);
-        CHECK(std::memcmp(v.data() + 0x8B + mp::kLocalRot, v.data() + 0x8B + mp::kWorldRot, 16) == 0);
-        CHECK(v[0x8B + mp::kPathWorld] == 0 && v[0x8B + mp::kEnd - 1] == 0 && v[0x8B + mp::kEnd] == 0x33);
+        CHECK(at3(v, 0x8B + mp::kWorldPos) == w3 && at3(v, 0x8B + mp::kSamplePos) == w3);
+        CHECK(std::memcmp(v.data() + 0x8B + mp::kSampleRot, v.data() + 0x8B + mp::kWorldRot, 16) == 0);
+        CHECK(v[0x8B + mp::kPathWorld] == 0 && v[0x8B + mp::kSampleRot - 1] == 0 && v[0x8B + mp::kEnd] == 0x33);
     }
     {   // Enemy grabbed by the player: its world position is relative too; the last real one stands in.
         const float rel[3] = {0.0f, -0.1f, -0.9f};
@@ -57,10 +69,25 @@ void test_move_parent() {
         CHECK(!mp::fix_origin(v, 0, zero));
         CHECK(mp::fix_origin(v, 0, world));
         float l[3];
-        std::memcpy(l, v.data() + mp::kLocalPos, 12);
-        CHECK(l[0] == world[0]);
+        std::memcpy(l, v.data() + mp::kSamplePos, 12);
+        CHECK(l[0] == world[0] && at3(v, mp::kWorldPos) == w3);
         auto w = make_movedata(0, world, world, false);
         CHECK(!mp::fix_origin(w, 0, world));  // a real position stays
+        const auto same = w;
+        CHECK(!mp::sync_sample(w, 0) && w == same);  // and a message that is right is not touched
+    }
+    {   // 0.5.162: the played place left behind (a Move a sender before 0.5.162 made itself) or at the origin.
+        for (const std::array<float, 3> old : {std::array<float, 3>{world[0] - 40.0f, world[1], world[2]}, zero3}) {
+            auto v = make_movedata(0, world, world, false);
+            std::memcpy(v.data() + mp::kSamplePos, old.data(), 12);
+            CHECK(mp::sync_sample(v, 0) && at3(v, mp::kSamplePos) == w3 && at3(v, mp::kWorldPos) == w3);
+        }
+        auto h = make_movedata(0, zero3.data(), zero3.data(), false);  // only the played place is real
+        std::memcpy(h.data() + mp::kSamplePos, world, 12);
+        CHECK(!mp::fix_origin(h, 0, on_horse) && *mp::world_pos(h, 0) == w3);
+        CHECK(mp::sync_sample(h, 0) && at3(h, mp::kWorldPos) == w3);
+        auto p = make_movedata(0, on_horse, world, true);  // a parent we keep: left alone
+        CHECK(!mp::sync_sample(p, 0));
     }
     {   // Too short: untouched.
         std::vector<uint8_t> v(0x40, 0xFF);

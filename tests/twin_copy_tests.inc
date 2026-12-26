@@ -23,11 +23,11 @@ void test_twin_copy() {
     // A Move: new key, both positions moved, nothing else touched, the original as it was.
     B move = make(2116, 239);
     put(move, 5, tw::kPlayer1);
-    for (size_t at : {0x04, 0x4C}) put(move, 5 + at, ref[0]), put(move, 5 + at + 4, ref[1]), put(move, 5 + at + 8, ref[2]);
+    for (size_t at : {0x04, 0xC4}) put(move, 5 + at, ref[0]), put(move, 5 + at + 4, ref[1]), put(move, 5 + at + 8, ref[2]);
     const B move_before = move;
     auto m = tw::packet(move, l, -5.0f, ref);
     CHECK(m && m->size() == move.size() && move == move_before);
-    CHECK(m && tw::rd32(*m, 5) == tw::kPlayer2 && f32(*m, 5 + 0x04) == -4005.0f && f32(*m, 5 + 0x4C) == -4005.0f);
+    CHECK(m && tw::rd32(*m, 5) == tw::kPlayer2 && f32(*m, 5 + 0x04) == -4005.0f && f32(*m, 5 + 0xC4) == -4005.0f);
     CHECK(m && f32(*m, 5 + 0x08) == 300.0f && f32(*m, 5 + 0x0C) == 1500.0f);
     int changed = 0;
     for (size_t i = 0; m && i < move.size(); ++i) changed += move[i] != (*m)[i];
