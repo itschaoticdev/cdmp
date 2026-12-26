@@ -1,4 +1,5 @@
 #include "mod/net/coop.h"
+#include "mod/net/loop_timing.h"
 
 #include <windows.h>
 
@@ -263,6 +264,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
         }
     };
     send_out();
+    loop_timing::mark(loop_timing::CoopFirst);
     const auto work_from = std::chrono::steady_clock::now();
     enemy_set_linked(connected && g_ready);
     update_enemy_zone(connected && g_ready, local_pos, now_ms);
@@ -295,6 +297,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
         }
     }
     send_out();  // what came in meanwhile
+    loop_timing::mark(loop_timing::Enemies);
     {
         // The enemy work's share of a loop (analisis-ia2/P3 §5), every 10 s.
         static std::vector<int64_t> spent;

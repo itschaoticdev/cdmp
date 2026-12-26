@@ -42,6 +42,7 @@
 #include "mod/net/quest_link.h"
 #include "mod/net/voice_chat.h"
 #include "mod/net/coop.h"
+#include "mod/net/loop_timing.h"
 #include "mod/net/aggro_test.h"
 #include "mod/net/attack_probe.h"
 #include "mod/net/enemy_relay.h"
@@ -755,6 +756,7 @@ void run_network(const Config& cfg, LocalSource& local) {
     std::vector<uint8_t> buf(room ? party::kMaxFrame : proto::kMaxPacketSize);
 
     while (!stop_requested()) {
+        net::loop_timing::g_meter.pass();
         transport->poll(now_ms());
 
         // Steam guest without a configured host: the only friend playing.
@@ -778,8 +780,10 @@ void run_network(const Config& cfg, LocalSource& local) {
         // seconds in the first real test (RTT up to 2.9 s).
         net::PeerAddr from;
         int timeout = 5;
+        net::loop_timing::mark(net::loop_timing::Receive);
         for (int handled = 0; handled < 512; ++handled) {
             auto n = transport->recv(from, buf, timeout);
+            if (handled == 0) net::loop_timing::mark(net::loop_timing::Wait);
             if (!n) break;
             timeout = 0;
             if (room) {
@@ -936,6 +940,7 @@ void run_network(const Config& cfg, LocalSource& local) {
         if (relay && host && cfg.relay_public) room_announce::update(relay->ready(), 1 + relay->guests());
 
         const uint32_t now = now_ms();
+        net::loop_timing::mark(net::loop_timing::Receive);
         session.tick(now);
         if (voice && voice->pending()) voice->poll(now);
         if (voice && voice->available()) {
@@ -974,7 +979,9 @@ void run_network(const Config& cfg, LocalSource& local) {
                 pos = local.snapshot()->position;
                 rot = local.snapshot()->rotation;
             }
+            net::loop_timing::mark(net::loop_timing::Session);
             if (coop) coop->update(pos, rot, now);
+            net::loop_timing::mark(net::loop_timing::CoopRest);
             if (second) second->update(pos, rot, now);
         }
 
@@ -1034,6 +1041,7 @@ void run_network(const Config& cfg, LocalSource& local) {
             render::hud_update(std::move(hud));
         }
 
+        net::loop_timing::mark(net::loop_timing::State);
         const bool mark_down = (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_F12) & 0x8000);
         if (mark_down && !mark_was_down) log::warn("=== MARK {} (Ctrl+F12) ===", ++marks);
         mark_was_down = mark_down;
@@ -1096,6 +1104,17 @@ void run_network(const Config& cfg, LocalSource& local) {
                           ov.queue_source.empty() ? "-" : ov.queue_source,
                           ov.last_error.empty() ? "" : " | error: " + ov.last_error);
             }
+        }
+        net::loop_timing::mark(net::loop_timing::Report);
+        FILETIME made{}, ended{}, kernel{}, user{};
+        GetThreadTimes(GetCurrentThread(), &made, &ended, &kernel, &user);
+        const auto hundred_ns = [](const FILETIME& t) {
+            return static_cast<int64_t>((static_cast<uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime);
+        };
+        if (auto line = net::loop_timing::g_meter.take(net::loop_timing::now_us(),
+                                                       (hundred_ns(kernel) + hundred_ns(user)) / 10);
+            !line.empty() && session.state() == ClientSession::State::Connected) {
+            log::info("Timing: network loop: {}", line);
         }
     }
 

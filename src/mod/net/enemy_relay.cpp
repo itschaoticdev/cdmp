@@ -15,6 +15,7 @@
 
 #include "common/twin_copy.h"
 #include "common/copy_place.h"
+#include "common/held_clock.h"
 #include "common/move_parent.h"
 #include "common/enemy_load.h"
 #include "common/keys.h"
@@ -2359,7 +2360,12 @@ void actions_tick() {
     const uint64_t step = last_tick ? now - last_tick : 0;
     last_tick = now;
     if (puppet_local_paused() || sniffer_world_loading()) {
-        for (auto& [copy, w] : g_action_watch) w.loaded_at += step, w.next_at += step;
+        for (auto& [copy, w] : g_action_watch) {
+            const uint64_t was = w.loaded_at;
+            w.loaded_at = held_clock::hold(was, step, now);
+            w.next_at += w.loaded_at > was ? w.loaded_at - was : 0;
+        }
+        for (auto& [copy, due] : g_report_due) due += step;  // it is not in the game yet: nothing to look at
         return;
     }
     std::vector<uint32_t> gave_up, never;
@@ -2372,7 +2378,7 @@ void actions_tick() {
         }
         CopyActionState s;
         const bool seen = horse_diag_copy_state(copy, s) && s.seen_at_ms >= w.loaded_at;
-        const uint64_t age = now - w.loaded_at;
+        const uint64_t age = held_clock::age(w.loaded_at, now);
         if (seen && !s.no_action) {
             if (log_turn(g_got_action_logged)) {
                 log::info("Enemy relay: copy 0x{:08X} has its action ({} ms after loading, {} re-sends)", copy, age,

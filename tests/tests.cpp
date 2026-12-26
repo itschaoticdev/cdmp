@@ -18,6 +18,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "common/held_clock.h"
 #include "common/overlay_guard.h"
 #include "common/byte_ring.h"
 #include "common/character_no.h"
@@ -25,6 +26,7 @@
 #include "common/clock_mapper.h"
 #include "common/copy_place.h"
 #include "common/world_place.h"
+#include "mod/net/loop_timing.h"
 #include "common/enemy_load.h"
 #include "common/enemy_zone.h"
 #include "common/equip_state.h"
@@ -1519,6 +1521,8 @@ void test_enemy_zone_machine() {
 #include "character_no_tests.inc"
 #include "copy_place_tests.inc"
 #include "world_place_tests.inc"
+#include "loop_timing_tests.inc"
+#include "held_clock_tests.inc"
 #include "live_log_tests.inc"
 #include "capture_tests.inc"
 #include "mod_list_tests.inc"
@@ -1553,6 +1557,8 @@ int main(int argc, char** argv) {
     test_character_no();
     test_copy_place();
     test_world_place();
+    test_loop_timing();
+    test_held_clock();
     test_byte_ring();
     test_math();
     test_roundtrip();
